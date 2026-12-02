@@ -744,11 +744,11 @@ new profile adds its own.
   `.pytest.ini`, `pytest.toml` and `.pytest.toml` (pytest 9 reads them before `pyproject.toml`),
   `tox.ini`, `conftest.py`, `sitecustomize.py`, `hatch.toml` and `hatch_build.py` (a hatchling build
   hook runs when the project installs, outside the sandbox), any in-tree build backend a
-  `pyproject.toml`'s `backend-path` names, and the Node files below.
+  `pyproject.toml`'s `backend-path` names, and the Node and package-manager files below.
 - **`python-uv-node`:** `python-node`'s list, in every uv project, plus `uv.lock`, `uv.toml`,
   `.python-version` and `.python-versions` (uv picks the interpreter from them), `ruff.toml`,
   `.ruff.toml`, `mypy.ini`, `.mypy.ini`, `.coveragerc` (its `plugins` import modules) and
-  `alembic.ini`, and the Node files below with pnpm's.
+  `alembic.ini`, and the Node and package-manager files below.
 - **`dotnet-node`:** `*.csproj` (and `*.fsproj`, `*.vbproj`), their `.user` files (MSBuild imports
   `<project>.user` when it exists), `*.props`, `*.targets`, `*.rsp` (`Directory.Build.*`,
   `Directory.Packages.props` and `Directory.Solution.*` among them), `*.sln`, `*.slnx`, `*.slnf`,
@@ -757,10 +757,10 @@ new profile adds its own.
   because it exists and fetches exactly its versions, transitive ones included, while the project's
   dependencies are unchanged), and any lock file a `NuGetLockFilePath` names,
   `.config/dotnet-tools.json` and a root `dotnet-tools.json`, `*.runsettings`, `xunit.runner.json`,
-  `.editorconfig`, `.globalconfig`, and the Node files below. A project file can run code during
+  `.editorconfig`, `.globalconfig`, and the Node and package-manager files below. A project file can run code during
   `dotnet restore`, so owning `*.csproj` makes a new project or package CD's change; the implement
   sandbox can't fetch a package anyway.
-- **`node-firebase`:** the Node files below with pnpm's, in every workspace package and at the root (the
+- **`node-firebase`:** the Node and package-manager files below, in every workspace package and at the root (the
   profile finds the packages from `pnpm-workspace.yaml`, so a new package is a new `package.json`, already
   owned), and what firebase-tools loads because it exists, `firebase.json` and `.firebaserc` (it searches upward
   from the working directory; `test-services.sh` also reads `firebase.json`'s ports and rules paths, as root,
@@ -773,11 +773,24 @@ new profile adds its own.
   tests Vitest runs) configs, the PostCSS and Babel ones Vite loads when they exist (`postcss.config.*`,
   `.postcssrc*`, `babel.config.*`, `.babelrc*`), and the env files it loads into the build (`.env*`: `.env`,
   `.env.local`, `.env.<mode>`; a template nothing loads, such as `.env.example`, may be un-owned again after
-  that line); for
-  npm (`python-node`) `package-lock.json`, and for pnpm (`dotnet-node`, `python-uv-node`,
-  `node-firebase`) `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.pnpmfile.cjs` and `.pnpmfile.mjs` (pnpm 11 reads
-  it), any other pnpmfile a `pnpmfile` setting names, and the patch files `patchedDependencies` names, which pnpm
-  applies at install, outside the sandbox: `patches/` by default, and a patch outside it needs its own line.
+  that line).
+- **Every package manager's files, in every profile,** whichever one the profile installs with (npm for
+  `python-node`, pnpm for the others): a deploy target picks its installer from the lockfile it finds (Vercel
+  and Google's Cloud Functions buildpack both do), and `npm ci`, the factory's own install for `python-node`
+  included, reads `npm-shrinkwrap.json` before `package-lock.json`. So a lockfile or config a factory commit
+  plants changes what a build installs. A project that deploys through such a target owns that target's config
+  too (`vercel.json` sets the install command).
+  - npm's `package-lock.json` and `npm-shrinkwrap.json`.
+  - pnpm's `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.pnpmfile.cjs` and `.pnpmfile.mjs` (pnpm 11 reads it), any
+    other pnpmfile a `pnpmfile` setting names, and the patch files `patchedDependencies` names, which pnpm
+    applies at install, outside the sandbox: `patches/` by default, and a patch outside it needs its own line.
+    Where a source folder is named `patches` (a Python package, say), a line anchored at `stack.node` will do:
+    its path from the root with no `./` or trailing slash (`/web/patches/`), or `/patches/` when `stack.node`
+    is `.`.
+  - yarn's `yarn.lock`, `.yarnrc`, `.yarnrc.yml`, `.yarnclean` (yarn 1 deletes what it matches at install),
+    `.yarn/` (a `yarnPath` release kept there runs as yarn itself; a release or plugin a yarn setting names
+    elsewhere needs its own line) and its Plug'n'Play files, `.pnp.*`.
+  - bun's `bun.lock`, `bun.lockb` and `bunfig.toml`; vlt's `vlt-lock.json` and `vlt.json`.
 
 ---
 

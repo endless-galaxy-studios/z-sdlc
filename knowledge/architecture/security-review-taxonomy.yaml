@@ -364,7 +364,7 @@ supply_chain_security:
     examples:
       - "Python: pyproject.toml, setup.py, setup.cfg, conftest.py, sitecustomize.py; pytest reads pytest.toml, .pytest.toml, pytest.ini and .pytest.ini before pyproject.toml (pytest 9); hatchling merges hatch.toml and runs hatch_build.py as a build hook at install; an in-tree build backend named by backend-path"
       - "uv: uv.lock, uv.toml, .python-version, .python-versions"
-      - "Node: package.json (install runs lifecycle scripts), .npmrc, the lockfile, pnpm-workspace.yaml, .pnpmfile.cjs; Vite loads postcss.config.* and .postcssrc*, and Babel configs, when present"
+      - "Node: package.json (install runs lifecycle scripts), .npmrc, and every package manager's lockfile and config, not only the project's: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, pnpm-workspace.yaml, .pnpmfile.cjs and .pnpmfile.mjs, patches/, yarn.lock, .yarnrc, .yarnrc.yml, .yarnclean, .yarn/, .pnp.*, bun.lock, bun.lockb, bunfig.toml, vlt-lock.json, vlt.json (see root_only_search); Vite loads postcss.config.* and .postcssrc*, and Babel configs, when present"
       - ".NET: *.csproj and their .user files, Directory.Build.*, *.props, *.targets, *.rsp, nuget.config in every casing, tool manifests"
       - "Agents and editors: CLAUDE.md, AGENTS.md, GEMINI.md, .claude/, .codex/, .gemini/, .cursor/, .mcp.json; .vscode/ (tasks can run on folder open), .devcontainer/, .envrc"
       - "Review itself: .gitattributes (linguist-generated collapses a file's diff in review); mise.toml and .tool-versions pick the toolchain"
@@ -392,6 +392,7 @@ supply_chain_security:
         - "Vite 6.4: vite.config.js, .mjs, .ts, .cjs, .mts, .cts, in the root only, so an added vite.config.js replaces vite.config.ts (pin: --config). It also loads .env, .env.local, .env.[mode] and .env.[mode].local, and a PostCSS config, when present"
         - "Vitest 3.2: every vitest.config.* (.ts first) before any vite.config.*, walking up from the root, so an added vitest.config.ts replaces test settings kept in vite.config.ts (pin: --config). Beside its config, a vitest.workspace.* or vitest.projects.* file chooses which tests run unless the config sets test.projects, and no flag pins it"
         - "ESLint 9.39: eslint.config.js, .mjs, .cjs, .ts, .mts, .cts, from the working directory up (pin: --config, which then reads the config's paths relative to the working directory rather than its own)"
+        - "Deploy targets pick the package manager by lockfile: Vercel and Google's Cloud Functions buildpack choose the installer from whichever lockfile they find (read in both vendors' sources, 2026-12), so a yarn.lock added to an npm or pnpm project (bun installs if a bun.lock sits beside that yarn.lock), or any lockfile in a directory nearer the app than the project's own, changes what a production build installs (Vercel's order: bun with a yarn lock, then yarn, pnpm, npm, bun, vlt; it stops at the first directory up from the app that holds any lockfile). Own every manager's lockfile and config, and the target's own config (vercel.json sets the install command). npm ci reads npm-shrinkwrap.json before package-lock.json"
     nearest_file_lookup:
       description: >
         The tool reads, for each file, the nearest config above that file. CODEOWNERS on the root's copy

@@ -37,6 +37,43 @@ Each entry contains:
 
 ---
 
+## 2026-12-02: Every profile owns every package manager's lockfiles and configs
+
+**Origin:** A project's factory security review, while it migrated to v3.2.0. CD's go for v3.2.1 (2026-12-02).
+
+**What happened:**
+- **Each profile owned only its own manager's files:** npm's for `python-node`, pnpm's for the others.
+- **Deploy targets don't care which manager the project uses.** Vercel and Google's Cloud Functions buildpack choose the installer from whichever lockfile they find; the review read both vendors' sources.
+- **So a planted lockfile was unowned.** A project whose CODEOWNERS follows the guard's samples left `yarn.lock`, `bun.lock` and the rest unowned. A factory commit could add one and change what a production build installs.
+- **npm's own `npm-shrinkwrap.json` was missing too.** `npm ci` reads it before `package-lock.json`, so a planted one also changes the factory's own install for `python-node`, which runs outside the sandbox.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:**
+   - `PACKAGE_MANAGER_FILES` is every manager's files: npm (`package-lock.json`, `npm-shrinkwrap.json`), pnpm (as before), yarn (`yarn.lock`, `.yarnrc`, `.yarnrc.yml`, `.yarnclean`, a `.yarn/` sample, and its Plug'n'Play files, `.pnp.cjs` and `.pnp.loader.mjs`), bun (`bun.lock`, `bun.lockb`, `bunfig.toml`) and vlt (`vlt-lock.json`, `vlt.json`);
+   - every profile's samples include it.
+   - **Tests:** every profile owns each of them, and the CODEOWNERS globs cover them. A pnpm profile owning `package-lock.json` was asserted absent before; it is now asserted present.
+2. **`process/factory.md` § Stack Profiles:**
+   - a bullet for every package manager's files, in every profile, with the reason, and each profile's bullet points to it;
+   - a project that deploys through such a target owns that target's config (`vercel.json`);
+   - a yarn release or plugin kept outside `.yarn/` needs its own line;
+   - `patches/` may be anchored under `stack.node` where a Python package has that name.
+3. **`knowledge/architecture/security-review-taxonomy.yaml`:**
+   - `load_on_presence`'s Node example names every manager's files;
+   - `root_only_search` gains the deploy targets' choice of installer by lockfile.
+4. **`.claude/skills/zsdlc-import-factory/scripts/import_factory.py`:** the proof's CODEOWNERS owns the new names.
+
+**Project action:** every project's seeded CODEOWNERS test fails until CODEOWNERS owns:
+- `npm-shrinkwrap.json`, `yarn.lock`, `.yarnrc`, `.yarnrc.yml`, `.yarnclean`, `.yarn/`, `.pnp.*`, `bun.lock`, `bun.lockb`, `bunfig.toml`, `vlt-lock.json` and `vlt.json`;
+- for `python-node`, also pnpm's names, including `patches/`;
+- for the pnpm profiles, also `package-lock.json`.
+
+See `factory.md` § After migrating, What CODEOWNERS must cover. A test that keeps its own copied lists checks none of the new names: compare by hand.
+
+**Rationale:** Patch. It strengthens a check within the existing CODEOWNERS contract. No `[contract-change]`.
+
+---
+
 ## 2026-12-02: Severity reads likelihood from the path, rare-path findings go to CD together, and a diverging review loop stops
 
 **Origin:**

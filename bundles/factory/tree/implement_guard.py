@@ -101,11 +101,21 @@ NODE_BUILD_FILES = (
     "vitest.config.js", "vitest.workspace.ts", "vitest.projects.ts", ".env", ".env.production",
     "postcss.config.js", "postcss.config.mjs", ".postcssrc", ".postcssrc.json", "babel.config.js", ".babelrc",
     ".babelrc.json")
-# Each package manager's own files: npm (python-node) reads its lockfile; pnpm its lockfile, workspace file,
-# .pnpmfile.cjs and .pnpmfile.mjs (pnpm 11 reads the .mjs), and the patch files patchedDependencies names, which it
-# applies at install, outside the sandbox (patches/ by default; here a sample path below it).
-NPM_FILES = ("package-lock.json",)
+# Every package manager's own files, in every profile, whichever manager it installs with: a deploy target picks its
+# installer from the lockfile it finds (Vercel and Google's Cloud Functions buildpack both do), and npm ci, the factory's
+# own install for python-node included, reads npm-shrinkwrap.json before package-lock.json, so a planted lockfile or
+# config changes what a build installs. npm reads package-lock.json and npm-shrinkwrap.json; pnpm its
+# lockfile, workspace file, .pnpmfile.cjs and .pnpmfile.mjs (pnpm 11 reads the .mjs), and the patch files
+# patchedDependencies names, which it applies at install, outside the sandbox (patches/ by default; here a sample path
+# below it); yarn yarn.lock, .yarnrc, .yarnrc.yml, .yarnclean (yarn 1 deletes what it matches at install), .yarn/
+# (yarnPath runs a release kept there as yarn itself; a sample path below it) and its Plug'n'Play files, .pnp.*; bun
+# bun.lock, bun.lockb and bunfig.toml; vlt vlt-lock.json and vlt.json.
+NPM_FILES = ("package-lock.json", "npm-shrinkwrap.json")
 PNPM_FILES = ("pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".pnpmfile.mjs", "patches/example.patch")
+YARN_FILES = ("yarn.lock", ".yarnrc", ".yarnrc.yml", ".yarnclean", ".yarn/releases/yarn.cjs", ".pnp.cjs", ".pnp.loader.mjs")
+BUN_FILES = ("bun.lock", "bun.lockb", "bunfig.toml")
+VLT_FILES = ("vlt-lock.json", "vlt.json")
+PACKAGE_MANAGER_FILES = NPM_FILES + PNPM_FILES + YARN_FILES + BUN_FILES + VLT_FILES
 PYTHON_BUILD_FILES = (
     "requirements.txt", "requirements-dev.txt", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini",
     ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "conftest.py", "tests/conftest.py", "sitecustomize.py",
@@ -130,10 +140,10 @@ FIREBASE_BUILD_FILES = ("firebase.json", ".firebaserc")
 # profile: (the files in stack.python, which holds the .NET solution for dotnet-node and firebase.json for node-firebase;
 # the files in stack.node).
 PROFILE_BUILD_FILES = {
-    "python-node": (PYTHON_BUILD_FILES, NODE_BUILD_FILES + NPM_FILES),
-    "python-uv-node": (UV_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
-    "dotnet-node": (DOTNET_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
-    "node-firebase": (FIREBASE_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
+    "python-node": (PYTHON_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
+    "python-uv-node": (UV_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
+    "dotnet-node": (DOTNET_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
+    "node-firebase": (FIREBASE_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
 }
 
 

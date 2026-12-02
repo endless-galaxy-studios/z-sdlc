@@ -1369,7 +1369,9 @@ class ProfileBuildFiles(unittest.TestCase):
         self.assertIn("api/uv.lock", paths)
         self.assertIn("api/requirements.txt", paths)  # python-node's list, in a uv project too
         self.assertIn("web/pnpm-lock.yaml", paths)
-        self.assertNotIn("web/package-lock.json", paths)
+        # Every manager's lockfile, not only the one the profile installs with: a deploy target picks its installer
+        # from the lockfile it finds.
+        self.assertIn("web/package-lock.json", paths)
         # A package.json in each folder above a Node app below the root, which esbuild reads; at the root, it's listed
         # once.
         self.assertIn("package.json", paths)
@@ -1381,11 +1383,17 @@ class ProfileBuildFiles(unittest.TestCase):
         self.assertIn(".firebaserc", firebase)
         self.assertIn("patches/example.patch", firebase)
         self.assertIn("pnpm-workspace.yaml", firebase)
-        # Every pnpm profile owns both pnpmfiles and pnpm's patch files.
-        for profile in ("python-uv-node", "dotnet-node", "node-firebase"):
-            pnpm = guard.profile_build_files({"profile": profile, "python": ".", "node": "web"})
-            for name in ("web/.pnpmfile.cjs", "web/.pnpmfile.mjs", "web/patches/example.patch"):
-                self.assertIn(name, pnpm, profile)
+        # Every profile owns every package manager's files: both pnpmfiles and pnpm's patch files, and npm's, yarn's,
+        # bun's and vlt's lockfiles and configs.
+        for profile in guard.PROFILE_BUILD_FILES:
+            owned = guard.profile_build_files({"profile": profile, "python": ".", "node": "web"})
+            for name in ("web/.pnpmfile.cjs", "web/.pnpmfile.mjs", "web/patches/example.patch", "web/package-lock.json",
+                         "web/npm-shrinkwrap.json", "web/pnpm-lock.yaml", "web/pnpm-workspace.yaml", "web/yarn.lock",
+                         "web/.yarnrc",
+                         "web/.yarnrc.yml", "web/.yarnclean", "web/.yarn/releases/yarn.cjs", "web/.pnp.cjs",
+                         "web/.pnp.loader.mjs", "web/bun.lock", "web/bun.lockb",
+                         "web/bunfig.toml", "web/vlt-lock.json", "web/vlt.json"):
+                self.assertIn(name, owned, profile)
         at_root = guard.profile_build_files({"profile": "python-node", "python": ".", "node": "."})
         self.assertIn("pyproject.toml", at_root)
         self.assertEqual(at_root.count("package.json"), 1)
@@ -1401,7 +1409,9 @@ class ProfileBuildFiles(unittest.TestCase):
                  "global.json", "nuget.config", "NuGet.config", "NuGet.Config", "packages.lock.json",
                  "packages.*.lock.json", ".config/dotnet-tools.json",
                  "dotnet-tools.json", "*.runsettings", "xunit.runner.json", ".editorconfig", ".globalconfig",
-                 "package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc",
+                 "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+                 "yarn.lock", ".yarnrc", ".yarnrc.yml", ".yarnclean", ".yarn/", ".pnp.*", "bun.lock", "bun.lockb", "bunfig.toml",
+                 "vlt-lock.json", "vlt.json", ".npmrc",
                  ".pnpmfile.cjs", ".pnpmfile.mjs", "firebase.json", ".firebaserc", "patches/", "eslint.config.*", "tsconfig*.json", "vite.config.*", "vitest.config.*",
                  "vitest.workspace.*", "vitest.projects.*", ".env*", ".eslintrc*", "postcss.config.*", ".postcssrc*", "babel.config.*", ".babelrc*"]
         patterns = guard.codeowners_patterns("".join(f"{g} @owner\n" for g in globs))
