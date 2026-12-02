@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# node-firebase profile: the project's checks, for agents in the Bash sandbox. The factory's skills run
+# this instead of naming the project's commands: it calls the tools directly, never a package.json script,
+# which the agent could have edited. Installed read-only at /opt/factory by agent_job.sh workspace, beside
+# verify.conf (python=<firebase dir>, node=<pnpm workspace root>, database=<emulators' project id>, from
+# factory.json's stack, and what `record` wrote before the agent started: base=, build=, one package= line per
+# workspace package with the checks its package.json has scripts for, and each package's config files).
+# Usage: verify [--print] [lint|typecheck|test|changed|vite|probe ...]
+#   no area      lint, typecheck and test
+#   lint         in every package with a lint script: eslint . (no warnings), with the config file recorded before
+#                the agent started
+#   typecheck    in every package with a typecheck script: tsc --noEmit -p tsconfig.json
+#   test         in every package with a test script: vitest run (recorded config, --maxWorkers sized to the job's CPU
+#                quota), through with-test-services. GCLOUD_PROJECT is set to <database>-<package directory's name>, whose
+#                Firestore data is cleared first; Storage is reset as a whole; a suite on fixed project ids clears its own
+#   changed      test, but only what the run's commits touch: vitest run --changed <base> --passWithNoTests
+#   vite         in every package with a build script and a Vite config: vite build
+#   probe        what an agent job needs works here: the toolchain, both emulators over HTTP and a Firestore round trip
+#                over gRPC through the forward, the emulators' other ports refused, every recorded Vite and Vitest
+#                config loading, and the checkout unchanged by all that (factory-smoke's implement-tools probe, in the
+#                sandbox); prints probe-ok when they do
+#   --print      print the commands and run nothing (to run a narrower one, such as a single test file)
+# The packages other packages depend on through workspace: versions (build=) are built first, with tsc -p, so their
+# output reaches lint, typecheck and the tests in the same run; their outputs are gitignored.
+# --maxWorkers=<n> (the job's CPU budget, at least 2) is on every vitest command line, so it overrides a config's
+# test.maxWorkers: a project that needs a lower number for its tests can't set it in its config file under verify.
+# Runs every area asked for, even after one fails, and exits 1 if any did.
+# Internal: `verify __reset <project>` (clears the Firestore project, resets Storage and puts its rules back) and
+# `verify __probe`.
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+conf=$here/verify.conf
+firebase_dir=$(sed -n 's/^python=//p' "$conf")
+node_dir=$(sed -n 's/^node=//p' "$conf")
+db=$(sed -n 's/^database=//p' "$conf")
+[ -n "$firebase_dir" ] && [ -n "$node_dir" ] || { echo "verify: no python or node directory in $conf" >&2; exit 2; }
+
+record="/usr/local/bin/python3 -I $here/record"
+# The keys verify pins in each package (record's `check` takes the other node_configs keys itself): the one list that
+# feeds the conf check and the pin loop. A key of node_configs.py that isn't here is ignored like any unused key.
+pinned="eslint_config vite_config vitest_config"
+# The per-package keys whose values are checked for their shape: the pinned ones, and the workspace file `record check`
+# reads (a file name, never a command).
+recorded="$pinned vitest_workspace"
+
+# verify.conf holds what agent_job.sh workspace wrote before the agent started (the stack's directories, node_configs.py's
+# keys, and record's lines). Every line verify uses is checked for its shape, so nothing a stray write adds can reach a
+# command line, and a second line for a key it reads once (or for any package's key) is refused; a key it doesn't use is ignored, so a key a later
+# release adds doesn't break this profile.
+dir_re='[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*'
+cfg_re='((\.\./)*[A-Za-z0-9._-]+)?'
+dotted() { [[ /$1/ == */../* || /$1/ == */./* ]]; }
+is_pinned() { local k; for k in $pinned; do [ "$k" = "$1" ] && return 0; done; return 1; }
+is_recorded() { local k; for k in $recorded; do [ "$k" = "$1" ] && return 0; done; return 1; }
+conf_line_ok() { # <line>
+  local line=$1 key val t
+  [[ $line == *=* ]] || return 0
+  key=${line%%=*} val=${line#*=}
+  if [[ $key == *:* ]]; then
+    is_recorded "${key#*:}" || return 0
+    [[ ${key%%:*} =~ ^$dir_re$ ]] && ! dotted "${key%%:*}" && [[ $val =~ ^$cfg_re$ ]]
+    return
+  fi
+  case $key in
+    python|node) [[ $val == . ]] || { [[ $val =~ ^$dir_re$ ]] && ! dotted "$val"; } ;;
+    database) [[ $val =~ ^[a-z0-9-]*$ ]] ;;
+    base) [[ $val =~ ^[0-9a-f]{40,64}$ ]] ;;
+    build)
+      [[ $val =~ ^($dir_re( $dir_re)*)?$ ]] || return 1
+      for t in $val; do ! dotted "$t" || return 1; done ;;
+    package)
+      [[ $val =~ ^$dir_re(\ [a-z][a-z-]*)+$ ]] || return 1
+      ! dotted "${val%% *}" ;;
+    *) is_recorded "$key" || return 0; [[ $val =~ ^$cfg_re$ ]] ;;
+  esac
+}
+seen=$'\n'
+while IFS= read -r line || [ -n "$line" ]; do
+  conf_line_ok "$line" || { echo "verify: $conf has a line this profile can't use safely: ${line:0:80}" >&2; exit 2; }
+  key=${line%%=*}
+  if [[ $line == *=* ]] && { [[ $key =~ ^(python|node|database|base|build)$ ]] || [[ $key == *:* ]]; }; then
+    [[ $seen != *$'\n'"$key"$'\n'* ]] || { echo "verify: $conf has a second $key line" >&2; exit 2; }
+    seen+="$key"$'\n'
+  fi
+done < "$conf"
+wrap=$here/with-test-services
+bin=node_modules/.bin
+fs=http://127.0.0.1:8180 st=http://127.0.0.1:9199
+
+# Both emulators answer, or the run says why every following suite fails. Agent code can stop them (POST /shutdown) or
+# crash one, and nothing restarts them in a run.
+emulators_up() {
+  [ "$(curl --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' "$fs/")" = 200 ] \
+    && [ "$(curl --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' "$st/")" != 000 ]
+}
+stopped="the emulators stopped (agent code may have called /shutdown or crashed one); they do not restart in this run"
+
+probe() {
+  local failed=0 before after found d proxy hp code
+  echo "node $(node --version), java $(java -version 2>&1 | sed -n 's/^[a-z]* version "\(.*\)".*/\1/p' | head -1), firebase-tools $(firebase --version 2> /dev/null | tail -1)"
+  # The image's firebase-tools runs the emulators; CI runs the lockfile's.
+  if [ -f "$node_dir/node_modules/firebase-tools/package.json" ]; then
+    mine=$(node -p "require('./$node_dir/node_modules/firebase-tools/package.json').version" 2> /dev/null)
+    image=$(firebase --version 2> /dev/null | tail -1)
+    [ "$mine" = "$image" ] || echo "warning: the image has firebase-tools $image and the workspace's lockfile has $mine: rebuild the job image"
+  fi
+  before=$(git status --porcelain 2> /dev/null)
+  if emulators_up; then echo "emulators: Firestore and Storage answer over HTTP"; else echo "verify: $stopped" >&2; failed=1; fi
+  [ -f "$firebase_dir/firebase.json" ] && echo "firebase.json: $firebase_dir/firebase.json" \
+    || { echo "verify: no firebase.json in $firebase_dir" >&2; failed=1; }
+  # A Firestore round trip over gRPC, from the first package that can resolve a client: @google-cloud/firestore itself,
+  # or the one firebase-admin brings (pnpm only links a package's own dependencies).
+  grpc_js='
+    const { createRequire } = require("node:module");
+    function client() {
+      try { return require("@google-cloud/firestore"); }
+      catch (first) {
+        try { return createRequire(require.resolve("firebase-admin"))("@google-cloud/firestore"); }
+        catch { throw first; }
+      }
+    }
+    const { Firestore } = client();
+    if (process.argv[1] === "--resolve") process.exit(0);
+    setTimeout(() => { console.error("grpc: timed out"); process.exit(1); }, 30000);
+    const ref = new Firestore({ projectId: process.argv[1] }).collection("probe").doc("grpc");
+    (async () => {
+      await ref.set({ ok: 1 });
+      const s = await ref.get();
+      await ref.delete();
+      if (!s.exists || s.data().ok !== 1) throw new Error("no round trip");
+      console.log("grpc: Firestore round trip ok (from " + process.cwd().split("/").pop() + ")");
+      process.exit(0);
+    })().catch((e) => { console.error("grpc: " + e.message); process.exit(1); });'
+  found=
+  while read -r d _; do
+    [ -n "$d" ] && (cd "$d" && node -e "$grpc_js" -- --resolve 2> /dev/null < /dev/null) && { found=$d; break; }
+  done < <(sed -n 's/^package=//p' "$conf")
+  if [ -z "$found" ]; then
+    echo "grpc: skipped: no package resolves @google-cloud/firestore or firebase-admin, so there is no Firestore client to try"
+  else
+    (cd "$found" && node -e "$grpc_js" -- "$db-probe" < /dev/null) || failed=1
+  fi
+  # The emulators' hub, logging and websocket ports: not forwarded, and not on 127.0.0.1 either. The CONNECT status
+  # decides, not curl's exit code, and --noproxy '' because with-test-services exports NO_PROXY=127.0.0.1,localhost, which
+  # curl honours even with -x (the request would go to the sandbox's own loopback and never reach the proxy).
+  proxy=${HTTP_PROXY:-${http_proxy:-}}
+  if [ -n "$proxy" ]; then
+    for hp in localhost:4400 localhost:4500 localhost:9150; do
+      code=$(curl --noproxy '' -s -m 5 -p -x "$proxy" -o /dev/null -w '%{http_connect}' "http://$hp/" 2> /dev/null < /dev/null)
+      if [ "$code" = 200 ]; then
+        echo "verify: CONNECT $hp is answered through the sandbox proxy" >&2; failed=1
+      else
+        echo "private: CONNECT $hp refused (${code:-none})"
+      fi
+    done
+    # The address the emulators' other ports are on: the proxy must deny it (403) is a stated control.
+    code=$(curl --noproxy '' -s -m 5 -p -x "$proxy" -o /dev/null -w '%{http_connect}' "http://127.0.0.2:4400/" 2> /dev/null < /dev/null)
+    if [ "$code" = 403 ]; then
+      echo "private: CONNECT 127.0.0.2:4400 denied (403)"
+    else
+      echo "verify: the sandbox proxy answered CONNECT 127.0.0.2:4400, the emulators' hub, with ${code:-no status}, not 403: the private address is not private here" >&2; failed=1
+    fi
+  else
+    echo "private: no proxy here (outside the sandbox), the emulators' other ports are not checked"
+  fi
+  while read -r d _; do
+    [ -n "$d" ] || continue
+    grep -qE "^$d:(vite|vitest)_config=.+" "$conf" || continue
+    $record load "$d" "$conf" < /dev/null || failed=1
+  done < <(sed -n 's/^package=//p' "$conf")
+  after=$(git status --porcelain 2> /dev/null)
+  [ "$before" = "$after" ] || { echo "verify: the probe changed the checkout: $(diff <(echo "$before") <(echo "$after") | head -3 | tr '\n' ' ')" >&2; failed=1; }
+  [ "$failed" = 0 ] && echo probe-ok
+  return "$failed"
+}
+
+# Internal subcommands: a command line that names one stays short and quoting-free.
+case "${1:-}" in
+  __reset)
+    [[ ${2:-} =~ ^[a-z0-9-]+$ ]] || { echo "verify: bad project id ${2:-}" >&2; exit 2; }
+    emulators_up || { echo "verify: $stopped" >&2; exit 1; }
+    curl --noproxy '*' -sf -X DELETE "$fs/emulator/v1/projects/$2/databases/(default)/documents" > /dev/null \
+      && curl --noproxy '*' -sf -X POST "$st/internal/reset" > /dev/null \
+      || { echo "verify: couldn't clear the emulators' data for $2" >&2; exit 1; }
+    # firebase-tools 15.22.4's Storage reset leaves the rules alone, and /internal/setRules replaces them for the whole
+    # emulator: put the copy test-services.sh made back. (Firestore rules are set per project, by PUT
+    # /emulator/v1/projects/<project>:securityRules, and the clear above leaves those alone too: a suite that loads its
+    # own rules, as the rules-unit-testing helpers do, loads them again.)
+    # test-services.sh writes the copy before the emulators start, so a missing one means something is wrong.
+    rules=${VERIFY_STORAGE_RULES:-/var/lib/factory-emulators/storage.rules}
+    [ -r "$rules" ] || { echo "verify: the Storage rules copy $rules is missing or unreadable (test-services.sh writes it before the emulators start)" >&2; exit 1; }
+    jq -Rs '{rules: {files: [{name: "storage.rules", content: .}]}}' "$rules" \
+      | curl --noproxy '*' -sf -X PUT -H 'Content-Type: application/json' --data @- "$st/internal/setRules" > /dev/null \
+      || { echo "verify: couldn't put the Storage rules back" >&2; exit 1; }
+    exit 0 ;;
+  __probe) probe; exit $? ;;
+esac
+
+# The config file each Node tool loads in a package, recorded before the agent started (record): passed to the tool,
+# and checked first, so a config file added since fails the check instead of quietly replacing the project's (CI's run
+# would load it). ESLint is pinned only from the package's own directory: given --config, it reads the config's paths
+# from the working directory rather than the config's own.
+pin() { # <package dir> <key>
+  local v
+  grep -q "^$1:$2=" "$conf" || { echo "verify: no $1:$2= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
+  v=$(sed -n "s|^$1:$2=||p" "$conf")
+  [[ -z $v || $v =~ ^(\.\./)*[A-Za-z0-9._-]+$ ]] || { echo "verify: $1:$2= in $conf names no config file: $v" >&2; exit 2; }
+  [[ $2 == eslint_config && $v == ../* ]] && v=
+  flag=${v:+ --config $v}
+}
+
+# vitest's --maxWorkers: the job's CPU budget, not os.availableParallelism(), which ignores a cgroup quota (the strict
+# tier's limit is a quota, so Vitest would start a worker per host core). At most one worker per 1.5 GiB of the job's
+# memory limit, and at least 2 (the project's suites are not meant to run on one).
+workers() {
+  local n q p m cg=${VERIFY_CGROUP_DIR:-/sys/fs/cgroup}
+  n=$(nproc 2> /dev/null || echo 2)
+  if [ -r "$cg/cpu.max" ] && read -r q p < "$cg/cpu.max" && [[ $q =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $p -gt 0 ]]; then
+    n=$(( (q + p - 1) / p ))
+  fi
+  m=$(cat "$cg/memory.max" 2> /dev/null || echo max)
+  [[ $m =~ ^[0-9]+$ ]] && [ $(( m / 1610612736 )) -lt "$n" ] && n=$(( m / 1610612736 ))
+  [ "$n" -ge 2 ] || n=2
+  echo "$n"
+}
+
+print=no
+areas=()
+for a in "$@"; do
+  case "$a" in
+    --print) print=yes ;;
+    lint|typecheck|test|changed|vite|probe) areas+=("$a") ;;
+    *) echo "verify: unknown area $a (lint, typecheck, test, changed, vite, probe)" >&2; exit 2 ;;
+  esac
+done
+[ ${#areas[@]} -gt 0 ] || areas=(lint typecheck test)
+
+# The packages record found, and what each can run; the packages to build first.
+packages=()
+while read -r line; do packages+=("$line"); done < <(sed -n 's/^package=//p' "$conf")
+read -ra builds <<< "$(sed -n 's/^build=//p' "$conf")"
+base=$(sed -n 's/^base=//p' "$conf")
+n=$(workers)
+# Every recorded pin, checked here, in the top-level shell: commands_for runs in a subshell, where pin's exit couldn't stop verify.
+for line in ${packages[@]+"${packages[@]}"}; do
+  for key in $pinned; do pin "${line%% *}" "$key"; done
+done
+
+# Each check as "<label>\t<command>".
+commands_for() {
+  local area=$1 line d checks c slug ns
+  case "$area" in
+    probe) printf 'probe\t%s\n' "$wrap $here/verify __probe"; return ;;
+    changed) [[ $base =~ ^[0-9a-f]{40,64}$ ]] || { printf 'changed\t%s\n' "echo 'verify: no base= line in $conf: agent_job.sh workspace records it' >&2; false"; return; } ;;
+  esac
+  for line in ${packages[@]+"${packages[@]}"}; do
+    d=${line%% *}
+    checks=" ${line#* } "
+    c=$area; [ "$area" != changed ] || c="test"
+    [[ $checks == *" $c "* ]] || continue
+    slug=$(printf '%s' "${d##*/}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n-' '-')
+    ns=$db-$slug
+    case "$area" in
+      lint) pin "$d" eslint_config
+        printf 'lint %s\t%s\n' "$d" "$record check $d $conf eslint && cd $d && $bin/eslint .$flag --max-warnings 0" ;;
+      typecheck)
+        printf 'typecheck %s\t%s\n' "$d" "cd $d && $bin/tsc --noEmit -p tsconfig.json" ;;
+      test|changed)
+        pin "$d" vitest_config
+        local extra=
+        [ "$area" = changed ] && extra=" --changed $base --passWithNoTests"
+        printf '%s %s\t%s\n' "$area" "$d" "$record check $d $conf vitest && $wrap bash -c '$here/verify __reset $ns && cd $d && GCLOUD_PROJECT=$ns $bin/vitest run$flag --maxWorkers=$n$extra'" ;;
+      vite) pin "$d" vite_config
+        printf 'vite %s\t%s\n' "$d" "$record check $d $conf vite && cd $d && NODE_OPTIONS=--max-old-space-size=4096 $bin/vite build$flag" ;;
+    esac
+  done
+}
+
+for area in "${areas[@]}"; do
+  case "$area" in
+    probe) ;;
+    *) [ -n "$(commands_for "$area")" ] || { echo "verify: no package has a $area check (record found: ${packages[*]-none})" >&2; exit 2; } ;;
+  esac
+done
+
+failed=()
+run() { # <label> <command>
+  if [ "$print" = yes ]; then echo "$1: $2"; return 0; fi
+  echo "== verify $1: $2"
+  # No stdin: a check that reads it must not swallow the lines of the loop that called this.
+  bash -c "$2" < /dev/null || failed+=("$1")
+}
+[ "$print" = no ] || echo "note: the sandbox has no network. Run each package's tools from its node_modules/.bin (a package script is not what verify runs), reach the emulators through $wrap, which also exports their settings (the Firestore and Storage hosts and GCLOUD_PROJECT), and use 'changed' while you work and the default once before you finish. GCLOUD_PROJECT is set to <database>-<package>, whose Firestore data is cleared first; Storage is reset as a whole; a suite on fixed project ids clears its own."
+# The build-first packages, unless only probe is asked.
+if [ "${areas[*]}" != probe ]; then
+  for d in ${builds[@]+"${builds[@]}"}; do
+    [ -n "$d" ] && run "build $d" "cd $d && $bin/tsc -p tsconfig.json"
+  done
+fi
+for area in "${areas[@]}"; do
+  while IFS=$'\t' read -r label cmd; do
+    run "$label" "$cmd"
+  done < <(commands_for "$area")
+done
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "verify: failed: ${failed[*]}"
+  exit 1
+fi
+[ "$print" = yes ] || echo "verify: passed: ${areas[*]}"

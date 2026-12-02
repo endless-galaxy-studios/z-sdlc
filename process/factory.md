@@ -661,22 +661,25 @@ The factory owns every label starting `factory:`. `bootstrap.py` creates these a
 A stack profile is how the factory builds, installs and checks one kind of project:
 `.github/factory/profiles/<name>/`, chosen by `factory.json`'s `stack.profile`. Every job runs in the
 profile's image, and the stages run the profile's commands, never the project's own scripts, which an
-agent could have edited. A profile has six files:
+agent could have edited. A profile has six files, and may add two more:
 
 | File | Run by | Does |
 |---|---|---|
 | `Dockerfile` | `factory-image`, on a GitHub-hosted runner | The job image: the stack's toolchain and test services, plus what the factory's own steps use (the Bash sandbox's `bubblewrap` and `socat`, `jq`, `git`, `curl`, `unzip`, and `pgbouncer` for the planning tier). No project dependencies. |
 | `install.sh <stack.python> <stack.node>` | The job, outside the sandbox, after secrets are out of the environment | Installs the project's dependencies: the implement sandbox has no network. |
-| `test-services.sh <socket-dir> <database>` | The job, as root, before the agent | Starts throwaway test services on the job container's loopback, with logins that can't run code, and prints their settings for the project's env file. |
+| `test-services.sh <socket-dir> <database> <stack.python>` | The job, as root, before the agent | Starts throwaway test services on the job container's loopback, with logins that can't run code, and prints their settings for the project's env file. A profile with no use for `stack.python` ignores it; `node-firebase` reads `firebase.json` there. |
 | `with-test-services <command>` | Commands inside the sandbox | Runs a command with the test services' ports reachable through the sandbox's proxy. |
 | `services` | `factory-smoke`'s `bash-sandbox` job | The test services `test-services.sh` starts and `with-test-services` forwards, `<label> <port>` a line: the sandbox probe requires each to answer from sandboxed Bash. A missing or malformed file fails the job. |
 | `verify [<area> ...\|probe]` | The stages and smoke | The project's checks (tests, lint, type check, build), in the profile's own areas, which `--print` lists; `probe` proves the toolchain and the test database work, and loads the Vite and Vitest configs as those tools do. Reads its directories from `verify.conf`. |
+| `record` (optional) | `agent_job.sh workspace`, outside the sandbox, before `install.sh` and the agent | Records what its `verify` checks against beyond the shared lines: installed at `/opt/factory/record`, beside `node_configs.py`, and run as `python3 -I /opt/factory/record record <stack.node>`, its output appended to `verify.conf`. A failure stops the job. Its lines are its own profile's, which no other profile's `verify` reads. |
+| `excludes` (optional) | `agent_job.sh workspace` | Paths that are never the run's work, one plain pattern a line, added to the job's git excludes (D2 rule 4): `dotnet-node`'s `.aspnet/`. |
 
 The interface is the first profile's shape: `agent_job.sh` passes `stack.python` and `stack.node` as
 the project's two directories (`verify.conf`'s `python=` and `node=`, beside `database=`,
-`stack.database`), whatever the stack. A profile for another stack uses them for its own directories,
-and may find more itself: `python-uv-node` checks every top-level uv project, with `stack.python`
-naming the one that holds the database. Renaming them is a change to every project's `factory.json`,
+`stack.database`), whatever the stack, and gives `test-services.sh` `stack.python` too. A profile for
+another stack uses them for its own directories, and may find more itself: `python-uv-node` checks every
+top-level uv project, with `stack.python` naming the one that holds the database, and `node-firebase`
+every package of its pnpm workspace, which its `record` lists in `verify.conf` before the agent starts. Renaming them is a change to every project's `factory.json`,
 left until a stack doesn't fit that. Start from a copy of the nearest
 profile, keep its security properties (no superuser test login, services started with an empty
 environment, nothing installed inside the sandbox), and prove it with `factory-smoke`.
@@ -686,6 +689,7 @@ environment, nothing installed inside the sandbox), and prove it with `factory-s
 | `python-node` | The Django project; the Vite app (npm) | `python` (pytest), `node` (eslint, `tsc -b`, Vite build) | Postgres 16 and Redis 7 | Django reads the env file; `probe` runs `manage.py migrate --plan` |
 | `dotnet-node` | The directory of the solution (or project) `dotnet` builds; the Vite app (pnpm) | `dotnet` (`dotnet test`, Release), `node` (eslint, `tsc -b`, vitest, Vite build) | Postgres 16 | Tests in the categories `Nightly` (long suites on their own schedule) and `External` (they need the network or a secret, which no job has) are left out; `eslint .` must pass, not only the paths the project's lint script names; the default connection string names `stack.database` as database and user (ASP.NET Core reads no env file) |
 | `python-uv-node` | The uv project holding the database and its alembic migrations; the Node app (pnpm). Every top-level directory with a `uv.lock` beside its `pyproject.toml` is a uv project, installed and checked | `python` (in each uv project: `ruff check`, `ruff format --check`, `mypy`, the tests outside `tests/integration`), `migrations` (alembic `upgrade head`, `downgrade -1`, `upgrade head` on a fresh database each run), `integration` (`tests/integration` without `slow`), `node` (`eslint .` with no warnings, `tsc -b`, `vitest run`) | Postgres 17 with pgvector (in template1's `extensions` schema, on the role's `search_path`) and Redis 7 | Each uv project's mypy targets in its own configuration (`files`), and a bare `pytest --ignore=tests/integration` collecting what CI's unit run does; `ruff` and `mypy` in each project's locked dev group; `ruff format --check .` passing everywhere; `eslint .` passing; `alembic.ini` beside `stack.python`'s project, its `env.py` reading `DATABASE_URL`; the settings reading only `DATABASE_URL` and `REDIS_URL` from the env file (it holds nothing else, so settings that refuse unknown keys load) and the tests reading `TEST_DATABASE_URL` and `TEST_REDIS_URL` from the environment, which `with-test-services` exports; integration tests in `stack.python`'s `tests/integration`, the long ones marked `slow`; `.venv/` ignored |
+| `node-firebase` | The directory holding `firebase.json` (`.` when it's the root); the pnpm workspace root. Every directory `pnpm-workspace.yaml`'s `packages:` globs name that holds a `package.json` is a package, recorded with each one's config pins before the agent starts (`profiles/node-firebase/record`) | Per package, chosen by which of its `package.json` scripts exist (never their text): `lint` (`eslint . --max-warnings 0`), `typecheck` (`tsc --noEmit -p tsconfig.json`), `test` (`vitest run` through `with-test-services`, with `--maxWorkers` sized to the job's CPU and memory limits, which overrides a config's `test.maxWorkers`, and `GCLOUD_PROJECT` set to `<database>-<package>`, whose Firestore data is cleared first; Storage is reset, rules included, as a whole), `vite` (`vite build`, in a package with a `build` script and a Vite config); `changed` (`vitest run --changed` against the run's base); packages others depend on through `workspace:` are built first with `tsc -p` | The Firestore and Storage emulators (firebase-tools and their JARs from the image, Java 21) on 8180 and 9199 (the profile's choice: firebase-tools' default Firestore port is 8080), as a dedicated user inside a read-only bubblewrap view whose only writable place is its scratch directory, on root-owned copies of the rules; the job fails when the view can't be built, so the job container needs the bundle's seccomp profile and `systempaths=unconfined`; `stack.database` is their `demo-` project id | `firebase.json` with string `firestore.rules` and `storage.rules` and emulator ports 8180 and 9199; each package's tools in its own devDependencies; each check its script names passing as the bare tool, with options in the config files (`linterOptions`); workspace packages consumed through `workspace:` building with their own `tsc -p`; the suites reading the emulators from `FIRESTORE_EMULATOR_HOST`, `FIREBASE_STORAGE_EMULATOR_HOST` (or `STORAGE_EMULATOR_HOST`) and their project from `GCLOUD_PROJECT` (a suite on fixed ids clears its own data); credentials the SDKs parse at load (a service-account PEM) generated in test setup when unset; `pnpm-workspace.yaml`'s `packages:` as plain globs (no `**`, no negation); build outputs gitignored, and `.factory/` (`install.sh` refuses to run without it) |
 
 `verify` calls the tools, never a Makefile or package.json script, so a check a project's build
 script chains in (a bundle-size gate, a generated file) is left to CI on the PR. The Node tools find their
@@ -748,15 +752,22 @@ new profile adds its own.
   `.editorconfig`, `.globalconfig`, and the Node files below. A project file can run code during
   `dotnet restore`, so owning `*.csproj` makes a new project or package CD's change; the implement
   sandbox can't fetch a package anyway.
-- **Node, in both:** `package.json` (`install` runs its lifecycle scripts), `.npmrc`, the eslint
+- **`node-firebase`:** the Node files below with pnpm's, in every workspace package and at the root (the
+  profile finds the packages from `pnpm-workspace.yaml`, so a new package is a new `package.json`, already
+  owned), and what firebase-tools loads because it exists, `firebase.json` and `.firebaserc` (it searches upward
+  from the working directory; `test-services.sh` also reads `firebase.json`'s ports and rules paths, as root,
+  before the agent). The rules and index files `firebase.json` names are loaded because it names them, and the
+  rules language runs no code, so the profile doesn't require them; a project that deploys them should own them
+  anyway, since they decide production's access.
+- **Node, in every profile:** `package.json` (`install` runs its lifecycle scripts), `.npmrc`, the eslint
   (`eslint.config.*`, `.eslintrc*`), TypeScript (`tsconfig*.json`), Vite and Vitest
   (`vite.config.*`, `vitest.config.*`, and `vitest.workspace.*` or `vitest.projects.*`, which choose the
   tests Vitest runs) configs, the PostCSS and Babel ones Vite loads when they exist (`postcss.config.*`,
   `.postcssrc*`, `babel.config.*`, `.babelrc*`), and the env files it loads into the build (`.env*`: `.env`,
   `.env.local`, `.env.<mode>`; a template nothing loads, such as `.env.example`, may be un-owned again after
   that line); for
-  npm (`python-node`) `package-lock.json`, and for pnpm (`dotnet-node`, `python-uv-node`)
-  `pnpm-lock.yaml`, `pnpm-workspace.yaml` and `.pnpmfile.cjs`.
+  npm (`python-node`) `package-lock.json`, and for pnpm (`dotnet-node`, `python-uv-node`,
+  `node-firebase`) `pnpm-lock.yaml`, `pnpm-workspace.yaml` and `.pnpmfile.cjs`.
 
 ---
 

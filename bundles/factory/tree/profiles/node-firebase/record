@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""node-firebase profile: the workspace's packages, and each package's Node-tool config pins, for verify.
+
+Usage:
+  python3 -I record record <node dir>
+  python3 -I record check <package dir> <verify.conf> <tool>...     tools: eslint, vite, vitest
+  python3 -I record load <package dir> <verify.conf>
+
+`record` runs in agent_job.sh workspace before the agent starts (and before install.sh runs any of the project's code)
+and appends to verify.conf, beside node_configs.py's lines for the node directory itself:
+  base=<sha>                         the commit the run starts from, for `verify changed`
+  build=<dir> <dir> ...              packages another one depends on through a `workspace:` version, that have a
+                                     `build` script and a tsconfig.json, in dependency order: verify builds them first
+  package=<dir> <check> <check> ...  one line per workspace package that has a check: lint, typecheck, test, vite
+  <dir>:<key>=<file>                 node_configs.py's four keys, resolved from each such package's own directory
+The checkout holds only published code, and package.json, pnpm-workspace.yaml and every config name are code-owned
+(process/factory.md, Stack Profiles), so an earlier run can't plant a package or a config; verify reads this list from
+verify.conf and never rediscovers it. A check is chosen by the presence of a script key in package.json, never by the
+script's text, which the agent could have edited: the tools run bare, from each package's own node_modules/.bin.
+
+The workspace file is read with a minimal parser (there is no YAML library under `python3 -I`): only the top-level
+`packages:` block list, one `- glob` item a line; a negation or `**` is refused. Package directories are relative to
+the checkout's root.
+
+`check` is node_configs.py's, on one package's recorded keys; `load` is its loop with one difference. Under pnpm a
+package that doesn't declare vite can't import it (only vitest's own copy is installed beside it), so `load` falls back
+to the Vite that Vitest resolves from the package: the one that loads the config when Vitest runs it. The usage lines are above, in this
+docstring's second paragraph.
+"""
+
+import importlib.util
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+# node_configs.py is installed beside this file in /opt/factory: loaded by that explicit path, never through sys.path
+# (nothing from the checkout, or the working directory, can stand in for it).
+_spec = importlib.util.spec_from_file_location("node_configs", pathlib.Path(__file__).resolve().parent / "node_configs.py")
+nc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(nc)
+
+DIR = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
+
+
+def plain(directory):
+    """A directory name that can't inject a verify.conf line or leave the checkout: no leading /, no .. or . segment."""
+    return bool(DIR.fullmatch(directory)) and not {".", ".."} & set(directory.split("/"))
+ITEM = re.compile(r"^\s*-\s+(.*?)\s*(#.*)?$")
+
+
+# node_configs.LOAD, with a fallback for a package that has Vitest and no Vite of its own.
+LOAD = r"""
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import path from "node:path";
+async function vite() {
+  try {
+    return await import("vite");
+  } catch (first) {
+    let dir;
+    try {
+      const from = createRequire(path.join(process.cwd(), "noop.js"));
+      dir = path.dirname(createRequire(from.resolve("vitest/package.json")).resolve("vite/package.json"));
+    } catch {
+      throw first;
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    const root = manifest.exports && manifest.exports["."];
+    let entry = root && (typeof root === "string" ? root : root.import);
+    if (entry && typeof entry === "object") entry = entry.default;
+    return await import(pathToFileURL(path.join(dir, entry || "dist/node/index.js")).href);
+  }
+}
+const file = process.argv[1];
+try {
+  const { loadConfigFromFile } = await vite();
+  const loaded = await loadConfigFromFile({ command: "build", mode: "production" }, file, process.cwd(), "silent");
+  if (!loaded) throw new Error(`Vite found no config at ${file}`);
+} catch (e) {
+  console.error(String((e && e.message) || e).split("\n").filter(Boolean).slice(0, 4).join(" | "));
+  process.exit(1);
+}
+"""
+
+
+class Refused(Exception):
+    pass
+
+
+def globs(workspace_file):
+    """The `packages:` globs of a pnpm-workspace.yaml."""
+    try:
+        text = workspace_file.read_text()
+    except OSError as e:
+        raise Refused(f"can't read {workspace_file}: {e.strerror}")
+    found, inside = [], False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace() and not (inside and line.startswith("-")):
+            key, _, rest = line.partition(":")
+            inside = key.strip() == "packages"
+            if inside and rest.split("#")[0].strip():
+                raise Refused(f"{workspace_file}: packages: must be a block list, one '- glob' a line")
+            continue
+        if inside:
+            m = ITEM.match(line)
+            if not m:
+                raise Refused(f"{workspace_file}: can't read the packages: item {line.strip()!r}")
+            glob = m[1]
+            if not glob:
+                raise Refused(f"{workspace_file}: an empty packages: item")
+            if len(glob) >= 2 and glob[0] == glob[-1] and glob[0] in "'\"":
+                glob = glob[1:-1]
+            if glob.startswith("!") or "**" in glob or glob.startswith("/") or ".." in glob.split("/"):
+                raise Refused(f"{workspace_file}: the glob {glob!r} isn't supported (no negation, no **, nothing "
+                              "outside the workspace)")
+            found.append(glob)
+    if not found:
+        raise Refused(f"{workspace_file} has no packages: block list")
+    return found
+
+
+def package_dirs(root):
+    """The workspace's packages: directories the globs name that hold a package.json, never the root itself."""
+    root = pathlib.Path(root)
+    dirs = set()
+    for glob in globs(root / "pnpm-workspace.yaml"):
+        for d in root.glob(glob):
+            if d.is_dir() and (d / "package.json").is_file() and d != root:
+                dirs.add(d)
+    out = []
+    for d in sorted(dirs):
+        rel = d.as_posix()
+        if not plain(rel):
+            raise Refused(f"the package directory {rel!r} has a character outside A-Za-z0-9._-/")
+        out.append(d)
+    return out
+
+
+def scripts_and_deps(d):
+    try:
+        p = json.loads((d / "package.json").read_text())
+    except (OSError, ValueError) as e:
+        raise Refused(f"{d}/package.json: {e}")
+    if not isinstance(p, dict):
+        raise Refused(f"{d}/package.json isn't a JSON object")
+    scripts = p.get("scripts") if isinstance(p.get("scripts"), dict) else {}
+    deps = {}
+    for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        if isinstance(p.get(key), dict):
+            deps.update(p[key])
+    return p.get("name"), scripts, deps
+
+
+def build_order(packages):
+    """packages: {dir: (name, scripts, deps)}. The packages another depends on through workspace:, with a build script
+    and a tsconfig.json, in dependency order (ties alphabetical). A cycle is refused."""
+    by_name = {v[0]: k for k, v in packages.items() if v[0]}
+    needed = {}
+    for d, (_, _, deps) in packages.items():
+        for dep, version in deps.items():
+            if isinstance(version, str) and version.startswith("workspace:") and dep in by_name:
+                needed.setdefault(by_name[dep], set()).add(d)
+    builds = sorted(d for d in needed if "build" in packages[d][1] and (pathlib.Path(d) / "tsconfig.json").is_file())
+    # Each build's own build-first dependencies.
+    after = {d: {by_name[dep] for dep, v in packages[d][2].items()
+                 if isinstance(v, str) and v.startswith("workspace:") and dep in by_name and by_name[dep] in builds}
+             for d in builds}
+    ordered, remaining = [], list(builds)
+    while remaining:
+        ready = [d for d in remaining if after[d] <= set(ordered)]
+        if not ready:
+            raise Refused(f"a cycle among the workspace packages that build first: {' '.join(remaining)}")
+        ordered.append(ready[0])
+        remaining.remove(ready[0])
+    return ordered
+
+
+def record(node):
+    root = nc.node_dir(node)
+    packages = {}
+    for d in package_dirs(root):
+        packages[d.as_posix()] = scripts_and_deps(d)
+    lines = []
+    base = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "rev-parse", "HEAD"], capture_output=True, text=True)
+    if base.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", base.stdout.strip()):
+        raise Refused("git rev-parse HEAD found no commit to record as the run's base")
+    lines.append(f"base={base.stdout.strip()}")
+    lines.append("build=" + " ".join(build_order(packages)))
+    for d, (_, scripts, _) in packages.items():
+        pins = nc.resolve(pathlib.Path(d))
+        checks = [c for c in ("lint", "typecheck", "test") if c in scripts]
+        if "build" in scripts and pins["vite_config"]:
+            checks.append("vite")
+        if not checks:
+            continue
+        lines.append(f"package={d} {' '.join(checks)}")
+        lines += [f"{d}:{k}={pins[k]}" for k in nc.KEYS]
+    return lines
+
+
+def pins(directory, conf):
+    """The recorded keys of one package, from verify.conf's <dir>:<key>= lines."""
+    if not plain(directory):
+        raise nc.Invalid(f"{directory!r} isn't a package directory")
+    lines = dict(line.split("=", 1) for line in pathlib.Path(conf).read_text().splitlines() if "=" in line)
+    missing = [k for k in nc.KEYS if f"{directory}:{k}" not in lines]
+    if missing:
+        raise nc.Invalid(f"verify.conf has no {', '.join(f'{directory}:{k}=' for k in missing)} line: agent_job.sh "
+                         "workspace records them before the agent starts")
+    return {k: lines[f"{directory}:{k}"] for k in nc.KEYS}
+
+
+def load(root, before):
+    """The problems, one line each: a recorded Vite or Vitest config that can't be loaded from the package's directory.
+    node_configs.load's loop, with LOAD above (the Vitest-to-Vite fallback); node_configs.py itself is left as it is."""
+    problems = []
+    for name in sorted({before[k] for k in ("vite_config", "vitest_config") if before[k]}):
+        try:
+            r = subprocess.run(["node", "--input-type=module", "-e", LOAD, name], cwd=root, capture_output=True,
+                               text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            problems.append(f"couldn't load {name} in {root}: {e}")
+            continue
+        if r.returncode != 0:
+            why = ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:1000]
+            if "package.json" in why and "Unexpected end of file" in why:
+                why += (" (an empty package.json above it is the placeholder Claude Code's env scrub leaves where there's "
+                        "none: give the repository a code-owned root package.json, such as {\"private\": true}; "
+                        "process/factory.md, D2 rule 2)")
+            problems.append(f"Vite couldn't load {name} in {root}: {why}")
+    return problems
+
+
+def main(argv):
+    try:
+        if len(argv) == 2 and argv[0] == "record":
+            print("\n".join(record(argv[1])))
+            return 0
+        if len(argv) >= 4 and argv[0] == "check" and set(argv[3:]) <= set(nc.TOOLS):
+            root = nc.node_dir(argv[1])
+            problems = nc.check(root, pins(argv[1], argv[2]), argv[3:])
+            for p in problems:
+                print(f"verify: {p}: a config file added since replaces the project's wherever nothing pins it, CI "
+                      "included. Remove it, or leave the change to CD.")
+            return 1 if problems else 0
+        if len(argv) == 3 and argv[0] == "load":
+            root = nc.node_dir(argv[1])
+            before = pins(argv[1], argv[2])
+            problems = load(root, before)
+            for p in problems:
+                print(f"verify: {p}")
+            loaded = [before[k] for k in ("vite_config", "vitest_config") if before[k]]
+            if not problems:
+                print(f"configs-ok {argv[1]}: {' '.join(sorted(set(loaded))) or '(no Vite or Vitest config)'}")
+            return 1 if problems else 0
+    except (Refused, nc.Invalid, OSError) as e:
+        print(f"verify: {e}", file=sys.stderr)
+        return 2
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

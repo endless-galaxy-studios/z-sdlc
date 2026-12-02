@@ -37,6 +37,59 @@ Each entry contains:
 
 ---
 
+## 2026-12-02: The node-firebase stack profile
+
+**Origin:** CD directive (2026-11-26): build the profile in a project that installed the bundle and has the workload, then import it here. CD's go to import it in v3.2.0 (2026-12-02).
+
+**What happened:**
+- **No profile fit a Firebase project:** a pnpm workspace whose suites run against the Firestore and Storage emulators.
+- **The profile was built and proven in that project.** Proof:
+  - the factory's tests, the render check and the workflow policy all pass;
+  - `verify probe` passes in the profile's image, under the job's container options;
+  - three review rounds ended with no critical or major finding open.
+- **What the proof covers:** Docker Desktop's kernel only. The project's own smoke run proves the runner.
+- **The import:** that project's commits, applied to v3.1.0's bundle unchanged. Its base for every shared file was v3.1.0's.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/profiles/node-firebase/`** (new): `Dockerfile`, `install.sh`, `record`, `services`, `test-services.sh`, `verify`, `with-test-services`; and `bundles/factory/tree/tests/test_node_firebase.py`.
+   - **The emulators:**
+     - only Firestore and Storage start, and they run none of the project's code;
+     - they run as an unprivileged user with an empty environment, inside a read-only bubblewrap view, on root-owned copies of the rules;
+     - the job fails when the view can't be built;
+     - the project id must be `demo-`, and `firebase.json`'s ports must be the profile's 8180 and 9199.
+   - **`verify`:**
+     - each package's checks are chosen by which `package.json` scripts exist, never by their text;
+     - its Vitest runs go through `with-test-services`, on data cleared for that package;
+     - each check reads `/dev/null`;
+     - it fails when no package has a check for an area.
+2. **`implement_guard.py`:** `FIREBASE_BUILD_FILES` (`firebase.json`, `.firebaserc`) and the `node-firebase` entry, with its test.
+3. **`agent_job.sh services`** passes `stack.python` as `test-services.sh`'s third argument, with two tests. The other profiles ignore it.
+4. **`agent_job.sh workspace`** runs a profile's optional `record` file, with three tests:
+   - it's installed at `/opt/factory/record` and run as `python3 -I /opt/factory/record record <stack.node>`;
+   - its output is appended to `verify.conf`;
+   - it runs before `install.sh` and the agent, and a failure stops the job.
+5. **`process/factory.md` § Stack Profiles:**
+   - the six files and the two a profile may add (`record`, `excludes`);
+   - the test-services script's third argument;
+   - the interface paragraph;
+   - the `node-firebase` row and its CODEOWNERS bullet;
+   - "Node, in both" now reads "Node, in every profile".
+
+**Left for later releases** (that project's record):
+- a profile-specific name for `/opt/factory/record`;
+- `node_configs.py` taking `record`'s Vitest-to-Vite fallback, and `record`'s six `node_configs` symbols treated as an interface;
+- duplicate-key refusal in `node_configs.recorded()`, and the env-scrub hint as a shared helper;
+- `nodelay` on `python-uv-node`'s Postgres forward;
+- the `.factory/` gitignore check moved into `agent_job.sh workspace` for every profile;
+- `record`'s unprefixed `verify.conf` keys;
+- whether a generic Node image carries `make`;
+- pnpm and firebase-tools pins as build arguments.
+
+**Rationale:** Minor. It adds a stack option and two additions to the profile interface: an argument the existing profiles ignore, and an optional hook. No `[contract-change]`. A project on another profile sees no change in behaviour.
+
+---
+
 ## 2026-11-28: Migrate copies back a bundle file the project lacks, and installs an accepted debut as its own run
 
 **Origin:** CD directive ("Yes the fixes go into the next version", 2026-11-28). Both gaps were found while writing the 2026-11-27 entry below.

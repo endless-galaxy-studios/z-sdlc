@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run a command with the job's local services reachable inside the Bash sandbox or out of it:
+# 127.0.0.1:8180 (the Firestore emulator) and :9199 (the Storage emulator), and on the planning tier :6432 (a
+# database, read-only, through pgbouncer, when the project has one).
+# Usage: with-test-services <command> [args...]
+#
+# The services listen on the job container's loopback. A sandboxed command has a loopback of its
+# own, and the sandbox blocks Unix sockets, so this forwards each port through the sandbox's HTTP
+# proxy (CONNECT), which allows `localhost`, on any port, and nothing else local. Outside the sandbox (no proxy
+# set) the ports are already there. Installed read-only at /opt/factory by the job.
+# Of the emulators' ports, only 8180 and 9199 are forwarded here (6432 is for a database). Nothing else of the emulators
+# is on 127.0.0.1 (test-services.sh checks it): the hub, logging, websocket and ephemeral JVM ports are on 127.0.0.2,
+# which the proxy's `localhost` doesn't reach. What bounds a request that does get through is the view test-services.sh
+# runs the emulators in.
+set -euo pipefail
+
+# The emulators' settings, as the environment the project's tests read (emulators:exec exports the same names): the
+# project id is verify.conf's database= line beside this script; verify gives each package its own. With no database=
+# line, or one that isn't a demo- project, nothing is exported.
+here=$(cd "$(dirname "$0")" && pwd)
+db=$(sed -n 's/^database=//p' "$here/verify.conf" 2> /dev/null || true)
+if [[ $db =~ ^demo-[a-z0-9-]{1,20}$ ]]; then
+  export FIRESTORE_EMULATOR_HOST=127.0.0.1:8180
+  export FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199
+  export STORAGE_EMULATOR_HOST=http://127.0.0.1:9199
+  export GCLOUD_PROJECT=${GCLOUD_PROJECT:-$db}
+fi
+# Inside the sandbox the proxy variables name its proxy, and the emulators' SDKs (grpc-js for Firestore, gaxios for
+# Storage) honour them, sending loopback traffic to the proxy instead of to the forward below, which the proxy refuses
+# (403). Append to any list the sandbox already set.
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}" no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
+
+proxy=${HTTP_PROXY:-${http_proxy:-}}
+if [ -n "$proxy" ]; then
+  # http://[user:token@]host:port — the sandbox's proxy takes a per-session credential.
+  hostport=${proxy#*://}
+  hostport=${hostport%%/*}
+  auth=
+  if [[ $hostport == *@* ]]; then auth=${hostport%@*}; hostport=${hostport##*@}; fi
+  host=${hostport%:*}
+  port=${hostport##*:}
+  for p in 8180 9199 6432; do
+    socat "TCP-LISTEN:$p,bind=127.0.0.1,fork,reuseaddr,nodelay" \
+      "PROXY:$host:localhost:$p,proxyport=$port${auth:+,proxyauth=$auth},nodelay" > /dev/null 2>&1 &
+  done
+  for p in 8180 9199 6432; do
+    for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$p") 2> /dev/null && break; sleep 0.1; done
+  done
+fi
+exec "$@"

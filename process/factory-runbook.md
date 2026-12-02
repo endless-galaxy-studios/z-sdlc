@@ -297,7 +297,7 @@ only the default branch.
 ### 4.1 A new stack profile
 
 1. Start from a copy of the nearest profile (§ Stack Profiles), keeping its security properties.
-2. The six files. The profile also publishes its **environment contract:** the variables
+2. The six files, and `record` or `excludes` if it needs them (§ Stack Profiles). The profile also publishes its **environment contract:** the variables
    `test-services.sh` prints for the env file, and the ones `with-test-services` exports. A settings
    loader that refuses unknown keys takes only the keys it knows.
 3. **Directories:** discover lockfile directories rather than hard-coding two, with `stack.python` (or
