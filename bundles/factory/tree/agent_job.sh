@@ -10,8 +10,9 @@
 #                       later call runs the frozen copy in $CHECKS.
 #   mcp                 write the MCP config (Context7), set FACTORY_MCP_CONFIG for the next steps and
 #                       print its path (a stage that adds servers to it does so in the same step)
-#   services [file]     start the stack profile's test services; their settings go into the project's
-#                       env file (factory.json stack.env_file), or into the file named
+#   services [file]     start the stack profile's test services (test-services.sh <socket dir> <database> <stack.python>);
+#                       their settings go into the project's env file (factory.json stack.env_file), or into the
+#                       file named
 #   workspace           install the profile's test-services wrapper and verify at /opt/factory, with
 #                       verify.conf (the stack's directories, and the config file each Node tool loads,
 #                       which verify pins), run its install.sh (the dependencies), point the project's
@@ -128,7 +129,7 @@ case "$cmd" in
     # into the file named.
     stack
     out=${1:-$GITHUB_WORKSPACE/$env_file}
-    "$here/profiles/$profile/test-services.sh" "$GITHUB_WORKSPACE/.factory/db" "$database" > "$out"
+    "$here/profiles/$profile/test-services.sh" "$GITHUB_WORKSPACE/.factory/db" "$database" "$python_dir" > "$out"
     ;;
 
   mcp)

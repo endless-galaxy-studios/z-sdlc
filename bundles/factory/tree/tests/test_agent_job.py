@@ -577,6 +577,26 @@ class Services(AgentJob):
         self.assertIn("names no profile", r.stdout)
 
 
+    def test_the_third_argument_is_the_stack_s_python_directory(self):
+        (self.factory / "profiles/stub/test-services.sh").write_text('#!/usr/bin/env bash\necho "dir=$1 db=$2 python=$3"\n')
+        r = self.run_script("services", script=self.factory / "agent_job.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.workspace / "srv/.env").read_text(),
+                         f"dir={self.workspace}/.factory/db db=projdb python=srv\n")
+
+    def test_the_shipped_profiles_without_the_argument_read_only_the_first_two(self):
+        # Each takes <socket dir> <database> at the top of the script and nothing else positional, so a third argument
+        # changes nothing for them. The assignment line itself, run with three arguments:
+        for profile in ("python-node", "python-uv-node", "dotnet-node"):
+            with self.subTest(profile=profile):
+                text = (FACTORY / "profiles" / profile / "test-services.sh").read_text()
+                self.assertIn("dir=$1 db=$2", text)
+                self.assertNotRegex(text, r"\$3|\$#|\$\*|\"\$@\"(?<!-- \"\$@\")")
+                r = subprocess.run(["bash", "-c", 'set -euo pipefail; set -- /s d /python; dir=$1 db=$2; echo "$dir $db"'],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip(), "/s d")
+
+
 # The Node tools' config files, as agent_job.sh workspace records them (node_configs.py).
 CONFIGS = "eslint_config=eslint.config.js\nvite_config=vite.config.ts\nvitest_config=vitest.config.ts\nvitest_workspace=\n"
 
