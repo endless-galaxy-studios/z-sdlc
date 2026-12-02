@@ -1376,6 +1376,11 @@ class ProfileBuildFiles(unittest.TestCase):
         deep = guard.profile_build_files({"profile": "dotnet-node", "python": ".", "node": "src/app/web"})
         self.assertEqual([p for p in deep if p.endswith("package.json")],
                          ["src/app/web/package.json", "src/app/package.json", "src/package.json", "package.json"])
+        firebase = guard.profile_build_files({"profile": "node-firebase", "python": ".", "node": "."})
+        self.assertIn("firebase.json", firebase)
+        self.assertIn(".firebaserc", firebase)
+        self.assertIn("patches/example.patch", firebase)
+        self.assertIn("pnpm-workspace.yaml", firebase)
         at_root = guard.profile_build_files({"profile": "python-node", "python": ".", "node": "."})
         self.assertIn("pyproject.toml", at_root)
         self.assertEqual(at_root.count("package.json"), 1)
@@ -1392,7 +1397,7 @@ class ProfileBuildFiles(unittest.TestCase):
                  "packages.*.lock.json", ".config/dotnet-tools.json",
                  "dotnet-tools.json", "*.runsettings", "xunit.runner.json", ".editorconfig", ".globalconfig",
                  "package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc",
-                 ".pnpmfile.cjs", "eslint.config.*", "tsconfig*.json", "vite.config.*", "vitest.config.*",
+                 ".pnpmfile.cjs", "firebase.json", ".firebaserc", "patches/", "eslint.config.*", "tsconfig*.json", "vite.config.*", "vitest.config.*",
                  "vitest.workspace.*", "vitest.projects.*", ".env*", ".eslintrc*", "postcss.config.*", ".postcssrc*", "babel.config.*", ".babelrc*"]
         patterns = guard.codeowners_patterns("".join(f"{g} @owner\n" for g in globs))
         for profile in guard.PROFILE_BUILD_FILES:

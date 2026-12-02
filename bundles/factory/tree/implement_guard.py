@@ -122,11 +122,19 @@ DOTNET_BUILD_FILES = (
     "packages.lock.json", "src/App/packages.App.lock.json",
     ".config/dotnet-tools.json", "tests/test.runsettings", "tests/xunit.runner.json", ".editorconfig",
     "src/.globalconfig")
-# profile: (the files in stack.python, which holds the .NET solution for dotnet-node; the files in stack.node).
+# node-firebase: in stack.python, firebase.json, which test-services.sh reads (with jq) outside the sandbox before the agent
+# starts, for the ports and the rules files' paths, and copies those two rules files; and .firebaserc, which firebase-tools
+# reads to choose the project for any command run in the checkout, a deploy included. And pnpm applies a patch file named
+# in patchedDependencies at install, outside the sandbox (patches/ by default).
+FIREBASE_BUILD_FILES = ("firebase.json", ".firebaserc")
+PNPM_PATCH_FILES = ("patches/example.patch",)
+# profile: (the files in stack.python, which holds the .NET solution for dotnet-node and firebase.json for node-firebase;
+# the files in stack.node).
 PROFILE_BUILD_FILES = {
     "python-node": (PYTHON_BUILD_FILES, NODE_BUILD_FILES + NPM_FILES),
     "python-uv-node": (UV_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
     "dotnet-node": (DOTNET_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
+    "node-firebase": (FIREBASE_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES + PNPM_PATCH_FILES),
 }
 
 
