@@ -723,6 +723,14 @@ browser route (D6) runs the project's own Playwright through `/opt/factory/with-
 project whose end-to-end setup needs steps before its servers start (a build, migrations, a production bundle)
 keeps them in one code-owned script, so a stage doesn't rediscover them each run.
 
+**Git LFS.** No job checks out LFS content, and no profile's image has `git-lfs`. A file the project's
+`.gitattributes` gives to LFS is only its pointer in a job's workspace, so a check that reads one fails there.
+An agent can't publish one either. The job moves the run's commits as a `git bundle` (`agent_job.sh`) and never
+pushes LFS objects, so a file an agent adds commits as a plain blob where the project expects a pointer (the
+publish guard refuses a blob over 200 KB, `implement_guard.MAX_BLOB_BYTES`, but not a smaller one), and with
+`git-lfs` installed, its clean filter would write a pointer whose content never uploads. A change that adds or
+replaces an LFS-tracked file (an image or a font, say) is a person's.
+
 **What CODEOWNERS must cover, per profile** (Enablement step 9). A revise or continued run installs a
 factory branch's dependencies outside the sandbox, and the project's CI builds a factory PR's code.
 Both rely on no factory commit having changed a file a tool loads just because it exists. The
@@ -767,7 +775,9 @@ new profile adds its own.
   `.env.local`, `.env.<mode>`; a template nothing loads, such as `.env.example`, may be un-owned again after
   that line); for
   npm (`python-node`) `package-lock.json`, and for pnpm (`dotnet-node`, `python-uv-node`,
-  `node-firebase`) `pnpm-lock.yaml`, `pnpm-workspace.yaml` and `.pnpmfile.cjs`.
+  `node-firebase`) `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.pnpmfile.cjs` and `.pnpmfile.mjs` (pnpm 11 reads
+  it), any other pnpmfile a `pnpmfile` setting names, and the patch files `patchedDependencies` names, which pnpm
+  applies at install, outside the sandbox: `patches/` by default, and a patch outside it needs its own line.
 
 ---
 

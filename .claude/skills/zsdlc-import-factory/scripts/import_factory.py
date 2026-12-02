@@ -129,6 +129,10 @@ pnpm-lock.yaml @owner
 pnpm-workspace.yaml @owner
 .npmrc @owner
 .pnpmfile.cjs @owner
+.pnpmfile.mjs @owner
+patches/ @owner
+firebase.json @owner
+.firebaserc @owner
 eslint.config.* @owner
 tsconfig*.json @owner
 vite.config.* @owner

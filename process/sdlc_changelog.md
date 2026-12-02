@@ -37,6 +37,40 @@ Each entry contains:
 
 ---
 
+## 2026-12-02: Every pnpm profile owns pnpm's patches and .pnpmfile.mjs; the LFS limit, the implement prompt and the seed's configuration rule
+
+**Origin:** Gaps found while the node-firebase profile was built. CD's go (2026-12-02).
+
+**What happened:**
+- **pnpm files nobody owned:**
+  - pnpm applies the patch files `patchedDependencies` names at install, outside the sandbox (`patches/` by default);
+  - pnpm 11 reads `.pnpmfile.mjs`;
+  - only the new profile owned them.
+- **LFS was undocumented.** No job checks out LFS content, and no image has `git-lfs`. The job moves commits as a `git bundle`, so an agent can't publish an LFS-tracked file correctly either way.
+- **The implement prompt named one profile's services.** It said "Postgres or Redis", which fits `python-node` only.
+- **The seed's "Configuration read" rule missed four extensions:** `.mts`, `.cts`, `.jsx` and `.cjs`.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:**
+   - `PNPM_FILES` adds `.pnpmfile.mjs` and a `patches/` sample;
+   - `node-firebase` uses that shared list instead of its own;
+   - the test checks every pnpm profile.
+2. **`process/factory.md`:**
+   - **§ Stack Profiles, the Node bullet:** lists `.pnpmfile.mjs`, any pnpmfile a `pnpmfile` setting names, and the patch files. A patch outside `patches/` needs its own line.
+   - **A new Git LFS paragraph.**
+3. **`bundles/factory/tree/templates/factory-implement.yml`:** the prompt says "the profile's test services".
+4. **`bundles/factory/seed/factory.json`:** the Configuration read rule adds `*.mts`, `*.cts`, `*.jsx` and `*.cjs`.
+5. **`.claude/skills/zsdlc-import-factory/scripts/import_factory.py`:** the proof's CODEOWNERS owns the new names.
+
+**Project action:**
+- **A pnpm project** (`dotnet-node`, `python-uv-node`): the seeded CODEOWNERS test fails until CODEOWNERS owns `.pnpmfile.mjs` and `patches/`. See `factory.md` § After migrating, What CODEOWNERS must cover.
+- **The seed change isn't applied,** since seeds are the project's. Copy the four globs into `factory.json`'s Configuration read rule.
+
+**Rationale:** Patch. These strengthen checks and fix wording within existing contracts.
+
+---
+
 ## 2026-12-02: python-uv-node's verify skipped the checks after one that read its input
 
 **Origin:** Found while the node-firebase profile was built (the node-firebase entry below); CD's go to fix it in the same release.

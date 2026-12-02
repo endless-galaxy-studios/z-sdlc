@@ -101,10 +101,11 @@ NODE_BUILD_FILES = (
     "vitest.config.js", "vitest.workspace.ts", "vitest.projects.ts", ".env", ".env.production",
     "postcss.config.js", "postcss.config.mjs", ".postcssrc", ".postcssrc.json", "babel.config.js", ".babelrc",
     ".babelrc.json")
-# Each package manager's own files: npm (python-node) reads its lockfile; pnpm its lockfile, workspace file and
-# .pnpmfile.cjs.
+# Each package manager's own files: npm (python-node) reads its lockfile; pnpm its lockfile, workspace file,
+# .pnpmfile.cjs and .pnpmfile.mjs (pnpm 11 reads the .mjs), and the patch files patchedDependencies names, which it
+# applies at install, outside the sandbox (patches/ by default; here a sample path below it).
 NPM_FILES = ("package-lock.json",)
-PNPM_FILES = ("pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs")
+PNPM_FILES = ("pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".pnpmfile.mjs", "patches/example.patch")
 PYTHON_BUILD_FILES = (
     "requirements.txt", "requirements-dev.txt", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini",
     ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "conftest.py", "tests/conftest.py", "sitecustomize.py",
@@ -124,17 +125,15 @@ DOTNET_BUILD_FILES = (
     "src/.globalconfig")
 # node-firebase: in stack.python, firebase.json, which test-services.sh reads (with jq) outside the sandbox before the agent
 # starts, for the ports and the rules files' paths, and copies those two rules files; and .firebaserc, which firebase-tools
-# reads to choose the project for any command run in the checkout, a deploy included. And pnpm applies a patch file named
-# in patchedDependencies at install, outside the sandbox (patches/ by default).
+# reads to choose the project for any command run in the checkout, a deploy included.
 FIREBASE_BUILD_FILES = ("firebase.json", ".firebaserc")
-PNPM_PATCH_FILES = ("patches/example.patch",)
 # profile: (the files in stack.python, which holds the .NET solution for dotnet-node and firebase.json for node-firebase;
 # the files in stack.node).
 PROFILE_BUILD_FILES = {
     "python-node": (PYTHON_BUILD_FILES, NODE_BUILD_FILES + NPM_FILES),
     "python-uv-node": (UV_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
     "dotnet-node": (DOTNET_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
-    "node-firebase": (FIREBASE_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES + PNPM_PATCH_FILES),
+    "node-firebase": (FIREBASE_BUILD_FILES, NODE_BUILD_FILES + PNPM_FILES),
 }
 
 
