@@ -37,6 +37,27 @@ Each entry contains:
 
 ---
 
+## 2026-12-02: python-uv-node's verify skipped the checks after one that read its input
+
+**Origin:** Found while the node-firebase profile was built (the node-firebase entry below); CD's go to fix it in the same release.
+
+**What happened:**
+- **The bug:**
+  - `python-uv-node`'s `verify` reads each area's commands in a `while read` loop, and every check ran with that loop's input as its own stdin;
+  - a check that reads stdin took the lines of the checks after it, so they never ran;
+  - verify then reported only the failures it had seen, and passed when the reading check passed.
+- **The reproduction:** a check running `cat` left `python mcp` unrun and unreported.
+- **The other profiles:** `python-node` and `dotnet-node` loop with `for`, so they don't have the bug.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/profiles/python-uv-node/verify`:** each check runs with `< /dev/null`.
+2. **`tests/test_agent_job.py`:** a `VerifyPythonUvNode` test where a ruff stand-in reads its input. Without the fix, the test fails, with `python mcp` skipped.
+
+**Rationale:** Patch: a fix. An agent's run could pass `verify` with checks unrun. Projects on `python-uv-node` get the fix when they migrate.
+
+---
+
 ## 2026-12-02: The node-firebase stack profile
 
 **Origin:** CD directive (2026-11-26): build the profile in a project that installed the bundle and has the workload, then import it here. CD's go to import it in v3.2.0 (2026-12-02).

@@ -101,7 +101,8 @@ for area in "${areas[@]}"; do
   while IFS=$'\t' read -r label cmd; do
     if [ "$print" = yes ]; then echo "$label: $cmd"; continue; fi
     echo "== verify $label: $cmd"
-    bash -c "$cmd" || failed+=("$label")
+    # Not the loop's input: a check that reads its stdin would take the lines of the checks after it.
+    bash -c "$cmd" < /dev/null || failed+=("$label")
   done < <(commands_for "$area")
 done
 if [ ${#failed[@]} -gt 0 ]; then

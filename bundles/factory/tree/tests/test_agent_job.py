@@ -829,6 +829,21 @@ class VerifyPythonUvNode(Verify):
         # The other profiles' area names aren't this one's.
         self.assertEqual(self.verify("dotnet").returncode, 2)
 
+    def test_a_check_that_reads_its_input_leaves_the_next_checks_to_run(self):
+        # A check reads /dev/null, not the loop's input: this ruff stand-in reads to the end, which would take the
+        # python mcp line, and verify would report python mcp neither run nor failed.
+        (self.dir / "with-test-services").write_text('#!/usr/bin/env bash\nexec "$@"\n')
+        (self.dir / "with-test-services").chmod(0o755)
+        ruff = self.dir / "api" / ".venv" / "bin" / "ruff"
+        ruff.parent.mkdir(parents=True)
+        ruff.write_text("#!/usr/bin/env bash\ncat > /dev/null\nexit 1\n")
+        ruff.chmod(0o755)
+        (self.dir / "verify.conf").write_text("python=api\nnode=no-such-dir\ndatabase=app\n" + CONFIGS)
+        r = self.verify("python", "node")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("== verify python mcp:", r.stdout)
+        self.assertIn("verify: failed: python api python mcp node", r.stdout)
+
     def test_the_database_areas_need_a_uv_project_and_a_database(self):
         (self.dir / "verify.conf").write_text("python=web\nnode=web\ndatabase=app\n" + CONFIGS)
         r = self.verify("--print", "migrations")
