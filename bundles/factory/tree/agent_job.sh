@@ -15,7 +15,8 @@
 #                       file named
 #   workspace           install the profile's test-services wrapper and verify at /opt/factory, with
 #                       verify.conf (the stack's directories, and the config file each Node tool loads,
-#                       which verify pins), run its install.sh (the dependencies), point the project's
+#                       which verify pins, plus the lines of the profile's optional `record` file), run its
+#                       install.sh (the dependencies), point the project's
 #                       paths (stack.env) into the workspace, set the factory's git identity, exclude
 #                       what's never the run's work (excludes) and record the hooks' hashes. Run
 #                       after services, and after any secret is out of the environment.
@@ -160,6 +161,15 @@ case "$cmd" in
     install -D -m 644 "$here/node_configs.py" /opt/factory/node_configs.py
     /usr/local/bin/python3 -I "$here/node_configs.py" record "$node_dir" >> /opt/factory/verify.conf \
       || { echo "::error::node_configs.py couldn't record the Node tools' config files in $node_dir"; exit 1; }
+    # A profile's optional `record` file: run as `python3 -I record record <node dir>` (installed at /opt/factory, beside
+    # node_configs.py), its stdout is appended to verify.conf, before install.sh runs any of the project's code. It is
+    # written to here only, before the agent; the profile's verify may run `record check` and `record load` later,
+    # read-only.
+    if [ -f "$here/profiles/$profile/record" ]; then
+      install -D -m 755 "$here/profiles/$profile/record" /opt/factory/record
+      /usr/local/bin/python3 -I /opt/factory/record record "$node_dir" >> /opt/factory/verify.conf \
+        || { echo "::error::profiles/$profile/record couldn't record the workspace"; exit 1; }
+    fi
     chmod 644 /opt/factory/verify.conf
     "$here/profiles/$profile/install.sh" "$python_dir" "$node_dir"
     # Paths this project's code reads, moved into the workspace: the sandbox's root is read-only (the

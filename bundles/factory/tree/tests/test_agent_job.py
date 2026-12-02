@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -585,16 +586,77 @@ class Services(AgentJob):
                          f"dir={self.workspace}/.factory/db db=projdb python=srv\n")
 
     def test_the_shipped_profiles_without_the_argument_read_only_the_first_two(self):
-        # Each takes <socket dir> <database> at the top of the script and nothing else positional, so a third argument
-        # changes nothing for them. The assignment line itself, run with three arguments:
+        # Each takes <socket dir> <database> at the top of the script and reads no other positional parameter outside its
+        # own as() helper, so a third argument changes nothing for them.
         for profile in ("python-node", "python-uv-node", "dotnet-node"):
             with self.subTest(profile=profile):
                 text = (FACTORY / "profiles" / profile / "test-services.sh").read_text()
                 self.assertIn("dir=$1 db=$2", text)
                 self.assertNotRegex(text, r"\$3|\$#|\$\*|\"\$@\"(?<!-- \"\$@\")")
-                r = subprocess.run(["bash", "-c", 'set -euo pipefail; set -- /s d /python; dir=$1 db=$2; echo "$dir $db"'],
-                                   capture_output=True, text=True)
-                self.assertEqual(r.stdout.strip(), "/s d")
+
+
+@NEEDS_JQ
+class WorkspaceRecordHook(Repo):
+    """agent_job.sh workspace runs a profile's optional `record` after node_configs.py and before install.sh. The step
+    writes /opt/factory and calls /usr/local/bin/python3 by path, so the copy under test names a temporary directory and
+    this interpreter instead, and `install -D` (GNU only) is a stand-in."""
+
+    def setUp(self):
+        super().setUp()
+        self.opt = self.root / "opt-factory"
+        self.tree = self.root / "factory"
+        (self.tree / "profiles/stub").mkdir(parents=True)
+        text = SCRIPT.read_text().replace("/opt/factory", str(self.opt)).replace("/usr/local/bin/python3", sys.executable)
+        (self.tree / "agent_job.sh").write_text(text)
+        for name in ("node_configs.py", "with-browser", "evidence_film.mjs"):
+            shutil.copy(FACTORY / name, self.tree)
+        (self.tree / "factory.json").write_text(json.dumps({"app": APP, "stack": {
+            "profile": "stub", "python": ".", "node": ".", "env_file": ".env", "database": "demo-x", "env": {}}}))
+        for name in ("with-test-services", "verify"):
+            self.stub("profiles/stub/" + name, "#!/usr/bin/env bash\n")
+        self.marker = self.root / "install-ran"
+        self.stub("profiles/stub/install.sh", f'#!/usr/bin/env bash\ntouch {self.marker}\n')
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        # install -D -m MODE SRC DST, as GNU install does it.
+        (self.bin / "install").write_text('#!/usr/bin/env bash\nmode=$3; mkdir -p "$(dirname "$5")" && cp "$4" "$5" && chmod "$mode" "$5"\n')
+        (self.bin / "install").chmod(0o755)
+        self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", GITHUB_WORKSPACE=str(self.repo), CHECKS=str(self.checks))
+
+    def stub(self, name, text):
+        path = self.tree / name
+        path.write_text(text)
+        path.chmod(0o755)
+        return path
+
+    def workspace(self):
+        return self.run_script("workspace", script=self.tree / "agent_job.sh", cwd=self.repo)
+
+    def test_the_hook_runs_when_the_profile_has_the_file(self):
+        self.stub("profiles/stub/record", '#!/usr/bin/env python3\nimport sys\nprint("recorded=" + "+".join(sys.argv[1:]))\n')
+        r = self.workspace()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        conf = (self.opt / "verify.conf").read_text().splitlines()
+        # After node_configs.py's four lines, in the order the step writes them.
+        self.assertEqual(conf, ["python=.", "node=.", "database=demo-x", "eslint_config=", "vite_config=", "vitest_config=",
+                                "vitest_workspace=", "recorded=record+."])
+        self.assertTrue(os.access(self.opt / "record", os.X_OK))
+        self.assertTrue(self.marker.exists())
+
+    def test_without_the_file_verify_conf_is_what_it_always_was(self):
+        r = self.workspace()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.opt / "verify.conf").read_bytes(),
+                         b"python=.\nnode=.\ndatabase=demo-x\neslint_config=\nvite_config=\nvitest_config=\nvitest_workspace=\n")
+        self.assertFalse((self.opt / "record").exists())
+        self.assertTrue(self.marker.exists())
+
+    def test_a_failing_hook_stops_the_job_before_install(self):
+        self.stub("profiles/stub/record", "#!/usr/bin/env python3\nimport sys\nprint('nope', file=sys.stderr)\nsys.exit(3)\n")
+        r = self.workspace()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("::error::profiles/stub/record couldn't record the workspace", r.stdout + r.stderr)
+        self.assertFalse(self.marker.exists())
 
 
 # The Node tools' config files, as agent_job.sh workspace records them (node_configs.py).
