@@ -57,6 +57,8 @@ perl -e 'alarm shift; exec @ARGV' "$timeout_secs" codex exec \
 
 If the rubric does not specify an output format, return findings one per line as: SEVERITY | location | finding
 where SEVERITY is one of: critical, major, minor (impact x likelihood: critical = certain or very likely data loss, breach, or complete failure; major = significant impact, likely to manifest; minor = partial, workaround exists, or cosmetic).
+Likely means a normal workflow reaches it, its ordinary failures included. Give the sequence of events that reaches
+each finding: one only an unusual chain of events reaches is minor unless it loses data or an attacker could choose that path; one that does is at least major.
 If there are no findings, return nothing." \
   >/dev/null || { echo "external-review: codex failed or ran past ${timeout_secs}s; gate skipped" >&2; exit 1; }
 

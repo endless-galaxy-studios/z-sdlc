@@ -109,7 +109,17 @@ Reference docs use this bar as-is — there is no separate HIGH/MEDIUM tier.
 
 Calibrate every finding against the table above **before** assigning its label — reviewers' own labels are input, not the verdict. A finding one reviewer escalated to `critical` that calibrates as `major` is downgraded, and the rationale is recorded in the finding: "Calibrated from agent-reported critical to major: impact is significant but not certain data loss under normal conditions." A report where everything is `critical` is a report that gets ignored.
 
+**Likelihood is read from the path that reaches the finding.** Each finding states the sequence of events that reaches it, and calibration reads its likelihood from that: a finding is *likely to manifest* when a normal workflow reaches it. A normal workflow is what a user, an operator or an automated run does in ordinary use, its ordinary failures included: a command that errors, a run interrupted once, a retry. A finding that only an unusual chain of events reaches (several rare conditions together, or a sequence no normal workflow takes) is a **rare-path finding**. It is not `major`, and it goes to CD under § Rare-Path Findings instead of being fixed. Data loss and security are the exceptions: a finding that loses or corrupts data, or one an attacker could reach by choosing the sequence (a crafted request, a planted file, a race they start), is at least `major` however rare its path, and is fixed like any other. Record the path, and this reading of it, in the finding's rationale.
+
 Calibration applies the criteria; it is never a lever for exiting a review loop. Downgrading a finding so that the loop's exit bar is met is a demotion, governed by `[sdlc-root]/process/manager-rule.md` § No Unilateral Finding Demotion.
+
+### Rare-Path Findings
+
+A rare-path finding (§ Severity Calibration) is classified DECIDE, not FIX. Whether a sequence no normal workflow reaches is worth handling is CD's call, and each fix for one adds text or code with rare paths of its own: that is how a review loop stops converging. So rare-path findings skip the minor batch pass and reach CD together:
+
+1. **One question per round.** After the round's triage, send the round's rare-path findings as one table in a message of its own (the finding, the sequence that reaches it, what a fix would add), then ask CD once with `AskUserQuestion`, the question carrying each finding's one-line summary: leave them all, fix them all, or name the ones to fix (Other). Never one question per finding.
+2. **CD's answer resolves them** (`[sdlc-root]/process/review-fix-loop.md` § Exit Bar, condition 2). A finding CD says to fix becomes a `minor` FIX and joins the minor batch pass (in plan review, the round's revision dispatch, with its `Scope change` marked). When the cap leaves no round to re-review that fix, the question says so, and a finding CD still says to fix is listed in Open Minor Findings with `rare path, to fix: no round left`. A finding CD leaves goes into the Open Minor Findings table with `rare path, left by CD` as why it's open, and stays there until CD closes it.
+3. **In a headless run** (no person present), they don't stop the run. List each in the run's result for CD to decide later, with the sequence that reaches it and what a fix would add (`[sdlc-root]/process/headless-mode.md`, Question the next step does not depend on), and go on. Listed there, they count as resolved for the exit bar.
 
 ### Scope-Change Marker (Planning Context Only)
 
@@ -130,14 +140,14 @@ For plans and reference docs, "location" is the `artifact § section` the findin
 
 ## Open Minor Findings
 
-A review loop exits when no `critical` or `major` FIX findings remain (`[sdlc-root]/process/review-fix-loop.md` § Exit Bar). Minor FIX findings still open at exit are **listed, never silently closed**. The same table also carries any critical or major finding CD directed proceeding with at the round cap, with its real severity and CD's direction:
+A review loop exits when no `critical` or `major` FIX findings remain (`[sdlc-root]/process/review-fix-loop.md` § Exit Bar). Minor FIX findings still open at exit are **listed, never silently closed**. The same table also carries any critical or major finding CD directed proceeding with at the round cap, with its real severity and CD's direction, and each rare-path finding CD left (§ Rare-Path Findings):
 
 ```
 ### Open Minor Findings
 
 | # | Finding | Agent | Location | Why still open |
 |---|---------|-------|----------|----------------|
-| 1 | specific finding | agent-name | file:line or artifact § section | batched pass did not resolve it / round cap reached |
+| 1 | specific finding | agent-name | file:line or artifact § section | batched pass did not resolve it / round cap reached / rare path, left by CD / rare path, to fix: no round left |
 ```
 
 | Context | Where the table lives |

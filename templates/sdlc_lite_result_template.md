@@ -71,7 +71,7 @@ OR
 
 | # | Finding | Agent | Location | Why still open |
 |---|---------|-------|----------|----------------|
-| 1 | [finding] | [agent-name] | [file:line] | [batched pass did not resolve it / round cap reached] |
+| 1 | [finding] | [agent-name] | [file:line] | [batched pass did not resolve it / round cap reached / rare path, left by CD / rare path, to fix: no round left] |
 
 ---
 

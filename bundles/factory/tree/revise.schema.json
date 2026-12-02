@@ -82,7 +82,7 @@
       "description": "Commands run for this revision and their results"
     },
     "findings": {
-      "description": "Open findings: critical/major when escalated, open minors otherwise",
+      "description": "Open findings: critical/major when escalated, open minors otherwise; a rare-path finding (summary starting Rare path:) as a minor in either case",
       "type": "array",
       "items": {
         "type": "object",

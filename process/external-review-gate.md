@@ -275,6 +275,8 @@ The invoking skill builds the payload like:
 {
   echo "Independent review. Report only real defects: correctness, security,"
   echo "data integrity, contract breaks. Skip style. Severity + file:line + why."
+  echo "Severity = impact x likelihood: critical = certain or very likely data loss, breach, or complete failure; major = significant impact, likely to manifest; minor = partial, workaround exists, or cosmetic."
+  echo "Likely means a normal workflow reaches it, its ordinary failures included. Give the sequence of events that reaches each finding: one only an unusual chain of events reaches is minor unless it loses data or an attacker could choose that path; one that does is at least major."
   echo
   echo "=== SPEC/PLAN CONTEXT ==="; cat "$plan_or_spec" 2>/dev/null || echo "(none)"
   echo; echo "=== DIFF ==="; git diff --staged 2>/dev/null || git diff
@@ -403,6 +405,7 @@ Payload (the spec section is omitted for lite plans, which have none):
   echo "handling. Skip style and formatting."
   echo "Format: SEVERITY | artifact § section | finding   (SEVERITY: critical|major|minor)"
   echo "Severity = impact x likelihood if the plan is executed as written: critical = certain or very likely data loss, breach, or complete failure; major = significant impact, likely to manifest; minor = partial, workaround exists, or cosmetic."
+  echo "Likely means normal use of what is built reaches it, its ordinary failures included. Give the sequence of events that reaches each finding: one only an unusual chain of events reaches is minor unless it loses data or an attacker could choose that path; one that does is at least major."
   echo
   echo "=== SPEC ==="; cat "$spec_file" 2>/dev/null || echo "(no spec — lite plan)"
   echo; echo "=== PLAN ==="; cat "$plan_file"

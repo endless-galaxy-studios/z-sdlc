@@ -37,6 +37,55 @@ Each entry contains:
 
 ---
 
+## 2026-12-02: Severity reads likelihood from the path, rare-path findings go to CD together, and a diverging review loop stops
+
+**Origin:**
+- **The adapter session's review of its 0.7.5 migrate-recovery procedure,** which took 19 review rounds against a cap of three.
+- **CD's decision,** relayed by that session and confirmed in this one (2026-12-02):
+  - the severity reading and the stop rule;
+  - rare-path findings as one batched question per round;
+  - no list of states agreed up front;
+  - a headless run lists rare-path findings and goes on.
+
+**What happened:**
+- **Rare chains were rated major.** Most of the later rounds' majors needed an unusual chain of events and lost no data. The scale already said major means "likely to manifest", but nothing said how to read likelihood.
+- **Each fix added text with new edge cases,** so the loop didn't converge.
+- **The cap's escalation offered no way out.** It offered only proceeding or a targeted check, with no sign of divergence and no "change the approach". Rounds past the cap ran outside the doc.
+
+**Changes made:**
+
+1. **`process/finding-classification.md`:**
+   - **§ Severity Calibration:** likely means a normal workflow reaches it, its ordinary failures included. A finding only an unusual chain of events reaches is a rare-path finding, not major. Data loss, and a path an attacker could choose, stay at least major however rare. Each finding states the path that reaches it.
+   - **New § Rare-Path Findings:** they are DECIDE, not FIX, and skip the minor batch pass. They go to CD in one question per round, the table sent first in a message of its own. One CD leaves is listed in Open Minor Findings, and so is one CD says to fix when no round is left to re-review the fix. A headless run lists them in its result.
+2. **`process/review-fix-loop.md`:**
+   - **Step A:** every reviewer states the sequence of events that reaches each finding.
+   - **Step C's divergence check:** count the new critical and major findings that lie in what the previous fix added, leaving out ones carried over from the last round. A loop where most do, two rounds running, stops and escalates.
+   - **Step C, routing:** rare-path findings go to CD together.
+   - **Step D:** the fix diff is kept for the next round's check.
+   - **§ Round Cap:** the escalation carries the divergence measure and offers changing the approach, proceeding, a targeted check or one more round. It defines changing the approach for each kind of review. A round CD grants past the cap is one more round: it escalates again if it leaves a critical or major finding open, and its divergence check decides the recommendation. A targeted check diffs from the last round's state.
+   - **§ Exit Bar:** a headless run's listed rare-path findings count as resolved.
+   - **§ Plan Review:** uses the check.
+   - **Both mirrored blocks change:** items 2, 3, 4 and 7 of the code block; items 1, 2, 3, 4 and 7 of the plan block, whose item 3 sends a rare-path finding CD says to fix into the round's revision with `Scope change` marked, and whose item 4 keeps a copy of the plan file for the check. They are re-copied into `sdlc-execute`, `sdlc-lite-execute`, `sdlc-review-code`, `sdlc-create-reference-doc`, `sdlc-implement`, `sdlc-revise`, `sdlc-plan` and `sdlc-lite-plan`.
+3. **`process/headless-mode.md`:**
+   - rare-path findings join "Question the next step does not depend on";
+   - a diverging loop stops `escalated`, with the measure.
+4. **`CLAUDE-SDLC.md`:**
+   - the direct-dispatch review line;
+   - a § When to Escalate to a Plan bullet for a diverging loop.
+5. **`process/external-review-gate.md` (the plan and diff payloads) and `templates/external-review.sh.template`:** the external reviewer's rubric reads likelihood the same way and asks for each finding's path.
+6. **`templates/result_template.md` and `templates/sdlc_lite_result_template.md`:** Open Minor Findings can say `rare path, left by CD` or `rare path, to fix: no round left`.
+7. **The skills:**
+   - **`sdlc-review-code`:** its own severity lines, its Open Minor Findings values, and round 1's dispatch and Details format, which ask for each finding's path.
+   - **`sdlc-execute` and `sdlc-lite-execute`:** a changed approach becomes a PLAN finding.
+   - **`sdlc-implement`:** its headless line lists rare-path findings under `deferred`.
+   - **`sdlc-revise`:** its headless line lists them in `findings` as `Rare path:` minors, within the summary's 400 characters. `revise.schema.json`'s `findings` description says so.
+
+**Project action:** a project's own `external-review.sh`, copied from the template and never overwritten, gets the rubric's new sentences by hand.
+
+**Rationale:** Minor: a new process convention. No `[contract-change]`: no knowledge-layer phrase changes. Inside the three-round cap, "two rounds running" first holds at round 3, which is the cap itself. So the divergence check mostly sets what the escalation recommends. Past the cap, each granted round is bounded on its own: it escalates again whenever a critical or major finding is left open.
+
+---
+
 ## 2026-12-02: The factory runbook asks organization-wide questions once per organization
 
 **Origin:** CD directive (2026-12-02). A new project's factory install should start from the earlier projects' answers.
