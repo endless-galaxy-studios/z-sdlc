@@ -37,6 +37,30 @@ Each entry contains:
 
 ---
 
+## 2026-12-02: The factory runbook asks organization-wide questions once per organization
+
+**Origin:** CD directive (2026-12-02). A new project's factory install should start from the earlier projects' answers.
+
+**What happened:**
+- **Every row of § 1, every time.** The runbook asked all 23 questions for every project, though about half have one answer for the whole organization: its identities, its review rules, its alarms.
+- **Every project improved at the same time.** The seed gives each project the same improve schedule, and the improve job runs on the shared runners.
+
+**Changes made:**
+
+1. **`process/factory-runbook.md`:**
+   - **§ 1:** a Scope column, and a rule. The first project in an organization asks every row and writes the organization-wide answers to the organization's record. Later projects show those answers once, for CD to confirm or change, then ask only the rest:
+     - organization-wide rows: A1–A4, B2, B3, D4, E2–E4, and the policy parts of A5, C5 and C7;
+     - per-project rows: B1, C1–C4, C6, D1–D3 and E1.
+
+     A later project finds the organization's record where an earlier project's Enablement record names it, or asks CD once.
+   - **§ 4.5:** the organization's record holds those answers too.
+   - **§ 6:** a row for the improve schedule.
+2. **`process/factory.md` Enablement step 2:** give `improve.cron` a time no other project in the organization uses, and list it in the organization's record.
+
+**Rationale:** Minor: a new process convention, the organization's record of § 1's answers. No `[contract-change]`.
+
+---
+
 ## 2026-12-02: Every pnpm profile owns pnpm's patches and .pnpmfile.mjs; the LFS limit, the implement prompt and the seed's configuration rule
 
 **Origin:** Gaps found while the node-firebase profile was built. CD's go (2026-12-02).

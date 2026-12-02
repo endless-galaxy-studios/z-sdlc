@@ -814,7 +814,10 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    token step 8 puts there. Tests that need fixtures from a secret-holding source get them through the
    `fixtures` block (D2 rule 7); leave its `path` empty for none. Write `triage-policy.md` (its
    direction, rules, containers, plan triggers and external sources). Set the files CD should always
-   look at in `factory.json`'s `review.focus` (§ Where to look), starting from the seed's rules. The planning tier (D3) is
+   look at in `factory.json`'s `review.focus` (§ Where to look), starting from the seed's rules. Give `improve.cron`
+   (the improve loop's schedule, D5) a time none of the organization's other projects uses, and list it in the
+   organization's record: the seed's time is the same placeholder in every project, and the improve job runs on
+   the shared runners. The planning tier (D3) is
    required; its database is optional. To give the plan and spec stages one, fill `planning.json` and
    create the read-only role it names (D3 rule 3); list services in `services.json` (D3 rule 4). Leave
    both empty for none.

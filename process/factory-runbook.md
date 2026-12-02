@@ -69,31 +69,40 @@ Ask these together, grouped by topic, before any file changes: four at a time, t
 first, each with its alternatives. Record the answers (§ 0). "Cost to reverse" is how much work a
 changed answer undoes later: ask the high ones carefully, once.
 
-| # | Question | Options | Usual answer | Cost to reverse | Who decides |
-|---|---|---|---|---|---|
-| A1 | How is the install tracked? | An SDLC deliverable; direct dispatch | Direct dispatch, with the Enablement record | Low | CD |
-| A2 | What may the agent do without asking? | Everything but credentials and host root; ask per step | Everything but credentials, root and dashboards | Low | CD |
-| A3 | Whose GitHub identity do agent sessions use? | The sessions App for the product's code, CD's login for infra and setup (factory.md step 13: no seat; its key on CD's machine mints a token for one repository; CD reviews and approves the App's PRs and merges CD's own with the bypass); CD's login for everything (every agent PR is CD's, so CD merges with the ruleset bypass and can't approve); a second account's fine-grained token (a paid seat; CD reviews and approves). An identity of their own names who acted; it contains nothing while a session can still reach CD's login | The sessions App, with infra and setup on CD's login (CD, 2026-11-12). Whichever is chosen, step 9's team of required reviewers is needed: without it, an App's approval merges CD's own PRs | Medium | CD |
-| A4 | Who runs root steps on hosts, and who writes host tokens? | CD; the agent with temporary sudo, removed after | CD writes every token; root steps by CD, or by the agent under temporary sudo CD grants and removes | Low | CD |
-| A5 | What may be pushed to the default branch during the install, and when may a push that deploys go out? | Hold; allow; a window | Name what may ship, and the project's deploy windows | Low | CD |
-| B1 | Does an existing stack profile fit? (§ 2's stack-fit table answers it) | Existing; a new profile upstream (§ 4.1) | Whatever § 2 shows | Medium once workflows render | Agent proposes, CD confirms |
-| B2 | What does a job's `verify` have to pass? | CI's checks; plus integration; plus the migration round trip | CI's checks plus integration, plus the migration round trip if the project migrates | Low | CD |
-| B3 | Where do non-secret test settings live? | The project's test setup (conftest, fixtures); CI's environment | The project's test setup: the suite must run with no CI-only variables | Low | CD |
-| C1 | Release model (D4 rule 13)? | Release branch (the default); the fallback, execution-PR gates | Release branch, unless production's host can't follow a branch | **High** | CD |
-| C2 | Must plans be able to deploy partway through? | Yes: release gates (the broker must take them); no: only at the end, through a Release section | Ask once, write it down, don't revisit | **High** | CD |
-| C3 | Production tier? | None (rule 16: no gates, CD merges releases); checks only (the host deploys the release branch; the broker backs up and checks); deploying (the fallback host) | Follows C1 and the host (§ 2) | **High** | CD |
-| C4 | Built with the install, or after? | With; after (the factory runs without gates meanwhile) | After, unless the first plans need gates | Low | CD |
-| C5 | Which hosts serve production, and do all of them follow the release branch? | Each host listed (§ 2) | All of them, previews of `factory/**` off | Medium | CD |
-| C6 | Is the production host's configuration set in its dashboard or in config-as-code files, and does the production tier's first `baseline` wait for a move between them? | Dashboard; config-as-code; a move first | Settle it before the broker's design: a move changes the code owners, the broker's settings check and the baseline, and a platform may have a cutoff date for one form | **High** | CD |
-| C7 | If services deploy concurrently from one merge and a contract check is built (§ 4.3), how is a background job retired? | Never through the check; a reviewed exception path | Decide with the check: an add-only check alone makes a dead job undeletable | Medium | CD |
-| D1 | How does planning read data (D3)? | None; a database through the planning tier's firewall exception; a read-only MCP service; an env service | The route the host allows; § 4.2 | **High** (a role, a service, a host setting) | CD |
-| D2 | Which outside services may planning read, and who mints their read tokens? | Each service | List them; CD mints each token | Low | CD |
-| D3 | The planning login's column policy? | Generated list, CD classifies the held columns; deny unknown names by default | Deny by default | Low | CD |
-| D4 | Do the execution stages get read-only MCP services (D2 rule 9)? | Context7 only; a reviewed read-only service | Context7 only | Low | CD |
-| E1 | Credentials the inventory finds in git history, or reachable through a planning route: rotate, or accept? | Rotate; accept, recorded | Rotate anything a planning route reaches | Medium | CD |
-| E2 | The project's code owners (step 9): the standard layout? | The standard (factory files and agent configuration owned; knowledge files agent-writable except the governing ones) | Standard: it is decided org-wide and isn't asked again | Low | Decided |
-| E3 | Review rounds per change? | The full roster; sized to risk | Sized to risk: the full roster for production code, host setup and security boundaries | Low | CD |
-| E4 | Who watches scheduled alarms, on which service, and in whose account? | An outside heartbeat service; none | An outside heartbeat for every scheduled alarm (§ 4.6); each check is CD's to create and arm | Low | CD |
+**Organization-wide rows are answered once per organization** (the Scope column). The first project in an
+organization asks every row and writes the organization-wide answers to the organization's record (§ 4.5). A
+later project reads them from there and shows them together, for CD to confirm once or change, then asks the
+rest: the per-project rows, the per-project part of a row that has both, and any organization-wide row the
+record doesn't answer yet. It finds the record where an earlier project's Enablement record names it, or asks CD
+where it is, once. The project's Enablement record (§ 0) holds every answer either way, and names the record. A changed
+organization-wide answer is written back to the organization's record in the same work: it changes what the
+next project starts from, not what earlier projects did.
+
+| # | Question | Options | Usual answer | Cost to reverse | Who decides | Scope |
+|---|---|---|---|---|---|---|
+| A1 | How is the install tracked? | An SDLC deliverable; direct dispatch | Direct dispatch, with the Enablement record | Low | CD | Organization |
+| A2 | What may the agent do without asking? | Everything but credentials and host root; ask per step | Everything but credentials, root and dashboards | Low | CD | Organization |
+| A3 | Whose GitHub identity do agent sessions use? | The sessions App for the product's code, CD's login for infra and setup (factory.md step 13: no seat; its key on CD's machine mints a token for one repository; CD reviews and approves the App's PRs and merges CD's own with the bypass); CD's login for everything (every agent PR is CD's, so CD merges with the ruleset bypass and can't approve); a second account's fine-grained token (a paid seat; CD reviews and approves). An identity of their own names who acted; it contains nothing while a session can still reach CD's login | The sessions App, with infra and setup on CD's login (CD, 2026-11-12). Whichever is chosen, step 9's team of required reviewers is needed: without it, an App's approval merges CD's own PRs | Medium | CD | Organization |
+| A4 | Who runs root steps on hosts, and who writes host tokens? | CD; the agent with temporary sudo, removed after | CD writes every token; root steps by CD, or by the agent under temporary sudo CD grants and removes | Low | CD | Organization |
+| A5 | What may be pushed to the default branch during the install, and when may a push that deploys go out? | Hold; allow; a window | Name what may ship, and the project's deploy windows | Low | CD | Organization: the policy. Project: what may ship and its windows |
+| B1 | Does an existing stack profile fit? (§ 2's stack-fit table answers it) | Existing; a new profile upstream (§ 4.1) | Whatever § 2 shows | Medium once workflows render | Agent proposes, CD confirms | Project |
+| B2 | What does a job's `verify` have to pass? | CI's checks; plus integration; plus the migration round trip | CI's checks plus integration, plus the migration round trip if the project migrates | Low | CD | Organization |
+| B3 | Where do non-secret test settings live? | The project's test setup (conftest, fixtures); CI's environment | The project's test setup: the suite must run with no CI-only variables | Low | CD | Organization |
+| C1 | Release model (D4 rule 13)? | Release branch (the default); the fallback, execution-PR gates | Release branch, unless production's host can't follow a branch | **High** | CD | Project |
+| C2 | Must plans be able to deploy partway through? | Yes: release gates (the broker must take them); no: only at the end, through a Release section | Ask once, write it down, don't revisit | **High** | CD | Project |
+| C3 | Production tier? | None (rule 16: no gates, CD merges releases); checks only (the host deploys the release branch; the broker backs up and checks); deploying (the fallback host) | Follows C1 and the host (§ 2) | **High** | CD | Project |
+| C4 | Built with the install, or after? | With; after (the factory runs without gates meanwhile) | After, unless the first plans need gates | Low | CD | Project |
+| C5 | Which hosts serve production, and do all of them follow the release branch? | Each host listed (§ 2) | All of them, previews of `factory/**` off | Medium | CD | Organization: every host follows the release branch. Project: its hosts |
+| C6 | Is the production host's configuration set in its dashboard or in config-as-code files, and does the production tier's first `baseline` wait for a move between them? | Dashboard; config-as-code; a move first | Settle it before the broker's design: a move changes the code owners, the broker's settings check and the baseline, and a platform may have a cutoff date for one form | **High** | CD | Project |
+| C7 | If services deploy concurrently from one merge and a contract check is built (§ 4.3), how is a background job retired? | Never through the check; a reviewed exception path | Decide with the check: an add-only check alone makes a dead job undeletable | Medium | CD | Organization: how a job is retired. Project: whether it applies |
+| D1 | How does planning read data (D3)? | None; a database through the planning tier's firewall exception; a read-only MCP service; an env service | The route the host allows; § 4.2 | **High** (a role, a service, a host setting) | CD | Project |
+| D2 | Which outside services may planning read, and who mints their read tokens? | Each service | List them; CD mints each token | Low | CD | Project |
+| D3 | The planning login's column policy? | Generated list, CD classifies the held columns; deny unknown names by default | Deny by default | Low | CD | Project |
+| D4 | Do the execution stages get read-only MCP services (D2 rule 9)? | Context7 only; a reviewed read-only service | Context7 only | Low | CD | Organization |
+| E1 | Credentials the inventory finds in git history, or reachable through a planning route: rotate, or accept? | Rotate; accept, recorded | Rotate anything a planning route reaches | Medium | CD | Project |
+| E2 | The project's code owners (step 9): the standard layout? | The standard (factory files and agent configuration owned; knowledge files agent-writable except the governing ones) | Standard: it is decided org-wide and isn't asked again | Low | Decided | Organization |
+| E3 | Review rounds per change? | The full roster; sized to risk | Sized to risk: the full roster for production code, host setup and security boundaries | Low | CD | Organization |
+| E4 | Who watches scheduled alarms, on which service, and in whose account? | An outside heartbeat service; none | An outside heartbeat for every scheduled alarm (§ 4.6); each check is CD's to create and arm | Low | CD | Organization |
 
 ---
 
@@ -369,7 +378,8 @@ Before § 3, the organization's own pieces: an organization on Team or above (st
 (`create_app.py`, step 5); the echo service (step 4); the shared runner host and its own repository
 (step 8); the runner audit and its App (step 12); the job image's package for the profile (step 3);
 the sessions App (`create_app.py --sessions`, step 13), installed on selected repositories only.
-Record each one's values where the next project's install will look.
+Record each one's values, and § 1's organization-wide answers, where the next project's install will look: the
+organization's record (a page in its own docs; never a secret).
 
 
 ### 4.6 A scheduled alarm or check
@@ -455,6 +465,7 @@ right-hand column says what to do.
 | Pre-existing credentials | Purpose-made logins | A superuser-backed route, secrets in history, no TLS | Audit credential reach first | § 2 item 7 |
 | Scheduled checks | Assumed to run on time | Measured: most hourly slots never ran | An outside heartbeat | § 3.8 |
 | What "copy work" covers | Almost everything | 2.5 of about 83 hours | § 2 finds the rest first | § 2 |
+| The improve loop's schedule (`improve.cron`) | The seed's time, in each | — | A time of its own per project, listed in the organization's record: the improve job runs on the shared runners | An unused time (factory.md Enablement step 2) |
 
 ---
 
