@@ -37,6 +37,32 @@ Each entry contains:
 
 ---
 
+## 2026-12-06: Checkpoints on a default branch that takes only pull requests
+
+**Origin:** CD's answer for a project whose default branch takes changes only through pull requests: every session
+works on its own branch, and its checkpoint commits land with its pull request. CD's go for the doc, 2026-12-06.
+
+**What happened:** a checkpoint pushes its artifact commit before it comments, so the comment's SHA-pinned link
+resolves. `github-checkpoints.md` never mentioned a protected default branch. There every checkpoint push is refused,
+the rebase-and-retry changes nothing, and each checkpoint fails through with a degraded link. A squash or rebase
+merge, or a rewritten branch, would also strand the commits earlier links pinned.
+
+**Changes made:**
+
+1. **`process/github-checkpoints.md` § Commit Conventions:** a new subsection, A default branch that takes only pull
+   requests:
+   - every session works on its own branch;
+   - its pull request merges with a merge commit, never a squash or a rebase;
+   - a branch is never rewritten once a checkpoint has linked one of its commits;
+   - CP-10 waits for the merge.
+   § Failure Classes says a rule-refused push takes the non-fast-forward path and fails through.
+2. **`skills/sdlc-manage-github/SKILL.md` Recipe 5:** a session branch's first push sets its upstream
+   (`git push -u origin HEAD`), and checkpoints push to the session's branch, never a protected default branch.
+
+**Rationale:** Patch: it covers a repository setting the existing contract didn't name. No `[contract-change]`.
+
+---
+
 ## 2026-12-06: The `django-node` stack profile, per-project command limits, the `sys.path` names guard, and new owned files in every profile
 
 **Origin:** A Django project installing the factory, whose stack no profile fit. CD's decision there: build the new

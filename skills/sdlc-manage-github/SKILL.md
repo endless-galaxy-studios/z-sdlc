@@ -478,6 +478,11 @@ Pathspec-scoped commit, push, and SHA capture. Never bulk-staged, never force-pu
    ```bash
    git push
    ```
+   A session branch's first push has no upstream yet: when `git rev-parse --abbrev-ref @{u}`
+   fails and the current branch isn't the default branch, push with `git push -u origin HEAD`
+   instead, which creates the same branch on the remote. On a default branch that takes only
+   pull requests, checkpoints push to the session's branch, never the default branch
+   (`[sdlc-root]/process/github-checkpoints.md` § Commit Conventions).
    On a non-fast-forward rejection: `git pull --rebase`, then retry the push once. If the
    rebase itself hits a conflict: `git rebase --abort`, fail through (comment posts with the
    workspace path plus a note that the file reaches GitHub at the next push; `log-miss`

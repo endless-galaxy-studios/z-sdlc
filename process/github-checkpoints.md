@@ -667,6 +667,29 @@ conflict. The execution commit at CP-7 will find the spec and the plan already c
 that is correct and must not be read as a completeness violation. The rule requires that no
 artifact goes *uncommitted*, not that every artifact lands in one commit.
 
+### A default branch that takes only pull requests
+
+Where a ruleset or branch protection lets changes reach the default branch only through a pull
+request, a checkpoint's push to it is refused every time. The refusal is not a non-fast-forward,
+so the rebase-and-retry changes nothing, and the checkpoint fails through with a degraded link.
+Three conventions keep the links working:
+
+1. **Every session works on its own branch,** and its checkpoint commits go there. A
+   SHA-pinned link resolves from any branch the commit is on, so it works as soon as the push
+   lands. The first push of a new branch sets its upstream (`sdlc-manage-github` Recipe 5), and
+   the checkpoint commits reach the default branch with the session's pull request.
+2. **That pull request merges with a merge commit,** never a squash or a rebase. A merge
+   commit keeps the linked commits on the default branch for good. A squash or rebase merge
+   puts new commits there instead, and leaves the linked ones only on the session branch and
+   its pull request.
+3. **Once a checkpoint has linked a commit, the branch is never rewritten:** no squash, no
+   rebase, no force-push. Rewriting leaves the linked commits on no branch at all, and a
+   pinned link to such a commit can stop resolving. Commits no checkpoint has linked may still
+   be tidied before the first checkpoint push.
+
+CP-10's main-branch links need the moved files on the default branch, so the caller holds
+CP-10 until the session's pull request merges (§ Headless Runs, the caller's apply order).
+
 ---
 
 ## Call Budgets
@@ -937,7 +960,7 @@ below are policy; the actions that implement them — and the exact commands —
 | **Transient network / API 5xx / timeout** | Single flaky calls are common; a second failure means something real. One immediate retry, no meaningful pause. |
 | **404 / wrong repo** | Cheap to re-resolve from the repo's own remote, and it catches the most common misconfiguration. One re-resolve, one retry. |
 | **Auth failure** (unauthenticated, no token) | Nothing safe can fix this in-session. Confirm the diagnosis once, then fail through. |
-| **Push rejected, non-fast-forward** | A concurrent session pushed first — expected steady state, not an anomaly. One rebase-on-pull, one retry push. The SHA is **re-captured after the rebase** — the pre-rebase SHA is not the pushed SHA. |
+| **Push rejected, non-fast-forward** | A concurrent session pushed first — expected steady state, not an anomaly. One rebase-on-pull, one retry push. The SHA is **re-captured after the rebase** — the pre-rebase SHA is not the pushed SHA. A push a branch rule refuses (a default branch that takes only pull requests) takes the same path, and its retry fails too, so it fails through; § Commit Conventions, A default branch that takes only pull requests, avoids it. |
 | **Rebase hits a conflict** | Abort and fail through. A checkpoint auto-resolving another session's conflict is exactly the failure the commit conventions exist to prevent. Never resolve, never force. |
 | **Rate limit** | **No remediation** — fail through immediately. Reset windows can be an hour; waiting is indistinguishable from blocking. |
 | **Target board has no column with the required name** | **No remediation** — fail through. Never closest-match. A column named `Done` on some other board is not the `staged` column. |
