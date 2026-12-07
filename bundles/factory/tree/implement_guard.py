@@ -97,7 +97,8 @@ GOVERNING_KNOWLEDGE = tuple("ops/sdlc/knowledge/" + name for name in (
 # reaches every project's test on migration (a seed is never updated, and a copied list drifts). Each glob in
 # factory.md's list has a sample here.
 NODE_BUILD_FILES = (
-    "package.json", ".npmrc", "eslint.config.js", "eslint.config.mjs", ".eslintrc.json", ".eslintrc.js",
+    "package.json", ".npmrc", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts",
+    "eslint.config.mts", "eslint.config.cts", ".eslintrc.json", ".eslintrc.js",
     "tsconfig.json", "tsconfig.app.json", "vite.config.ts", "vite.config.js", "vite.config.mjs", "vitest.config.ts",
     "vitest.config.js", "vitest.workspace.ts", "vitest.projects.ts", ".env", ".env.production",
     "postcss.config.js", "postcss.config.mjs", ".postcssrc", ".postcssrc.json", "babel.config.js", ".babelrc",

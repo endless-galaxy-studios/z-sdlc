@@ -37,6 +37,37 @@ Each entry contains:
 
 ---
 
+## 2026-12-07: Every ESLint config name in the owned samples, and no project section fenced into CLAUDE.md's SDLC region
+
+**Origin:** Reviewers of a project migrating to v3.3.0: its security reviewer (ESLint's config lookup, read in ESLint's
+source through Context7) and its compliance auditor (its `CLAUDE.md`). CD's go for both, without a release, 2026-12-07.
+
+**What happened:**
+- **The guard's Node samples named two of ESLint's six config files** (`eslint.config.js`, `.mjs`; not `.cjs`, `.ts`,
+  `.mts`, `.cts`). The factory's checks already knew all six, but a project whose CODEOWNERS listed names one by one
+  passed its seeded test with four unowned. ESLint 10 obeys the config nearest each linted file, so an unowned one in
+  a subfolder would govern lint there.
+- **`sdlc-migrate` §2.1e fences the SDLC sections of `CLAUDE.md` from the first to the last.** A project's own section
+  between two of them ended up inside the fence, and read as a deviation at every later migration. CD moved that
+  project's sections out by hand.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:** `NODE_BUILD_FILES` samples all six `eslint.config.*` names.
+2. **`process/factory.md` § Stack Profiles:** the Node bullet says every `eslint.config.*` name is owned at any depth,
+   and why.
+3. **`skills/sdlc-migrate/SKILL.md` §2.1e:**
+   - before writing `SDLC-START` and `SDLC-END`, migration asks CD about each project section between SDLC sections:
+     move it outside the region, or keep it inside as a `PROJECT-SECTION` addition;
+   - a project section an earlier migration already fenced in gets the same question, not a deviation.
+
+**Project action:** a project whose CODEOWNERS lists ESLint config names one by one adds the other four, or
+`eslint.config.*`, when its seeded CODEOWNERS test names them.
+
+**Rationale:** Patch: both strengthen existing contracts. No `[contract-change]`.
+
+---
+
 ## 2026-12-06: `/eli5` explains in plain words through one everyday comparison, and draws on request
 
 **Origin:** CD, 2026-12-06, after a session explained the factory's `sys.path` names guard. Three precise paragraphs

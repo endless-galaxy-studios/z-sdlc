@@ -820,7 +820,8 @@ new profile adds its own.
   rules language runs no code, so the profile doesn't require them; a project that deploys them should own them
   anyway, since they decide production's access.
 - **Node, in every profile:** `package.json` (`install` runs its lifecycle scripts), `.npmrc`, the eslint
-  (`eslint.config.*`, `.eslintrc*`, and `eslint-suppressions.json`, which ESLint 9.24+ applies from its working
+  (`eslint.config.*`, every one of its six names at any depth, since ESLint 10 obeys the one nearest each linted
+  file; `.eslintrc*`; and `eslint-suppressions.json`, which ESLint 9.24+ applies from its working
   directory whenever it exists, silencing every error it lists; a file a `--suppressions-location` names needs its
   own line), TypeScript (`tsconfig*.json`), Vite and Vitest
   (`vite.config.*`, `vitest.config.*`, and `vitest.workspace.*` or `vitest.projects.*`, which choose the
