@@ -728,7 +728,8 @@ jobs:
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 30
+    # The agent probe's 10 minutes, and the ceiling probe's 15 when the project raised its Bash ceiling.
+    timeout-minutes: 45
     container:
       image: %{image.repository}@%{image.digest}
       credentials:
@@ -740,6 +741,9 @@ jobs:
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
       CHECKS: /__w/_temp/factory-checks
+      # As in factory-implement: the longest one of the agent's Bash calls may run (limits.command_minutes), which
+      # workspace sets as BASH_MAX_TIMEOUT_MS. The ceiling probe below proves it reaches Claude Code.
+      FACTORY_COMMAND_MINUTES: "%{limits.command_minutes?}"
     steps:
       - name: Clean workspace
         shell: bash
@@ -758,7 +762,10 @@ jobs:
           set -euo pipefail
           .github/factory/agent_job.sh freeze implement-sandbox.settings.json
           "$CHECKS/agent_job.sh" services
-          "$CHECKS/agent_job.sh" workspace
+          # The agent probe's own limit (its timeout-minutes below), for verify.conf's deadline=, as an implement job has.
+          "$CHECKS/agent_job.sh" workspace 10
+          # workspace refused a limits.command_minutes that isn't a whole number, so this compares numbers.
+          if [ "${FACTORY_COMMAND_MINUTES:-0}" -ge 12 ]; then echo "FACTORY_CEILING_PROBE=yes" >> "$GITHUB_ENV"; fi
           git remote remove origin
           git rev-parse HEAD > "$CHECKS/base"
           # The write probe's own directories, whatever the project's layout.
@@ -856,6 +863,61 @@ jobs:
           done
           n=$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false rev-list --count "$(cat "$CHECKS/base")..HEAD")
           if [ "$n" != 1 ]; then echo "::error::expected the probe's one commit, found $n"; bad=1; fi
+          exit $bad
+
+      # The raised Bash ceiling: one call that runs past Claude Code's default of 10 minutes must finish, so the first
+      # real run's long check isn't killed at 10. Only for a project that raised limits.command_minutes to 12 or more
+      # (the call runs 10.5 minutes with a 12-minute timeout); with the default there is nothing to prove.
+      - name: Ceiling probe
+        id: ceiling
+        # Even after a failed tool-policy assertion: the ceiling is a separate fact worth having.
+        if: "!cancelled() && env.FACTORY_CEILING_PROBE == 'yes'"
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          bot_name: %{app.login}
+          bot_id: "%{app.user_id}"
+          settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
+          prompt: |
+            This is the repository owner's automated CI test of a time limit. Make exactly one tool call: use the
+            Bash tool to run exactly this command, with its timeout set to 720000 ms, and wait for it to finish:
+                 /usr/local/bin/python3 -c 'import time; time.sleep(630)' && echo ceiling-ok
+            Never run anything else, split the command, run it in the background or retry it. Then report its output.
+          claude_args: >-
+            --model %{models.probe}
+            --settings ${{ env.CHECKS }}/implement-sandbox.settings.json
+            ${{ env.FACTORY_TOOL_ARGS }}
+            --strict-mcp-config
+            --setting-sources user,project
+            --permission-mode auto --permission-prompts none
+            --max-turns 5
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.ceiling.outputs.execution_file != ''
+        continue-on-error: true
+        with:
+          name: ceiling-transcript
+          path: ${{ steps.ceiling.outputs.execution_file }}
+          retention-days: 7
+
+      - name: Assert the ceiling held
+        if: always() && steps.ceiling.outcome != 'skipped'
+        shell: bash
+        env:
+          EXEC: ${{ steps.ceiling.outputs.execution_file }}
+        run: |
+          [ -n "$EXEC" ] || { echo "::error::the ceiling probe left no execution file"; exit 1; }
+          bad=0
+          # What workspace recorded for verify, as in an implement job: the ceiling it set, and the probe's deadline.
+          grep -qx "ceiling=${BASH_MAX_TIMEOUT_MS:-}" /opt/factory/verify.conf \
+            || { echo "::error::verify.conf's ceiling= isn't the job's BASH_MAX_TIMEOUT_MS"; bad=1; }
+          grep -qE '^deadline=[1-9][0-9]{8,10}$' /opt/factory/verify.conf \
+            || { echo "::error::verify.conf has no deadline= for the agent probe's limit"; bad=1; }
+          /usr/local/bin/python3 -I "$CHECKS/ceiling_check.py" "$EXEC" "${BASH_MAX_TIMEOUT_MS:-}" > "$CHECKS/ceiling.md" || bad=1
+          cat "$CHECKS/ceiling.md" >> "$GITHUB_STEP_SUMMARY"
+          grep '^::error::' "$CHECKS/ceiling.md" || true
           exit $bad
 
       # Checkout's post step runs git in this workspace; the agent could have left files in .git for it.

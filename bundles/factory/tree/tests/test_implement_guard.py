@@ -3,6 +3,8 @@ repositories, the results and the PR bodies. They use the fixtures below, not th
 operations catalog: test_codeowners.py (the project's) checks its real CODEOWNERS. Run by CI:
 python -m unittest discover -s .github/factory/tests"""
 
+import contextlib
+import io
 import json
 import re
 import os
@@ -889,6 +891,7 @@ ENV = {"name": "Environment read", "why": "a setting production needs", "tier": 
        "except": ["**/tests/**"]}
 ACCESS = {"name": "Access check", "why": "who may call what", "removed": "login_required"}
 FLOAT = {"name": "Float field", "why": "money is Decimal", "tier": "high", "paths": ["/app/"], "added": "FloatField"}
+DJANGO_NODE = json.dumps({"stack": {"profile": "django-node", "python": "api"}, "review": {"focus": [MIGRATION, ENV]}})
 
 
 def named(flags):
@@ -1357,12 +1360,160 @@ class FocusDiffs(unittest.TestCase):
             self.assertIsNone(self.publish(self.base, "implement", Result().ok(), expect=1))
 
 
+    # main() in a django-node project: the agent's commits, checked against factory.json's stack and the Python names the
+    # agent job recorded beside the bundle (python_names.py; the rule's own cases are test_python_names.py's).
+    def names(self, **keys):
+        names = {"python": "3.10.0", "stdlib": ["email", "importlib", "json", "logging", "os", "sys", "unittest"],
+                 "installed": ["django", "slack", "yaml"],
+                 "namespace": ["nsx"], "base_modules": [], "base_dirs": [], **keys}
+        (self.root / "python-names.json").write_text(json.dumps(names))
+
+    def agent_commits(self, *files, remove=()):
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        for path in files:
+            self.write(path, "X = 1\n")
+        for path in remove:
+            (self.src / path).unlink()
+        self.commit("agent")
+        run("git", "switch", "-q", "main", cwd=self.src)
+
+    def refused(self, *files, why="the test runner puts api first on sys.path", settings=DJANGO_NODE, stage="implement",
+                result=None, env=None, **kw):
+        self.agent_commits(*files, **kw)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.publish(self.base, stage, result or Result().ok(), settings=settings, env=env, expect=1)
+        self.assertIn(why, out.getvalue())
+
+    def test_revise_and_execute_are_checked_too(self):
+        self.names()
+        self.refused("api/json.py", stage="revise", result=Revise().ok(), env={"REVISION": "1", "REVISION_LIMIT": "3"},
+                     why="api/json.py: the test runner puts api first on sys.path")
+        for leftover in ("dst", "out"):
+            subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
+        subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
+        self.refused("api/json.py", stage="execute", why="api/json.py: the test runner puts api first on sys.path")
+
+    def test_a_document_stage_is_never_asked(self):
+        # Its commits are held to its document paths, and its job hands over no names: even with the Python directory at
+        # the root, where every document is in it, nothing is checked and nothing is refused for want of names.
+        settings = self.root / "dn.json"
+        settings.write_text(json.dumps({"stack": {"profile": "django-node", "python": "."}}))
+        with mock.patch.object(guard, "FOCUS_SETTINGS", settings), mock.patch.object(guard, "git") as git_:
+            for stage in ("plan", "spec", "split"):
+                self.assertIsNone(guard.check_shadowing("a" * 40, "b" * 40, self.root / "missing.json", stage))
+            git_.assert_not_called()
+
+    def test_refuses_a_module_named_like_a_standard_library_one(self):
+        self.names()
+        self.refused("api/json.py", why="api/json.py: the test runner puts api first on sys.path, so this would replace `json` "
+                                        "from the standard library; rename it")
+
+    def test_refuses_a_package_with_an_init(self):
+        self.names()
+        self.refused("api/logging/__init__.py")
+
+    def test_refuses_an_installed_name_and_a_directory_merging_into_an_installed_namespace_package(self):
+        for path, why in (("api/yaml.py", "`yaml` from an installed package"),
+                          ("api/nsx/sub/__init__.py", "the installed namespace package `nsx`")):
+            with self.subTest(path=path):
+                for leftover in ("dst", "out"):
+                    subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
+                subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
+                self.names()
+                self.refused(path, why=why)
+
+    def test_refuses_it_in_any_commit_even_when_a_later_one_removes_it(self):
+        self.names()
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("api/sys.py", "X = 1\n")
+        self.commit("add")
+        (self.src / "api/sys.py").unlink()
+        self.write("api/ok.py", "X = 1\n")
+        self.commit("remove")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE, expect=1)
+
+    def test_accepts_other_names_and_a_namespace_directory(self):
+        self.names()
+        self.agent_commits("api/feature.py", "api/email/notes.py", "api/slack/bot.py")
+        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
+
+    def test_what_the_base_already_had_is_the_project_s_own(self):
+        self.write("api/json.py", "Y = 1\n")
+        self.write("api/nsx/a.py", "Y = 1\n")
+        self.commit("legacy")
+        self.base = self.rev("HEAD")
+        self.names()
+        self.agent_commits("api/json.py", "api/nsx/b.py", remove=())
+        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
+
+    def test_an_init_added_to_a_namespace_directory_the_base_had_is_a_new_module(self):
+        self.write("api/email/notes.py", "X = 1\n")
+        self.commit("legacy")
+        self.base = self.rev("HEAD")
+        self.names()
+        self.refused("api/email/__init__.py", why="`email` from the standard library")
+
+    def test_accepts_the_removal_of_a_module_that_was_already_there(self):
+        self.write("api/json.py", "X = 1\n")
+        self.commit("legacy")
+        self.base = self.rev("HEAD")
+        self.names()
+        self.agent_commits("api/feature.py", remove=("api/json.py",))
+        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
+
+    def test_only_the_python_directory_counts(self):
+        self.names()
+        # apix/ shares api's first letters, and api/sub/json.py is inside a package: neither is at api's top.
+        self.agent_commits("web/json.py", "api/sub/json.py", "apix/json.py")
+        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
+
+    def test_the_python_directory_may_be_the_root(self):
+        self.names()
+        root = json.dumps({"stack": {"profile": "django-node", "python": "."}, "review": {"focus": [MIGRATION, ENV]}})
+        self.refused("json.py", settings=root, why="json.py: the test runner puts . first on sys.path")
+
+    def test_without_the_recorded_names_a_commit_to_the_python_directory_is_refused(self):
+        for names in (None, "{not json", json.dumps({"stdlib": ["json"]})):
+            with self.subTest(names=names):
+                for leftover in ("dst", "out", "python-names.json"):
+                    subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
+                subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
+                if names is not None:
+                    (self.root / "python-names.json").write_text(names)
+                self.refused("api/feature.py", why="can't be checked against what manage.py's sys.path would let them replace")
+        # Nothing in the Python directory: nothing to check, so no names are needed.
+        for leftover in ("dst", "out", "python-names.json"):
+            subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
+        subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
+        self.agent_commits("web/page.ts")
+        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
+
+    def test_other_profiles_and_settings_that_dont_load_are_not_asked(self):
+        other = json.dumps({"stack": {"profile": "python-uv-node", "python": "api"}, "review": {"focus": [MIGRATION]}})
+        for settings in (other, json.dumps({"review": {"focus": [MIGRATION]}}), "{not json", False):
+            with self.subTest(settings=settings):
+                for leftover in ("dst", "out"):
+                    subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
+                (self.root / "factory.json").unlink(missing_ok=True)
+                subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
+                self.agent_commits("api/json.py")
+                self.publish(self.base, "implement", Result().ok(), settings=settings)
+
+
 class ProfileBuildFiles(unittest.TestCase):
     """The lists a project's seeded test_codeowners.py reads (profile_build_files), against the profiles shipped."""
 
     def test_every_profile_has_its_lists(self):
         shipped = {p.name for p in (FACTORY / "profiles").iterdir() if p.is_dir()}
         self.assertEqual(set(guard.PROFILE_BUILD_FILES), shipped)
+
+    def test_django_node_adds_manage_py_to_python_node_s_list(self):
+        paths = guard.profile_build_files({"profile": "django-node", "python": "api", "node": "app"})
+        self.assertIn("api/manage.py", paths)
+        self.assertIn("api/requirements.txt", paths)
+        self.assertNotIn("api/manage.py", guard.profile_build_files({"profile": "python-node", "python": "api", "node": "app"}))
 
     def test_the_paths_sit_in_the_stack_s_directories(self):
         paths = guard.profile_build_files({"profile": "python-uv-node", "python": "api", "node": "web/"})
@@ -1413,7 +1564,9 @@ class ProfileBuildFiles(unittest.TestCase):
                  "yarn.lock", ".yarnrc", ".yarnrc.yml", ".yarnclean", ".yarn/", ".pnp.*", "bun.lock", "bun.lockb", "bunfig.toml",
                  "vlt-lock.json", "vlt.json", ".npmrc",
                  ".pnpmfile.cjs", ".pnpmfile.mjs", "firebase.json", ".firebaserc", "patches/", "eslint.config.*", "tsconfig*.json", "vite.config.*", "vitest.config.*",
-                 "vitest.workspace.*", "vitest.projects.*", ".env*", ".eslintrc*", "postcss.config.*", ".postcssrc*", "babel.config.*", ".babelrc*"]
+                 "vitest.workspace.*", "vitest.projects.*", ".env*", ".eslintrc*", "postcss.config.*", ".postcssrc*", "babel.config.*", ".babelrc*",
+                 "next.config.*", "eslint-suppressions.json"]
+        globs.append("manage.py")  # django-node's list
         patterns = guard.codeowners_patterns("".join(f"{g} @owner\n" for g in globs))
         for profile in guard.PROFILE_BUILD_FILES:
             for path in guard.profile_build_files({"profile": profile, "python": "a/b", "node": "c"}):

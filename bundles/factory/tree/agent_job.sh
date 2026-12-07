@@ -13,13 +13,17 @@
 #   services [file]     start the stack profile's test services (test-services.sh <socket dir> <database> <stack.python>);
 #                       their settings go into the project's env file (factory.json stack.env_file), or into the
 #                       file named
-#   workspace           install the profile's test-services wrapper and verify at /opt/factory, with
+#   workspace [<minutes>]
+#                       install the profile's test-services wrapper and verify at /opt/factory, with
 #                       verify.conf (the stack's directories, and the config file each Node tool loads,
 #                       which verify pins, plus the lines of the profile's optional `record` file), run its
-#                       install.sh (the dependencies), point the project's
+#                       install.sh (the dependencies), record the Python module names the project's directory
+#                       must not take (python_names.py), point the project's
 #                       paths (stack.env) into the workspace, set the factory's git identity, exclude
 #                       what's never the run's work (excludes) and record the hooks' hashes. Run
-#                       after services, and after any secret is out of the environment.
+#                       after services, and after any secret is out of the environment. <minutes> is the
+#                       agent step's own time limit, for verify.conf's deadline= (none without it); the
+#                       job's FACTORY_COMMAND_MINUTES (limits.command_minutes) sets the agent's Bash ceiling.
 #   excludes <profile>  exclude what's never the run's work from git status: each name the sandbox mounts
 #                       over at the workspace's root that doesn't exist there, and the tool state the
 #                       profile names (profiles/<profile>/excludes). In .git/info/exclude, for the agent's
@@ -72,6 +76,16 @@ stack() {
   node_dir=$(jq -r .stack.node "$here/factory.json")
   env_file=$(jq -r .stack.env_file "$here/factory.json")
   database=$(jq -r .stack.database "$here/factory.json")
+  # Optional: the Django settings module a django-node profile's verify passes as --settings. Empty for any other.
+  # `// empty` because jq prints a missing key as the word null, which looks like a module name.
+  test_settings=$(jq -r '.stack.test_settings // empty' "$here/factory.json")
+  [[ -z $test_settings || $test_settings =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$ ]] \
+    || { echo "::error::factory.json's stack.test_settings isn't a dotted Python module name"; exit 1; }
+  # Optional: how long the project's full test suite takes, run serially on the runner, in minutes; a profile's verify
+  # starts the full suite only when that much time is left (django-node). Empty for a project that hasn't timed it.
+  suite_minutes=$(jq -r '.stack.suite_minutes // empty' "$here/factory.json")
+  [[ -z $suite_minutes || $suite_minutes =~ ^[1-9][0-9]{0,2}$ ]] \
+    || { echo "::error::factory.json's stack.suite_minutes isn't a whole number of minutes from 1 to 999"; exit 1; }
 }
 # The names the sandbox mounts over at the workspace's root (Claude Code 2.1.330's sandbox). Where none exists it
 # makes an empty file there to mount on, which sandboxed `git status` lists as untracked while a command runs, and
@@ -146,6 +160,14 @@ case "$cmd" in
 
   workspace)
     stack
+    # The agent step's time limit, and the longest one of its Bash calls may run (Claude Code's own ceiling, 10 minutes,
+    # unless factory.json's limits.command_minutes, rendered into the job's FACTORY_COMMAND_MINUTES, raises it).
+    minutes=${1:-}
+    [[ -z $minutes || $minutes =~ ^[1-9][0-9]{0,3}$ ]] || { echo "::error::workspace: <minutes> isn't a whole number"; exit 2; }
+    command_minutes=${FACTORY_COMMAND_MINUTES:-}
+    [[ -z $command_minutes || $command_minutes =~ ^[1-9][0-9]{0,3}$ ]] \
+      || { echo "::error::factory.json's limits.command_minutes isn't a whole number of minutes"; exit 1; }
+    ceiling=$(( ${command_minutes:-10} * 60000 ))
     # Sandboxed Bash reaches the test services (started outside the sandbox) only through this wrapper,
     # and runs the project's checks with verify (the factory's skills name it, not the commands).
     install -D -m 755 "$here/profiles/$profile/with-test-services" /opt/factory/with-test-services
@@ -156,6 +178,14 @@ case "$cmd" in
     # The filmed pass's overlay and pacing (D6 rule 7), which the project's evidence helper loads in with-browser --film.
     install -D -m 644 "$here/evidence_film.mjs" /opt/factory/evidence_film.mjs
     printf 'python=%s\nnode=%s\ndatabase=%s\n' "$python_dir" "$node_dir" "$database" > /opt/factory/verify.conf
+    if [ -n "$test_settings" ]; then printf 'test_settings=%s\n' "$test_settings" >> /opt/factory/verify.conf; fi
+    if [ -n "$suite_minutes" ]; then printf 'suite_minutes=%s\n' "$suite_minutes" >> /opt/factory/verify.conf; fi
+    # When the agent step is stopped at the latest (recorded now, so the real stop comes later), and the longest one Bash
+    # call may run: a profile's verify keeps a long check inside both, and reads them here, never from the agent's
+    # environment. No deadline= when the step's limit wasn't given (reproduce, plan, revise-doc, and smoke's jobs but
+    # implement-tools, which gives its agent probe's): a verify then doesn't guess one.
+    if [ -n "$minutes" ]; then printf 'deadline=%s\n' "$(( $(date +%s) + minutes * 60 ))" >> /opt/factory/verify.conf; fi
+    printf 'ceiling=%s\n' "$ceiling" >> /opt/factory/verify.conf
     # The config file each Node tool loads in the checkout, recorded before the agent starts: verify pins
     # them, and fails when a file added since would replace one (node_configs.py).
     install -D -m 644 "$here/node_configs.py" /opt/factory/node_configs.py
@@ -172,6 +202,23 @@ case "$cmd" in
     fi
     chmod 644 /opt/factory/verify.conf
     "$here/profiles/$profile/install.sh" "$python_dir" "$node_dir"
+    # The module names stack.python must not take, for a profile whose runner puts it first on sys.path (django-node), from
+    # this image's interpreter and what install.sh installed, before the agent: the publish guard reads the frozen copy
+    # beside the run's bundle (bundle), and verify the one at /opt/factory.
+    # applies prints yes for such a profile and no for any other. Anything else (a crash, which exits 1 as a plain "no"
+    # exit status would, a missing interpreter) stops the job and never reads as "not this profile".
+    applies=$(/usr/local/bin/python3 -I "$here/python_names.py" applies "$profile") \
+      || { echo "::error::python_names.py applies $profile failed (exit $?)"; exit 1; }
+    case $applies in
+      yes)
+        install -D -m 644 "$here/python_names.py" /opt/factory/python_names.py
+        /usr/local/bin/python3 -I "$here/python_names.py" record "$python_dir" > "$CHECKS/python-names.json" \
+          || { echo "::error::python_names.py couldn't record the Python module names"; exit 1; }
+        install -D -m 644 "$CHECKS/python-names.json" /opt/factory/python-names.json
+        ;;
+      no) ;;
+      *) echo "::error::python_names.py applies $profile answered neither yes nor no"; exit 1 ;;
+    esac
     # Paths this project's code reads, moved into the workspace: the sandbox's root is read-only (the
     # model directory, /app/ml_models by default).
     jq -r '.stack.env // {} | to_entries[] | "\(.key)=\(env.GITHUB_WORKSPACE)/\(.value)"' "$here/factory.json" >> "$GITHUB_ENV"
@@ -182,6 +229,8 @@ case "$cmd" in
     excludes "$profile"
     # quiesce compares the hooks after the agent (the sandbox can't write them; this proves it).
     find .git/hooks -type f -exec sha256sum {} + | sort > "$CHECKS/git-hooks.sha256"
+    # The agent step's Bash ceiling, written last so nothing install.sh ran can replace it.
+    if [ -n "$command_minutes" ]; then echo "BASH_MAX_TIMEOUT_MS=$ceiling" >> "$GITHUB_ENV"; fi
     ;;
 
   excludes)
@@ -313,6 +362,8 @@ case "$cmd" in
     [ "$n" -gt 0 ] || { echo "::error::status $status but the agent made no commit"; exit 1; }
     install -d -m 700 "$(dirname "$bundle")"
     g bundle create -q "$bundle" "$base..HEAD"
+    # The Python module names the publish guard checks the commits against (workspace recorded them before the agent).
+    if [ -f "$CHECKS/python-names.json" ]; then install -m 644 "$CHECKS/python-names.json" "$(dirname "$bundle")/python-names.json"; fi
     # The bundle is uploaded either way, so the commits survive for CD; publish won't run.
     echo "bundle=yes" >> "$GITHUB_OUTPUT"
     # The sandbox's mount points at the root (ROOT_MOUNTS): one a killed sandbox left (quiesce kills one that outlived

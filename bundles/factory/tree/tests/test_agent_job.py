@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
@@ -256,6 +257,14 @@ class Bundle(Repo):
         self.assertEqual(stat.S_IMODE(self.bundle.parent.stat().st_mode), 0o700)
         heads = git("bundle", "list-heads", str(self.bundle), cwd=self.repo)
         self.assertIn(git("rev-parse", "HEAD", cwd=self.repo).strip(), heads)
+        self.assertFalse((self.bundle.parent / "python-names.json").exists())
+
+    def test_the_recorded_python_names_go_beside_the_bundle(self):
+        (self.checks / "python-names.json").write_text('{"stdlib": []}\n')
+        self.commit()
+        r = self.bundle_run("done", "done")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.bundle.parent / "python-names.json").read_text(), '{"stdlib": []}\n')
 
     def test_a_status_that_doesnt_publish_bundles_nothing(self):
         self.commit()
@@ -608,7 +617,7 @@ class WorkspaceRecordHook(Repo):
         (self.tree / "profiles/stub").mkdir(parents=True)
         text = SCRIPT.read_text().replace("/opt/factory", str(self.opt)).replace("/usr/local/bin/python3", sys.executable)
         (self.tree / "agent_job.sh").write_text(text)
-        for name in ("node_configs.py", "with-browser", "evidence_film.mjs"):
+        for name in ("node_configs.py", "python_names.py", "with-browser", "evidence_film.mjs"):
             shutil.copy(FACTORY / name, self.tree)
         (self.tree / "factory.json").write_text(json.dumps({"app": APP, "stack": {
             "profile": "stub", "python": ".", "node": ".", "env_file": ".env", "database": "demo-x", "env": {}}}))
@@ -629,8 +638,9 @@ class WorkspaceRecordHook(Repo):
         path.chmod(0o755)
         return path
 
-    def workspace(self):
-        return self.run_script("workspace", script=self.tree / "agent_job.sh", cwd=self.repo)
+    def workspace(self, *args, **env):
+        return self.run_script("workspace", *args, script=self.tree / "agent_job.sh", cwd=self.repo,
+                               env={**self.env, **env})
 
     def test_the_hook_runs_when_the_profile_has_the_file(self):
         self.stub("profiles/stub/record", '#!/usr/bin/env python3\nimport sys\nprint("recorded=" + "+".join(sys.argv[1:]))\n')
@@ -638,8 +648,8 @@ class WorkspaceRecordHook(Repo):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         conf = (self.opt / "verify.conf").read_text().splitlines()
         # After node_configs.py's four lines, in the order the step writes them.
-        self.assertEqual(conf, ["python=.", "node=.", "database=demo-x", "eslint_config=", "vite_config=", "vitest_config=",
-                                "vitest_workspace=", "recorded=record+."])
+        self.assertEqual(conf, ["python=.", "node=.", "database=demo-x", "ceiling=600000", "eslint_config=", "vite_config=",
+                                "vitest_config=", "vitest_workspace=", "recorded=record+."])
         self.assertTrue(os.access(self.opt / "record", os.X_OK))
         self.assertTrue(self.marker.exists())
 
@@ -647,7 +657,8 @@ class WorkspaceRecordHook(Repo):
         r = self.workspace()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.opt / "verify.conf").read_bytes(),
-                         b"python=.\nnode=.\ndatabase=demo-x\neslint_config=\nvite_config=\nvitest_config=\nvitest_workspace=\n")
+                         b"python=.\nnode=.\ndatabase=demo-x\nceiling=600000\neslint_config=\nvite_config=\nvitest_config=\n"
+                         b"vitest_workspace=\n")
         self.assertFalse((self.opt / "record").exists())
         self.assertTrue(self.marker.exists())
 
@@ -657,6 +668,128 @@ class WorkspaceRecordHook(Repo):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("::error::profiles/stub/record couldn't record the workspace", r.stdout + r.stderr)
         self.assertFalse(self.marker.exists())
+
+    def with_stack(self, **extra):
+        config = json.loads((self.tree / "factory.json").read_text())
+        config["stack"].update(extra)
+        (self.tree / "factory.json").write_text(json.dumps(config))
+
+    def test_the_stack_s_test_settings_reach_verify_conf_after_the_directories(self):
+        self.with_stack(test_settings="site.settings_test")
+        r = self.workspace()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.opt / "verify.conf").read_text().splitlines()[:4],
+                         ["python=.", "node=.", "database=demo-x", "test_settings=site.settings_test"])
+
+    def test_an_empty_or_null_test_settings_writes_no_line(self):
+        for value in ("", None):
+            with self.subTest(value=value):
+                self.with_stack(test_settings=value)
+                r = self.workspace()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("test_settings", (self.opt / "verify.conf").read_text())
+
+    def test_a_test_settings_that_is_not_a_dotted_module_name_fails_the_job(self):
+        for value in ("site.settings test", "site/settings", "1site.settings", "site..settings", "site.settings;x",
+                      5, ["a"], "a\nb"):
+            with self.subTest(value=value):
+                self.marker.unlink(missing_ok=True)
+                self.with_stack(test_settings=value)
+                r = self.workspace()
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("stack.test_settings isn't a dotted Python module name", r.stdout + r.stderr)
+                self.assertFalse(self.marker.exists())
+
+    def conf(self):
+        return (self.opt / "verify.conf").read_text().splitlines()
+
+    def test_the_suite_s_minutes_follow_the_test_settings(self):
+        self.with_stack(test_settings="site.settings_test", suite_minutes=55)
+        r = self.workspace()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.conf()[3:5], ["test_settings=site.settings_test", "suite_minutes=55"])
+        self.with_stack(suite_minutes=None)
+        self.assertEqual(self.workspace().returncode, 0)
+        self.assertNotIn("suite_minutes", (self.opt / "verify.conf").read_text())
+
+    def test_suite_minutes_that_are_not_a_whole_number_fail_the_job(self):
+        for value in (0, -5, 1000, 5.5, "abc", ["1"]):
+            with self.subTest(value=value):
+                self.marker.unlink(missing_ok=True)
+                self.with_stack(suite_minutes=value)
+                r = self.workspace()
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("stack.suite_minutes isn't a whole number", r.stdout + r.stderr)
+                self.assertFalse(self.marker.exists())
+
+    def test_the_deadline_is_the_agent_step_s_minutes_from_now(self):
+        now = int(time.time())
+        r = self.workspace("240")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        deadline = [int(ln[9:]) for ln in self.conf() if ln.startswith("deadline=")]
+        self.assertEqual(len(deadline), 1)
+        self.assertLess(abs(deadline[0] - (now + 240 * 60)), 5)
+
+    def test_no_deadline_without_the_step_s_minutes_and_junk_minutes_fail(self):
+        self.assertEqual(self.workspace().returncode, 0)
+        self.assertFalse([ln for ln in self.conf() if ln.startswith("deadline=")])
+        for junk in ("0", "012", "-5", "abc", "10000", "1.5"):
+            with self.subTest(junk=junk):
+                r = self.workspace(junk)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("<minutes> isn't a whole number", r.stdout + r.stderr)
+
+    def test_the_ceiling_is_the_project_s_command_minutes_or_claude_code_s_default(self):
+        self.assertEqual(self.workspace(FACTORY_COMMAND_MINUTES="").returncode, 0)
+        self.assertIn("ceiling=600000", self.conf())
+        self.assertNotIn("BASH_MAX_TIMEOUT_MS", self.files["env"].read_text())
+        r = self.workspace(FACTORY_COMMAND_MINUTES="120")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ceiling=7200000", self.conf())
+        # For the agent step, written after install.sh so nothing it ran can replace it.
+        self.assertEqual(self.lines("env")[-1], "BASH_MAX_TIMEOUT_MS=7200000")
+        for junk in ("0", "012", "abc", "60000", "1e3"):
+            with self.subTest(junk=junk):
+                r = self.workspace(FACTORY_COMMAND_MINUTES=junk)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("limits.command_minutes isn't a whole number", r.stdout + r.stderr)
+
+    def as_django_node(self):
+        """The stub profile under django-node's name: the one profile the names are recorded for."""
+        shutil.copytree(self.tree / "profiles/stub", self.tree / "profiles/django-node")
+        self.with_stack(profile="django-node")
+
+    def test_the_python_names_are_recorded_after_install_for_the_guard_and_for_verify(self):
+        self.as_django_node()
+        # install.sh notes whether the names were already there: they must not be, since what it installs is among them.
+        self.stub("profiles/django-node/install.sh", f'#!/usr/bin/env bash\n'
+                  f'[ -e "$CHECKS/python-names.json" ] && echo recorded-first > {self.marker} || echo install-first > {self.marker}\n')
+        r = self.workspace()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.marker.read_text(), "install-first\n")
+        names = json.loads((self.checks / "python-names.json").read_text())
+        self.assertIn("json", names["stdlib"])
+        self.assertEqual(names["base_modules"], [])
+        self.assertEqual((self.opt / "python-names.json").read_text(), (self.checks / "python-names.json").read_text())
+        self.assertTrue((self.opt / "python_names.py").is_file())
+
+    def test_applies_answering_anything_but_yes_or_no_stops_the_job(self):
+        # Stand-ins for a broken python_names.py: a crash (Python exits 1, as a plain "no" exit status would), a bad
+        # exit, and an answer that is neither.
+        for text, why in (("raise RuntimeError('broken')\n", "applies stub failed (exit 1)"),
+                          ("import sys\nsys.exit(2)\n", "applies stub failed (exit 2)"),
+                          ("print('maybe')\n", "applies stub answered neither yes nor no")):
+            with self.subTest(why=why):
+                self.stub("python_names.py", text)
+                r = self.workspace()
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"::error::python_names.py {why}", r.stdout + r.stderr)
+
+    def test_a_profile_that_doesnt_need_the_names_records_none(self):
+        r = self.workspace()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for path in (self.checks / "python-names.json", self.opt / "python-names.json", self.opt / "python_names.py"):
+            self.assertFalse(path.exists(), path)
 
 
 # The Node tools' config files, as agent_job.sh workspace records them (node_configs.py).
@@ -687,7 +820,8 @@ class Verify(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         wrap = f"{self.dir}/with-test-services"
         self.assertEqual(r.stdout.splitlines(), [
-            f"python: {wrap} bash -c 'cd api && PYTHONSAFEPATH=1 python -m pytest -q'",
+            f"python: /usr/local/bin/python3 -I {self.dir}/python_names.py check api {self.dir}/python-names.json && "
+            f"{wrap} bash -c 'cd api && PYTHONSAFEPATH=1 python -m pytest -q'",
             "node: " + self.check("web", "eslint vite") + "cd web && npx --no-install eslint . --config eslint.config.js"
             " && npx --no-install tsc -b && npx --no-install vite build --config vite.config.ts"])
         self.assertIn("echo probe-ok", self.verify("--print", "probe").stdout)

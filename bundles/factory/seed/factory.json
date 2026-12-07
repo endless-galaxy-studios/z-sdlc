@@ -61,6 +61,7 @@
   },
   "limits": {
     "agent_minutes": 240,
+    "command_minutes": 10,
     "code_revisions": 3,
     "doc_revisions": 5
   },
@@ -73,7 +74,7 @@
     "host_probes": ""
   },
   "stack": {
-    "_doc": "The stack profile (profiles/<profile>/: the job image, install.sh, test-services.sh, with-test-services, verify) and where this project keeps what it works on. agent_job.sh reads these at run time.",
+    "_doc": "The stack profile (profiles/<profile>/: the job image, install.sh, test-services.sh, with-test-services, verify) and where this project keeps what it works on. agent_job.sh reads these at run time. Two optional keys, for a profile that reads them (django-node): test_settings, the settings module its manage.py commands run under, and suite_minutes, the full suite's serial time on the runner host plus a margin (process/factory-runbook.md § 3.5), without which only labelled test runs start.",
     "profile": "python-node",
     "python": "api",
     "node": "web",

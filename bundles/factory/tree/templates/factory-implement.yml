@@ -207,6 +207,10 @@ jobs:
       # A headless run ends with the orchestrator's turn: agents run in the foreground.
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
       CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "3600000"
+      # The longest one of the agent's Bash calls may run, in minutes (factory.json limits.command_minutes; without it,
+      # Claude Code's own ceiling of 10). agent_job.sh workspace turns it into BASH_MAX_TIMEOUT_MS for the agent step and
+      # ceiling= for verify; the default timeout, 2 minutes, stays.
+      FACTORY_COMMAND_MINUTES: "%{limits.command_minutes?}"
       CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
       # Copied out of the workspace before the agent runs; the sandbox can't read /__w/_temp.
       CHECKS: /__w/_temp/factory-checks
@@ -234,7 +238,7 @@ jobs:
         run: |
           set -euo pipefail
           # The run is killed at AGENT_MINUTES; stopping before then keeps the work (headless-mode.md).
-          budget="Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps. With 20 minutes left, start nothing new: commit what is done, and stop with status escalated, one major finding whose summary starts Unfinished and says what is left, and the brief for the work so far."
+          budget="Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, and stop with status escalated, one major finding whose summary starts Unfinished and says what is left, and the brief for the work so far."
           # An approved plan runs the execution skill; otherwise this is a direct fix.
           if [ -n "$PLAN" ]; then
             [[ $PLAN =~ ^docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\.md$ ]] && [ -f "$PLAN" ] \
@@ -296,7 +300,7 @@ jobs:
           # The stack profile's test services (its profiles/<profile>/services) on the container's loopback; sandboxed Bash
           # reaches them through /opt/factory/with-test-services. Their settings go in the project's env file.
           "$CHECKS/agent_job.sh" services
-          "$CHECKS/agent_job.sh" workspace
+          "$CHECKS/agent_job.sh" workspace "$AGENT_MINUTES"
           # No remote: the action would otherwise write the job token into origin's URL, where the
           # agent can read it. The agent never fetches or pushes.
           git remote remove origin
@@ -403,7 +407,9 @@ jobs:
         if: always() && steps.package.outputs.bundle == 'yes'
         with:
           name: implement-bundle
-          path: ${{ runner.temp }}/implement/implement.bundle
+          # The directory agent_job.sh bundle fills: the bundle, and the Python module names its commits are checked
+          # against. Its contents are the artifact's root, so the publish job finds both in its download directory.
+          path: ${{ runner.temp }}/implement
           retention-days: 7
           if-no-files-found: error
 

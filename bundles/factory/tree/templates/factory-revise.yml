@@ -187,6 +187,10 @@ jobs:
       # A headless run ends with the orchestrator's turn: agents run in the foreground.
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
       CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "3600000"
+      # The longest one of the agent's Bash calls may run, in minutes (factory.json limits.command_minutes; without it,
+      # Claude Code's own ceiling of 10). agent_job.sh workspace turns it into BASH_MAX_TIMEOUT_MS for the agent step and
+      # ceiling= for verify; the default timeout, 2 minutes, stays.
+      FACTORY_COMMAND_MINUTES: "%{limits.command_minutes?}"
       CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
       CHECKS: /__w/_temp/factory-checks
       ISSUE_NUMBER: ${{ needs.gate.outputs.issue }}
@@ -235,7 +239,7 @@ jobs:
           # The stack profile's test services (its profiles/<profile>/services) on the container's loopback; sandboxed Bash
           # reaches them through /opt/factory/with-test-services. Their settings go in the project's env file.
           "$CHECKS/agent_job.sh" services
-          "$CHECKS/agent_job.sh" workspace
+          "$CHECKS/agent_job.sh" workspace "$AGENT_MINUTES"
           # No remote: the action would otherwise write the job token into origin's URL, where the
           # agent can read it. The agent never fetches or pushes.
           git remote remove origin
@@ -246,7 +250,7 @@ jobs:
             # No advisor for code stages (the comparison runs on #14, #18 and #19).
             echo "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1"
             # The run is killed at AGENT_MINUTES; stopping before then keeps the work (headless-mode.md).
-            echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps. With 20 minutes left, start nothing new: commit what is done, answer each request not reached as needs-your-call, and stop with status escalated and one major finding whose summary starts Unfinished and says what is left."
+            echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, answer each request not reached as needs-your-call, and stop with status escalated and one major finding whose summary starts Unfinished and says what is left."
           } >> "$GITHUB_ENV"
 
       # The fixtures job's artifact (factory.json's fixtures), into the gitignored path it fills.
@@ -330,7 +334,9 @@ jobs:
         if: always() && steps.package.outputs.bundle == 'yes'
         with:
           name: revise-bundle
-          path: ${{ runner.temp }}/revise/revise.bundle
+          # The directory agent_job.sh bundle fills: the bundle, and the Python module names its commits are checked
+          # against. Its contents are the artifact's root, so the publish job finds both in its download directory.
+          path: ${{ runner.temp }}/revise
           retention-days: 7
           if-no-files-found: error
 

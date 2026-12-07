@@ -58,6 +58,7 @@ import unicodedata
 # The shared catalog reader sits beside this script, in the base checkout (never the agent's tree).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog  # noqa: E402
+import python_names  # noqa: E402
 
 MAX_COMMITS = 20
 MAX_FILES = 40
@@ -100,7 +101,12 @@ NODE_BUILD_FILES = (
     "tsconfig.json", "tsconfig.app.json", "vite.config.ts", "vite.config.js", "vite.config.mjs", "vitest.config.ts",
     "vitest.config.js", "vitest.workspace.ts", "vitest.projects.ts", ".env", ".env.production",
     "postcss.config.js", "postcss.config.mjs", ".postcssrc", ".postcssrc.json", "babel.config.js", ".babelrc",
-    ".babelrc.json")
+    ".babelrc.json",
+    # Next.js runs its config at every build, a deploy target's included, wherever a project keeps a Next.js app.
+    "next.config.js", "next.config.mjs", "next.config.ts",
+    # ESLint 9.24+ applies eslint-suppressions.json from its working directory whenever it exists, silencing every error
+    # it lists, in verify's eslint and CI's alike.
+    "eslint-suppressions.json")
 # Every package manager's own files, in every profile, whichever manager it installs with: a deploy target picks its
 # installer from the lockfile it finds (Vercel and Google's Cloud Functions buildpack both do), and npm ci, the factory's
 # own install for python-node included, reads npm-shrinkwrap.json before package-lock.json, so a planted lockfile or
@@ -144,6 +150,10 @@ PROFILE_BUILD_FILES = {
     "python-uv-node": (UV_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
     "dotnet-node": (DOTNET_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
     "node-firebase": (FIREBASE_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
+    # django-node: python-node's files in stack.python (requirements*.txt and the rest) plus manage.py, which picks the
+    # settings module and puts the directory first on sys.path, and the Node ones in stack.node. Its other Node roots
+    # (every top-level directory with a pnpm-lock.yaml) are the project's own CODEOWNERS test's.
+    "django-node": (PYTHON_BUILD_FILES + ("manage.py",), NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
 }
 
 
@@ -161,6 +171,59 @@ def profile_build_files(stack):
     parents = [os.path.normpath(f"{d}/package.json") for d in pathlib.PurePosixPath(node_dir).parents]
     return ([os.path.normpath(f"{stack.get('python') or '.'}/{p}") for p in own]
             + [os.path.normpath(f"{node_dir}/{p}") for p in node] + parents)
+
+# django-node and python-node: the test runner puts stack.python's directory first on sys.path (manage.py, or
+# pytest-django when it loads), so a module or package there named like a
+# standard-library or installed one replaces it for everything the run imports, the test runner and Django included.
+# The other Python profiles keep that directory off sys.path. The names it must not take are recorded in the job's own
+# image before the agent starts (python_names.py record, by agent_job.sh workspace) and handed over beside the run's
+# bundle; the rule is python_names.refusal, which verify applies early too. Only what the base doesn't already have is
+# judged: the project's existing modules are its reviewed code.
+SHADOWING_PROFILES = python_names.PROFILES
+NAMES_FILE = "python-names.json"
+
+
+def read_stack():
+    """factory.json's stack block from the default branch's settings; empty when they don't load (the focus rules say so
+    in the PR, and no check here depends on a profile then)."""
+    # Skipping is safe: this is the frozen factory.json, and one that won't load already fails stack() before any agent runs.
+    try:
+        stack = json.loads(FOCUS_SETTINGS.read_text()).get("stack")
+    except (OSError, ValueError):
+        return {}
+    return stack if isinstance(stack, dict) else {}
+
+
+def check_shadowing(base, head, names_path, stage):
+    """Refuse a commit that adds to a django-node project's Python directory a module or package that would replace
+    another on sys.path. Every commit, not only the final tree: each is pushed and can be checked out. The stages that
+    change code only: a document stage's commits are held to its document paths, and its job hands over no names."""
+    if stage not in CODE_STAGES + ("revise",):
+        return
+    stack = read_stack()
+    if stack.get("profile") not in SHADOWING_PROFILES:
+        return
+    python_dir = os.path.normpath(stack.get("python") or ".")
+    prefix = "" if python_dir == "." else python_dir + "/"
+    changed = []
+    for sha in git("rev-list", "--reverse", f"{base}..{head}").split():
+        raw = git("diff-tree", "-r", "-z", "--no-renames", "--root", "--no-commit-id", "--name-only", "--diff-filter=d",
+                  sha, binary=True)
+        changed += [path for path in git_names(raw) if path.startswith(prefix)]
+    if not changed:
+        return
+    try:
+        names = python_names.load(names_path)
+    except python_names.Invalid as e:
+        raise Refused(f"{e}: the job records them before the agent starts, so the commits to {python_dir} can't be "
+                      "checked against what manage.py's sys.path would let them replace")
+    base_files = git_names(git("ls-tree", "-r", "-z", "--name-only", base, "--", prefix or ".", binary=True))
+    modules, dirs = python_names.base_names([f[len(prefix):] for f in base_files])
+    for path in changed:
+        why = python_names.refusal(path[len(prefix):].split("/"), names, modules, dirs)
+        if why:
+            raise Refused(f"{path}: the test runner puts {python_dir} first on sys.path, so this {why}; rename it")
+
 
 # Where to look (factory.json review.focus). Line patterns read whole lines: the patch cap bounds them, and
 # the patterns are CD's. A shown path is cut to MAX_SHOWN_PATH characters, and a body or comment over
@@ -1280,6 +1343,7 @@ def main():
             except (Refused, OSError, ValueError) as e:
                 focus_error = str(e)
         head, paths = check_commits(bundle, base, patterns, DOC_STAGE_PATHS if stage in DOC_STAGES else None)
+        check_shadowing(base, head, pathlib.Path(bundle).with_name(NAMES_FILE), stage)
         if stage == "split":
             check_split_docs(result, lambda path: git("show", f"{head}:{path}"))
         plan_gates, release = None, None

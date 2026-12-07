@@ -157,6 +157,8 @@ postcss.config.* @owner
 .postcssrc* @owner
 babel.config.* @owner
 .babelrc* @owner
+next.config.* @owner
+eslint-suppressions.json @owner
 /ops/sdlc/disciplines/*.md
 /ops/sdlc/knowledge/**/*.yaml
 /ops/sdlc/process/sdlc_changelog.md

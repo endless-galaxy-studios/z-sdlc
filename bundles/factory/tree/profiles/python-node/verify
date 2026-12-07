@@ -9,10 +9,13 @@
 #                PYTHONSAFEPATH=1 keeps python -m from putting the project's directory first on sys.path,
 #                where a module named like pytest or anything it imports would replace it; CI's pytest
 #                script doesn't put it there either. A project's own pythonpath setting still applies.
+#                pytest-django then puts manage.py's directory first when it loads, before the tests import the
+#                project, so the area first runs python_names.py check against the names agent_job.sh workspace
+#                recorded in this image before the agent started: the publish guard refuses the same names.
 #   node         lint, type check and production build, with the config files recorded before the agent
 #                started
-#   probe        what an agent job needs works here: the test database through the project's own
-#                settings, and the Node toolchain, loading the recorded Vite config as Vite does (factory-smoke's
+#   probe        what an agent job needs works here: the sys.path check, the test database through the
+#                project's own settings, and the Node toolchain, loading the recorded Vite config as Vite does (factory-smoke's
 #                implement-tools probe, in the sandbox); prints probe-ok when both do
 #   --print      print the commands and run nothing (to run a narrower one, such as a single test)
 # Runs every area asked for, even after one fails, and exits 1 if any did.
@@ -23,6 +26,7 @@ python_dir=$(sed -n 's/^python=//p' "$here/verify.conf")
 node_dir=$(sed -n 's/^node=//p' "$here/verify.conf")
 [ -n "$python_dir" ] && [ -n "$node_dir" ] || { echo "verify: no python or node directory in $here/verify.conf" >&2; exit 2; }
 wrap=$here/with-test-services
+syspath="/usr/local/bin/python3 -I $here/python_names.py check $python_dir $here/python-names.json"
 
 # The config file each Node tool loads, recorded in verify.conf before the agent started (node_configs.py):
 # passed to the tool, and checked first, so a config file added since fails the node area instead of
@@ -53,9 +57,9 @@ done
 
 command_for() {
   case "$1" in
-    python) echo "$wrap bash -c 'cd $python_dir && PYTHONSAFEPATH=1 python -m pytest -q'" ;;
+    python) echo "$syspath && $wrap bash -c 'cd $python_dir && PYTHONSAFEPATH=1 python -m pytest -q'" ;;
     node) echo "$configs && cd $node_dir && npx --no-install eslint .$eslint && npx --no-install tsc -b && npx --no-install vite build$vite" ;;
-    probe) echo "$wrap bash -c 'cd $python_dir && python manage.py migrate --plan > /dev/null && echo db-ok' && (cd $node_dir && npx --no-install tsc --version) && /usr/local/bin/python3 -I $here/node_configs.py load $node_dir $here/verify.conf && echo probe-ok" ;;
+    probe) echo "$syspath && $wrap bash -c 'cd $python_dir && python manage.py migrate --plan > /dev/null && echo db-ok' && (cd $node_dir && npx --no-install tsc --version) && /usr/local/bin/python3 -I $here/node_configs.py load $node_dir $here/verify.conf && echo probe-ok" ;;
   esac
 }
 

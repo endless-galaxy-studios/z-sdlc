@@ -37,6 +37,126 @@ Each entry contains:
 
 ---
 
+## 2026-12-06: The `django-node` stack profile, per-project command limits, the `sys.path` names guard, and new owned files in every profile
+
+**Origin:** A Django project installing the factory, whose stack no profile fit. CD's decision there: build the new
+profile in the project and surface it upstream for review. z-sdlc reviewed it, reworked it into a form for every
+project, and handed that back through seven rounds of the project's reviewers (security, build, code and
+architecture), who proved it in the job image. CD's decisions along the way: per-project limits, a rule in place of
+packaging a killed run, a names check an agent can't skip, smoke proving the raised ceiling, and the rare-path fixes
+before the first run. CD's go: "have z-sdlc make the changes" (2026-12-06). Then CD, the same day: turn the names
+check on for `python-node` too, own `next.config.*` and `eslint-suppressions.json` in every profile, accept the
+sentence on files a config names, and add a runbook step for a default branch whose checks fail.
+
+**What happened:**
+- **No profile fit the stack:**
+  - a Django project tested with `manage.py test` and its own runner, under a test settings module;
+  - Postgres with pgvector;
+  - two pnpm Node roots, one of them Next.js;
+  - a serial suite of about 55 minutes.
+- **The suite can't run inside an agent job as things stood:** Claude Code holds every Bash call to 10 minutes, and
+  a call still running at the step's limit is killed with the run, losing its commits.
+- **`manage.py` puts the project's directory first on `sys.path`,** which the other Python profiles avoid. A module
+  there named like a standard-library or installed one replaces it for the whole run. Python 3.10 has no
+  `PYTHONSAFEPATH`.
+- **`python-node` has a later form of the same gap:** pytest-django puts `manage.py`'s directory first when it loads
+  (`django_find_project`, on by default; `sys.path.insert(0, ...)` in its 4.14 source), before the tests import the
+  project, though `PYTHONSAFEPATH=1` keeps it off at start.
+- **`next.config.*` runs code at every Next.js build,** a deploy target's included, and was owned only in `django-node`.
+- **ESLint 9.24+ applies `eslint-suppressions.json` from its working directory whenever it exists** (read in ESLint
+  9.38's `lib/cli.js`), silencing every error it lists. No profile owned it, so a factory commit could plant one and
+  pass verify's eslint and CI's.
+- **A project whose checks already fail on its default branch** fails every run at the green baseline, and the
+  runbook had no step for it. The project this profile was built for began with 131 failing Django tests and 314
+  eslint errors, and fixed them before its first run.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/profiles/django-node/`** (new): `Dockerfile` (Python 3.10, Node 22 with a 22.22.2 floor,
+   pnpm 10.33.0, Postgres 18 with pgvector in template1's `extensions` schema, Redis with 16 databases, a
+   sha256-pinned mkcert), `install.sh`, `test-services.sh` (python-uv-node's, with the seven names a Django test
+   settings module reads), `with-test-services`, `services`, `record` (every top-level pnpm root, its config pins and
+   checks) and `verify`:
+   - `django`: serial `manage.py test --settings=<stack.test_settings>`, with labels; every run is capped to end
+     before the job's deadline and inside the Bash ceiling, and refused below its floor;
+   - `migrations`: `check`, `migrate` on every alias and `makemigrations --check --dry-run`, on fresh databases;
+   - one area per Node root: eslint, `tsc --noEmit`, vitest and the build, Vite or `next build`, the latter with
+     placeholder values for the names the root's `.env.example` lists;
+   - `probe`.
+2. **`bundles/factory/tree/python_names.py`** (new): the names a profile's Python directory must not take, recorded
+   in the job's image after `install.sh` and before the agent:
+   - the standard library;
+   - every name an installed distribution claims, read from `top_level.txt`, RECORD as strict CSV, or an egg-info
+     install's `SOURCES.txt`, the same on any Python;
+   - the installed namespace packages;
+   - the directory's own names at the base.
+   Also the one refusal rule; `check`, verify's early look; and `applies`, which prints `yes` or `no`.
+   `PROFILES = ("django-node", "python-node")` is the one list.
+3. **`bundles/factory/tree/implement_guard.py`:**
+   - `check_shadowing` refuses, in implement, execute and revise, a commit that adds a recorded name to the Python
+     directory, using the file the job hands over beside the bundle; with no file, a commit there is refused;
+   - `PROFILE_BUILD_FILES` gains `django-node`: python-node's files plus `manage.py`;
+   - `NODE_BUILD_FILES` gains `next.config.js`, `.mjs` and `.ts`, and `eslint-suppressions.json`, in every profile;
+   - the refusal names "the test runner", which covers both profiles.
+4. **`bundles/factory/tree/agent_job.sh`:**
+   - `workspace [<minutes>]` writes `ceiling=` (from `limits.command_minutes`, else 600000) and, given the agent
+     step's minutes, `deadline=` to every `verify.conf`, plus `test_settings=` and `suite_minutes=` when
+     `stack.test_settings` and `stack.suite_minutes` are set;
+   - it sets `BASH_MAX_TIMEOUT_MS` for the agent step through `GITHUB_ENV`, after `install.sh`;
+   - it records the Python names for a profile `applies` says yes to, and stops on any other answer;
+   - `bundle` puts the names beside the bundle.
+5. **`bundles/factory/tree/templates/`:**
+   - **implement and revise:** `FACTORY_COMMAND_MINUTES: "%{limits.command_minutes?}"`, `workspace "$AGENT_MINUTES"`,
+     the bundle's directory uploaded (bundle and names), and the time budget's clause on long commands;
+   - **smoke's `implement-tools`:** the same variable and `workspace 10`. When the limit is 12 or more, a
+     `Ceiling probe` runs one 10.5-minute call with a 12-minute timeout, and `Assert the ceiling held` checks it with
+     the new `ceiling_check.py`, together with `verify.conf`'s `ceiling=` and `deadline=`. The job's limit goes from
+     30 to 45 minutes.
+6. **`bundles/factory/seed/factory.json`:** `limits.command_minutes: 10`; the `stack` doc names `test_settings` and
+   `suite_minutes`.
+7. **`bundles/factory/tree/profiles/python-node/verify`:** its `python` and `probe` areas run `python_names.py check`
+   first.
+8. **Tests:**
+   - new: `test_django_node.py`, `test_python_names.py` and `test_ceiling_check.py`;
+   - extended: `test_agent_job.py` and `test_implement_guard.py`.
+   Each fixed bug's test was shown to fail on the code before it, the 3.10-only ones on Python 3.10.
+9. **`process/factory.md`:**
+   - § Stack Profiles: the `django-node` row, `verify.conf`'s new lines and the ceiling probe, the `sys.path` check
+     for both profiles (and `python-node`'s row), the `django-node` CODEOWNERS bullet, `next.config.*` and
+     `eslint-suppressions.json` in the Node list, and a sentence saying a file a code-owned config names or imports (a Vitest setup file, a module
+     `vite.config.*` imports) needs no profile rule: it runs because the config names it, and changes only in a
+     reviewed diff;
+   - § After migrating: the Bash ceiling.
+10. **`process/factory-runbook.md`:**
+   - § 2 item 10: the default branch passes the profile's checks before the first real issue; failures are fixed,
+     or a part left out by CD's decision, never hidden behind a known-failures list, an `xfail` or a suppressions file;
+   - § 3.2: `stack.test_settings`, `stack.suite_minutes` and `limits.command_minutes`;
+   - § 3.5: timing the suite on the runner host, and checking the first real full run against it;
+   - § 4.1: how a profile opts in to the names check, and why `python-node` is opted in.
+11. **`process/headless-mode.md`:** a single long command counts against the time budget. Give it a timeout that
+    ends before the margin, and don't start one that can't finish.
+12. **`.claude/skills/zsdlc-import-factory/`:** `import.json` lists `limits.command_minutes` as an optional seed
+    setting, which the incubator may leave out; the proof's CODEOWNERS owns `next.config.*` and
+    `eslint-suppressions.json`.
+
+**Project action:**
+- **Every project:** its seeded CODEOWNERS test fails until CODEOWNERS owns `next.config.*` and
+  `eslint-suppressions.json` (§ After migrating, What CODEOWNERS must cover). Its `verify.conf` gains `ceiling=`, and its implement and revise artifacts hold a directory,
+  with the bundle at the same path as before.
+- **A `python-node` project:** its jobs record the Python names, and the publish guard refuses a commit that adds a
+  top-level module to the Django project's directory named like a standard-library or installed one. Its existing
+  modules are never refused.
+- **`limits.command_minutes` is a seed setting,** so the migration doesn't add it (§ After migrating, A seed change).
+  Without it the ceiling stays Claude Code's 10 minutes.
+- **A project that raises it to 12 or more runs `factory-smoke`,** whose `Ceiling probe` must pass first.
+
+**Rationale:** Minor. It adds a profile and new `factory.json` settings that projects write into their own files
+(`limits.command_minutes`, `stack.test_settings`, `stack.suite_minutes`), all optional with defaults. The one change
+every project acts on is CODEOWNERS lines for `next.config.*` and `eslint-suppressions.json`, a strengthening within
+the existing CODEOWNERS contract. No `[contract-change]`.
+
+---
+
 ## 2026-12-02: Every profile owns every package manager's lockfiles and configs
 
 **Origin:** A project's factory security review, while it migrated to v3.2.0. CD's go for v3.2.1 (2026-12-02).

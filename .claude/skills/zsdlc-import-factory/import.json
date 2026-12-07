@@ -36,7 +36,8 @@
       "runners.ci",
       "release",
       "browser",
-      "evidence"
+      "evidence",
+      "limits.command_minutes"
     ],
     "planning.json": [
       "database.sslmode"

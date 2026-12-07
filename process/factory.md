@@ -680,15 +680,28 @@ the project's two directories (`verify.conf`'s `python=` and `node=`, beside `da
 another stack uses them for its own directories, and may find more itself: `python-uv-node` checks every
 top-level uv project, with `stack.python` naming the one that holds the database, and `node-firebase`
 every package of its pnpm workspace, which its `record` lists in `verify.conf` before the agent starts. Renaming them is a change to every project's `factory.json`,
-left until a stack doesn't fit that. Start from a copy of the nearest
+left until a stack doesn't fit that. `verify.conf` also holds the job's own limits, for a profile whose checks run long:
+`ceiling=`, the longest one of the agent's Bash calls may run in milliseconds (`limits.command_minutes`, which the
+implement and revise jobs also set as the agent step's `BASH_MAX_TIMEOUT_MS`; Claude Code's own 10 minutes without
+it), and `deadline=`, when the agent step is stopped at the latest, in epoch seconds (implement, revise and
+`factory-smoke`'s `implement-tools` give `agent_job.sh workspace` their agent step's limit; other jobs write none). A profile reads them there, never from the agent's
+environment, and keeps a long check inside both: `django-node`'s `verify` caps every Django run so. A raised ceiling
+is proven before any real run relies on it: when `limits.command_minutes` is 12 or more, `factory-smoke`'s
+`implement-tools` job asks for one Bash call of 10.5 minutes with a 12-minute timeout, which must finish
+(`ceiling_check.py`, from the runtime's record), and gives its `workspace` the agent probe's own limit, so its
+`verify.conf` has a `deadline=` as an implement job's does, which the same step checks beside the ceiling. Its
+optional stack
+settings reach it the same way, `stack.test_settings` as `test_settings=` and `stack.suite_minutes` as `suite_minutes=`,
+written only when set. Start from a copy of the nearest
 profile, keep its security properties (no superuser test login, services started with an empty
 environment, nothing installed inside the sandbox), and prove it with `factory-smoke`.
 
 | Profile | `stack.python`, `stack.node` | `verify` areas | Test services | What the project must meet |
 |---|---|---|---|---|
-| `python-node` | The Django project; the Vite app (npm) | `python` (pytest), `node` (eslint, `tsc -b`, Vite build) | Postgres 16 and Redis 7 | Django reads the env file; `probe` runs `manage.py migrate --plan` |
+| `python-node` | The Django project; the Vite app (npm) | `python` (pytest), `node` (eslint, `tsc -b`, Vite build), each Python area after the `sys.path` check (below) | Postgres 16 and Redis 7 | Django reads the env file; `probe` runs `manage.py migrate --plan`; no new top-level module in the Django project's directory named like a standard-library or installed one |
 | `dotnet-node` | The directory of the solution (or project) `dotnet` builds; the Vite app (pnpm) | `dotnet` (`dotnet test`, Release), `node` (eslint, `tsc -b`, vitest, Vite build) | Postgres 16 | Tests in the categories `Nightly` (long suites on their own schedule) and `External` (they need the network or a secret, which no job has) are left out; `eslint .` must pass, not only the paths the project's lint script names; the default connection string names `stack.database` as database and user (ASP.NET Core reads no env file) |
 | `python-uv-node` | The uv project holding the database and its alembic migrations; the Node app (pnpm). Every top-level directory with a `uv.lock` beside its `pyproject.toml` is a uv project, installed and checked | `python` (in each uv project: `ruff check`, `ruff format --check`, `mypy`, the tests outside `tests/integration`), `migrations` (alembic `upgrade head`, `downgrade -1`, `upgrade head` on a fresh database each run), `integration` (`tests/integration` without `slow`), `node` (`eslint .` with no warnings, `tsc -b`, `vitest run`) | Postgres 17 with pgvector (in template1's `extensions` schema, on the role's `search_path`) and Redis 7 | Each uv project's mypy targets in its own configuration (`files`), and a bare `pytest --ignore=tests/integration` collecting what CI's unit run does; `ruff` and `mypy` in each project's locked dev group; `ruff format --check .` passing everywhere; `eslint .` passing; `alembic.ini` beside `stack.python`'s project, its `env.py` reading `DATABASE_URL`; the settings reading only `DATABASE_URL` and `REDIS_URL` from the env file (it holds nothing else, so settings that refuse unknown keys load) and the tests reading `TEST_DATABASE_URL` and `TEST_REDIS_URL` from the environment, which `with-test-services` exports; integration tests in `stack.python`'s `tests/integration`, the long ones marked `slow`; `.venv/` ignored |
+| `django-node` | The Django directory (`manage.py`, `requirements.txt`); the primary Node app (pnpm). Every top-level directory with a `package.json` is a Node root, which must hold a `pnpm-lock.yaml` and no other lockfile, recorded with its config pins and checks before the agent starts (`profiles/django-node/record`) | `django` (`manage.py test --settings=<stack.test_settings> --noinput --parallel=1`; labels narrow it; every run capped to end before the job's deadline and inside the Bash ceiling, and refused when it can't: the full suite needs `stack.suite_minutes` of cap, a labelled run 3 minutes), `migrations` (`check`, `migrate` on each alias the test settings name, `makemigrations --check --dry-run`, on databases made fresh each run), one area per Node root (eslint, `tsc --noEmit`, `vitest run`, and the build, `vite build` or `next build` on placeholder values for the names the root's `.env.example` lists), `probe`; `django`, `migrations` and `probe` first run the `sys.path` check (below) | Postgres 18 with pgvector (in template1's `extensions` schema, on the role's `search_path`) and Redis 7, 16 databases | `stack.test_settings` naming the settings module every `manage.py` command here runs under, which reads the seven names `test-services.sh` writes to the env file (`POSTGRES_HOST`, `_PORT`, `_DB`, `_USER`, `_PASSWORD`, `REDIS_URL`, `DJANGO_SECRET_KEY`), lets an exported `POSTGRES_DB` win over the env file, derives every non-mirror alias's `NAME` from it and has a `default` alias; `stack.suite_minutes`, the full suite's serial time on the runner host plus a margin (runbook § 3.5), `limits.command_minutes` at least that plus 2 and `limits.agent_minutes` at least that plus 25 and setup, or the full suite never starts; a test runner that works on a throwaway Redis and, if it claims shared state there, releases it or lets it go stale within 60 s of being killed (`verify` waits 65 s after a capped run); no new top-level module in the Django directory named like a standard-library or installed one, and no editable install among the requirements; Node root names of `A-Za-z0-9._-` only, not `django`, `migrations` or `probe`, each with at least one check; `eslint .` and `tsc --noEmit` passing as bare tools; a tracked `.env.example` in a Next.js root listing the names its build needs; `.factory/` git-ignored |
 | `node-firebase` | The directory holding `firebase.json` (`.` when it's the root); the pnpm workspace root. Every directory `pnpm-workspace.yaml`'s `packages:` globs name that holds a `package.json` is a package, recorded with each one's config pins before the agent starts (`profiles/node-firebase/record`) | Per package, chosen by which of its `package.json` scripts exist (never their text): `lint` (`eslint . --max-warnings 0`), `typecheck` (`tsc --noEmit -p tsconfig.json`), `test` (`vitest run` through `with-test-services`, with `--maxWorkers` sized to the job's CPU and memory limits, which overrides a config's `test.maxWorkers`, and `GCLOUD_PROJECT` set to `<database>-<package>`, whose Firestore data is cleared first; Storage is reset, rules included, as a whole), `vite` (`vite build`, in a package with a `build` script and a Vite config); `changed` (`vitest run --changed` against the run's base); packages others depend on through `workspace:` are built first with `tsc -p` | The Firestore and Storage emulators (firebase-tools and their JARs from the image, Java 21) on 8180 and 9199 (the profile's choice: firebase-tools' default Firestore port is 8080), as a dedicated user inside a read-only bubblewrap view whose only writable place is its scratch directory, on root-owned copies of the rules; the job fails when the view can't be built, so the job container needs the bundle's seccomp profile and `systempaths=unconfined`; `stack.database` is their `demo-` project id | `firebase.json` with string `firestore.rules` and `storage.rules` and emulator ports 8180 and 9199; each package's tools in its own devDependencies; each check its script names passing as the bare tool, with options in the config files (`linterOptions`); workspace packages consumed through `workspace:` building with their own `tsc -p`; the suites reading the emulators from `FIRESTORE_EMULATOR_HOST`, `FIREBASE_STORAGE_EMULATOR_HOST` (or `STORAGE_EMULATOR_HOST`) and their project from `GCLOUD_PROJECT` (a suite on fixed ids clears its own data); credentials the SDKs parse at load (a service-account PEM) generated in test setup when unset; `pnpm-workspace.yaml`'s `packages:` as plain globs (no `**`, no negation); build outputs gitignored, and `.factory/` (`install.sh` refuses to run without it) |
 
 `verify` calls the tools, never a Makefile or package.json script, so a check a project's build
@@ -703,7 +716,8 @@ file is refused at publish too, since CODEOWNERS covers each of these names (bel
 pytest without the project's directory first on `sys.path`, as CI's `pytest` script does: `python -m` would
 put it there, where a module named like pytest or anything it imports replaces it (`python-node` sets
 `PYTHONSAFEPATH=1`; `python-uv-node` runs `.venv/bin/pytest`). A project's own `pythonpath` setting still
-applies. In the sandbox, Unix
+applies, and so does pytest-django's, which puts `manage.py`'s directory first when it loads: the `sys.path` check
+below covers `python-node` for that. In the sandbox, Unix
 sockets are blocked, and MSBuild's worker nodes use them: `dotnet-node` builds in one process
 (`-m:1`), and `verify --print` tells the agent to do the same (`dotnet run` and `dotnet ef` ignore
 the switch, so they run with `--no-build` after a `dotnet build -m:1`). In the pilot project's first implement
@@ -722,6 +736,35 @@ browser route (D6) runs the project's own Playwright through `/opt/factory/with-
 `with-test-services`: the app's servers start in the sandbox and the browsers run on the browser host. A
 project whose end-to-end setup needs steps before its servers start (a build, migrations, a production bundle)
 keeps them in one code-owned script, so a stage doesn't rediscover them each run.
+
+**The `sys.path` check: `django-node` and `python-node`.** The rule above (pytest runs without the project's directory
+first on `sys.path`) doesn't hold for either. `django-node` runs `manage.py`, which puts its own directory
+(`stack.python`) first on `sys.path` by design, and `PYTHONSAFEPATH` does nothing before Python 3.11. `python-node`'s
+pytest-django puts `manage.py`'s directory first when it loads (`django_find_project`, on by default), before the
+tests import the project. A top-level module there named like a standard-library or installed one (`api/json.py`,
+`api/yaml/__init__.py`) would replace the real module for whatever the run imports after that: for `django-node` the
+whole run, the test runner and Django included; for `python-node`, what isn't imported yet. So for these profiles
+(`python_names.PROFILES`, the one list the guard reads too) `agent_job.sh workspace` records, in the job's image after `install.sh` and before the agent, the names that
+directory must not take (`python_names.py record`): the interpreter's standard library, every top-level name an
+installed distribution claims (its `top_level.txt`, and the first part of each file its `RECORD` lists, or an
+egg-info install's `SOURCES.txt`, which Python 3.10's own lookup skips) or the path's directories hold, the installed
+namespace packages, and the directory's own top-level modules and directories at the run's base. The guard and `verify` read that one file and nothing beside it,
+so they give the same answer. The publish guard (`implement_guard.py`, which an agent can't
+skip) gets that file beside the run's bundle and refuses a commit that adds a module or package of a recorded name, or
+a directory of an installed namespace package's name, to the Django directory; `verify`'s `django`, `migrations` and
+`probe` areas apply the same rule to the working tree first (`python_names.py check`), so the agent hears of it before
+a long run. What the base already has is the project's reviewed code and is never refused. A module is a file
+`<name>.py` (or compiled: `.pyc`, `.so`, `.pyd`) or a directory holding an `__init__`. A directory with no `__init__` is a
+namespace portion, which import uses only when no regular module of the name exists anywhere on `sys.path`, so it
+replaces nothing beside the standard library or a regular package; beside an installed namespace package (the
+`google.*` family) import merges every portion, so a new directory of that name is refused whatever it holds. A name
+counts when an installed distribution claims it at the top level, even a stray one: some ship a top-level `tests`, so
+a new `tests` directly in the Django directory can be refused, while each app's own `tests` is never at the top. Only
+names an import statement can use are recorded (a stub-only distribution's `django-stubs` isn't one). With no recorded
+names, a commit to the Django directory is refused. The rule assumes requirements installed as packages: an editable
+install (`pip install -e`) served by a finder on `sys.meta_path`, whose `RECORD` lists only a `.pth` file or the
+finder's module, is claimed by no name, so a bare directory of its name would win over it. So `django-node` requires
+no editable install among the requirements, which are code-owned.
 
 **Git LFS.** No job checks out LFS content, and no profile's image has `git-lfs`. A file the project's
 `.gitattributes` gives to LFS is only its pointer in a job's workspace, so a check that reads one fails there.
@@ -760,6 +803,15 @@ new profile adds its own.
   `.editorconfig`, `.globalconfig`, and the Node and package-manager files below. A project file can run code during
   `dotnet restore`, so owning `*.csproj` makes a new project or package CD's change; the implement
   sandbox can't fetch a package anyway.
+- **`django-node`:** `python-node`'s list in `stack.python`, plus `manage.py` (its `PROFILE_BUILD_FILES` entry adds it), and
+  what decides a `manage.py test` run: `settings.*` and `settings/` in the Django project's package (what `manage.py`
+  loads), the module `stack.test_settings` names, and the test runner its `TEST_RUNNER` setting names, each as a file with
+  any suffix and as a directory (a trailing `*` doesn't cover nested files), and the Node files below in every Node
+  root (`verify` reads a Next.js root's `.env.example` for the names its build needs). The settings module and the
+  runner are the project's own names, so its CODEOWNERS lines and their samples are the project's, in its own test
+  (`tests/test_codeowners.py`'s project block).
+  These are owned so a change to them is reviewed. The boundary that keeps an agent's code away from the job's secrets
+  is the Bash sandbox, not this list.
 - **`node-firebase`:** the Node and package-manager files below, in every workspace package and at the root (the
   profile finds the packages from `pnpm-workspace.yaml`, so a new package is a new `package.json`, already
   owned), and what firebase-tools loads because it exists, `firebase.json` and `.firebaserc` (it searches upward
@@ -768,12 +820,17 @@ new profile adds its own.
   rules language runs no code, so the profile doesn't require them; a project that deploys them should own them
   anyway, since they decide production's access.
 - **Node, in every profile:** `package.json` (`install` runs its lifecycle scripts), `.npmrc`, the eslint
-  (`eslint.config.*`, `.eslintrc*`), TypeScript (`tsconfig*.json`), Vite and Vitest
+  (`eslint.config.*`, `.eslintrc*`, and `eslint-suppressions.json`, which ESLint 9.24+ applies from its working
+  directory whenever it exists, silencing every error it lists; a file a `--suppressions-location` names needs its
+  own line), TypeScript (`tsconfig*.json`), Vite and Vitest
   (`vite.config.*`, `vitest.config.*`, and `vitest.workspace.*` or `vitest.projects.*`, which choose the
   tests Vitest runs) configs, the PostCSS and Babel ones Vite loads when they exist (`postcss.config.*`,
-  `.postcssrc*`, `babel.config.*`, `.babelrc*`), and the env files it loads into the build (`.env*`: `.env`,
-  `.env.local`, `.env.<mode>`; a template nothing loads, such as `.env.example`, may be un-owned again after
-  that line).
+  `.postcssrc*`, `babel.config.*`, `.babelrc*`), Next.js's (`next.config.*`, which runs at every build, a deploy
+  target's included), and the env files a build loads (`.env*`: `.env`, `.env.local`, `.env.<mode>`; a template
+  nothing loads, such as `.env.example`, may be un-owned again after that line). A file a code-owned config names or
+  imports (a Vitest `setupFiles` entry, a local module `vite.config.*` or `next.config.*` imports) runs because the
+  config names it, not because it exists, so no profile requires it: it changes only in a reviewed diff, like test
+  code. A project that wants each change to be CD's owns it itself.
 - **Every package manager's files, in every profile,** whichever one the profile installs with (npm for
   `python-node`, pnpm for the others): a deploy target picks its installer from the lockfile it finds (Vercel
   and Google's Cloud Functions buildpack both do), and `npm ci`, the factory's own install for `python-node`
@@ -1429,6 +1486,9 @@ project's previous version with the release's.
   own repository copies the bundle's `host/` at the release's tag first (Enablement step 8).
 - **The CI tier:** `host/ci_launcher.py`, `host/setup-ci.sh` or the CI tier's image changed → re-run the CI
   tier's setup (`TIER=ci`).
+- **The Bash ceiling:** a project whose `limits.command_minutes` is 12 or more (or that sets it so) runs
+  `factory-smoke` once the migration's PR merges, and its `implement-tools` job's `Ceiling probe` must pass before an
+  implement or revise run relies on a call longer than 10 minutes (§ Stack Profiles).
 - **A seed change:** the release's changelog entry names a seed change (a setting, a test's list, a review rule)
   → the migration doesn't apply it, since seeds are the project's: list it for CD, with what to copy.
 - **The runner audit:** a template's runner labels or groups changed → regenerate the audit's expected state

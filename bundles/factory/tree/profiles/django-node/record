@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""django-node profile: the Node roots, and each root's Node-tool config pins and checks, for verify.
+
+Usage:
+  python3 -I record record <node dir>
+  python3 -I record check <root> <verify.conf> <tool>...          tools: eslint, vite, vitest
+  python3 -I record load <root> <verify.conf>
+
+`record` runs in agent_job.sh workspace before the agent starts (and before install.sh runs any of the project's code),
+from the filesystem alone, and appends to verify.conf, beside node_configs.py's lines for the node directory itself:
+  node_roots=<dir> <dir> ...      every top-level directory with a package.json: each has exactly one lockfile, a
+                                  pnpm-lock.yaml (install.sh's own list); verify has one area per root, named by it
+  <dir>:<key>=<file>              node_configs.py's four keys, resolved from each root's own directory
+  <dir>:checks=<check> ...        the checks the root's package.json can run, in order: eslint, tsc, vitest, then a
+                                  build, vite or next
+The checkout holds only published code, and package.json, the lockfiles and every config name are code-owned
+(process/factory.md, Stack Profiles), so an earlier run can't plant a root or a config; verify reads these lines and
+never rediscovers them. A check is chosen by the presence of a dependency or a script key in package.json, never by a
+script's text, which the agent could have edited: the tools run bare, from each root's own node_modules/.bin.
+
+`check` is node_configs.py's, on one root's recorded keys. `load` is its loop with one difference: under pnpm a root
+that doesn't declare vite can't import it (only vitest's own copy is installed beside it), so `load` falls back to the
+Vite that Vitest resolves from the root: the one that loads the config when Vitest runs it.
+"""
+
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+# node_configs.py is installed beside this file in /opt/factory: loaded by that explicit path, never through sys.path
+# (nothing from the checkout, or the working directory, can stand in for it).
+_spec = importlib.util.spec_from_file_location("node_configs", pathlib.Path(__file__).resolve().parent / "node_configs.py")
+nc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(nc)
+
+DIR = re.compile(r"[A-Za-z0-9._-]+")
+# An area of verify is named by its root, so a root can't take a name verify already uses.
+RESERVED = {"django", "migrations", "probe"}
+LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb", "vlt-lock.json")
+
+
+class Refused(Exception):
+    pass
+
+
+def plain(directory):
+    """A directory name that can't inject a verify.conf line or leave the checkout: no / or : and no . or .. name."""
+    return bool(DIR.fullmatch(directory)) and directory not in {".", ".."} and not directory.startswith(".")
+
+
+def package(d):
+    try:
+        p = json.loads((pathlib.Path(d) / "package.json").read_text())
+    except (OSError, ValueError) as e:
+        raise Refused(f"{d}/package.json: {e}")
+    if not isinstance(p, dict):
+        raise Refused(f"{d}/package.json isn't a JSON object")
+    scripts = p.get("scripts") if isinstance(p.get("scripts"), dict) else {}
+    deps = {}
+    for key in ("dependencies", "devDependencies", "optionalDependencies"):
+        if isinstance(p.get(key), dict):
+            deps.update(p[key])
+    return scripts, deps
+
+
+def node_roots():
+    """The top-level directories with a package.json, each with a pnpm-lock.yaml and no other lockfile."""
+    roots = []
+    for entry in sorted(os.scandir("."), key=lambda e: e.name):
+        if not entry.is_dir(follow_symlinks=False) or entry.name.startswith(".") or entry.name == "node_modules":
+            continue
+        if not (pathlib.Path(entry.name) / "package.json").is_file():
+            continue
+        if not plain(entry.name) or entry.name in RESERVED:
+            raise Refused(f"the Node root {entry.name!r} has a character outside A-Za-z0-9._- or a name verify uses")
+        if not (pathlib.Path(entry.name) / "pnpm-lock.yaml").is_file():
+            raise Refused(f"{entry.name} has a package.json and no pnpm-lock.yaml: this profile installs with pnpm")
+        others = [f for f in LOCKFILES if (pathlib.Path(entry.name) / f).exists()]
+        if others:
+            raise Refused(f"{entry.name} has a pnpm-lock.yaml and {', '.join(others)}: a root has exactly one lockfile")
+        roots.append(entry.name)
+    return roots
+
+
+def checks_for(root, pins):
+    scripts, deps = package(root)
+    out = []
+    if "eslint" in deps:
+        out.append("eslint")
+    if "typescript" in deps and (pathlib.Path(root) / "tsconfig.json").is_file():
+        out.append("tsc")
+    if "vitest" in deps:
+        out.append("vitest")
+    if "build" in scripts:
+        if "next" in deps:
+            out.append("next")
+        elif "vite" in deps and pins["vite_config"]:
+            out.append("vite")
+    return out
+
+
+def record(node):
+    stack_root = nc.node_dir(node).as_posix()
+    roots = node_roots()
+    if stack_root not in roots:
+        raise Refused(f"{stack_root} (stack.node) has no pnpm-lock.yaml beside its package.json")
+    lines = ["node_roots=" + " ".join(roots)]
+    for root in roots:
+        pins = nc.resolve(pathlib.Path(root))
+        lines += [f"{root}:{k}={pins[k]}" for k in nc.KEYS]
+        lines.append(f"{root}:checks={' '.join(checks_for(root, pins))}")
+    return lines
+
+
+def pins(directory, conf):
+    """The recorded keys of one root, from verify.conf's <dir>:<key>= lines."""
+    if not plain(directory):
+        raise nc.Invalid(f"{directory!r} isn't a Node root")
+    lines = dict(line.split("=", 1) for line in pathlib.Path(conf).read_text().splitlines() if "=" in line)
+    missing = [k for k in nc.KEYS if f"{directory}:{k}" not in lines]
+    if missing:
+        raise nc.Invalid(f"verify.conf has no {', '.join(f'{directory}:{k}=' for k in missing)} line: agent_job.sh "
+                         "workspace records them before the agent starts")
+    return {k: lines[f"{directory}:{k}"] for k in nc.KEYS}
+
+
+# node_configs.LOAD, with a fallback for a root that has Vitest and no Vite of its own (node-firebase's, the same).
+LOAD = r"""
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import path from "node:path";
+async function vite() {
+  try {
+    return await import("vite");
+  } catch (first) {
+    let dir;
+    try {
+      const from = createRequire(path.join(process.cwd(), "noop.js"));
+      dir = path.dirname(createRequire(from.resolve("vitest/package.json")).resolve("vite/package.json"));
+    } catch {
+      throw first;
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    const root = manifest.exports && manifest.exports["."];
+    let entry = root && (typeof root === "string" ? root : root.import);
+    if (entry && typeof entry === "object") entry = entry.default;
+    return await import(pathToFileURL(path.join(dir, entry || "dist/node/index.js")).href);
+  }
+}
+const file = process.argv[1];
+try {
+  const { loadConfigFromFile } = await vite();
+  const loaded = await loadConfigFromFile({ command: "build", mode: "production" }, file, process.cwd(), "silent");
+  if (!loaded) throw new Error(`Vite found no config at ${file}`);
+} catch (e) {
+  console.error(String((e && e.message) || e).split("\n").filter(Boolean).slice(0, 4).join(" | "));
+  process.exit(1);
+}
+"""
+
+
+def load(root, before):
+    """The problems, one line each: a recorded Vite or Vitest config that can't be loaded from the root's directory."""
+    problems = []
+    for name in sorted({before[k] for k in ("vite_config", "vitest_config") if before[k]}):
+        try:
+            r = subprocess.run(["node", "--input-type=module", "-e", LOAD, name], cwd=root, capture_output=True,
+                               text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            problems.append(f"couldn't load {name} in {root}: {e}")
+            continue
+        if r.returncode != 0:
+            why = ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:1000]
+            if "package.json" in why and "Unexpected end of file" in why:
+                why += (" (an empty package.json above it is the placeholder Claude Code's env scrub leaves where there's "
+                        "none: give the repository a code-owned root package.json, such as {\"private\": true}; "
+                        "process/factory.md, D2 rule 2)")
+            problems.append(f"Vite couldn't load {name} in {root}: {why}")
+    return problems
+
+
+def main(argv):
+    try:
+        if len(argv) == 2 and argv[0] == "record":
+            print("\n".join(record(argv[1])))
+            return 0
+        if len(argv) >= 4 and argv[0] == "check" and set(argv[3:]) <= set(nc.TOOLS):
+            root = nc.node_dir(argv[1])
+            problems = nc.check(root, pins(argv[1], argv[2]), argv[3:])
+            for p in problems:
+                print(f"verify: {p}: a config file added since replaces the project's wherever nothing pins it, CI "
+                      "included. Remove it, or leave the change to CD.")
+            return 1 if problems else 0
+        if len(argv) == 3 and argv[0] == "load":
+            root = nc.node_dir(argv[1])
+            before = pins(argv[1], argv[2])
+            problems = load(root, before)
+            for p in problems:
+                print(f"verify: {p}")
+            loaded = [before[k] for k in ("vite_config", "vitest_config") if before[k]]
+            if not problems:
+                print(f"configs-ok {argv[1]}: {' '.join(sorted(set(loaded))) or '(no Vite or Vitest config)'}")
+            return 1 if problems else 0
+    except (Refused, nc.Invalid, OSError) as e:
+        print(f"verify: {e}", file=sys.stderr)
+        return 2
+    print(__doc__.split("\n\n")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

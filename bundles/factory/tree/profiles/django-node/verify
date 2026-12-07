@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# django-node profile: the project's checks, for agents in the Bash sandbox. The factory's skills run this instead of
+# naming the project's commands: it calls the tools directly, never a Makefile or a package.json script, which the
+# agent could have edited. Installed read-only at /opt/factory by agent_job.sh workspace, beside verify.conf
+# (python=<Django dir>, node=<stack.node>, database=<name>, test_settings=<module> and suite_minutes=<minutes>, from
+# factory.json's stack; deadline= and ceiling=, the job's own limits; and what `record` wrote before the agent started:
+# node_roots=, and each root's config pins and checks), `record`, python_names.py and the Python names it recorded.
+# Usage: verify [--print] [django [<test label>...]|migrations|<node root>...|probe ...]
+#   no area      django, migrations and every Node root
+#   django       manage.py test --settings=<test_settings> --noinput --parallel=1, through with-test-services; labels
+#                (apps, modules, classes, tests) narrow it. Serial: the test runner shares one Redis, so parallel
+#                runs stay off until smoke has proven them in the sandbox. Every run is capped to end before the
+#                job's deadline and inside the Bash call's ceiling: see "Deadline and ceiling" below
+#   migrations   manage.py check, migrate on each database alias and makemigrations --check, on databases made fresh
+#                for every run (<database>_migrations, and one more for each other alias the test settings name), as CI
+#                would. No downgrade: the pgvector migration's reverse drops the extension
+#   <root>       a Node root (a top-level directory with a pnpm-lock.yaml; `record` lists them): eslint, tsc --noEmit,
+#                vitest run and the production build (vite build, or next build with telemetry off), whichever the
+#                root's package.json has, with the config files recorded before the agent started
+#   probe        what an agent job needs works here: the test database through the project's own settings, the Node
+#                toolchain, every root's recorded Vite and Vitest config loading as Vite does, and the sys.path check
+#                (factory-smoke's implement-tools probe, in the sandbox); prints probe-ok when they do
+#   --print      print the commands and run nothing (to run a narrower one, such as a single test)
+# manage.py puts its own directory first on sys.path, so a module there named like a standard-library or installed one
+# replaces it for the whole run. The django, migrations and probe areas first run `python_names.py check` against the
+# names agent_job.sh workspace recorded in this image before the agent started: the publish guard refuses the same
+# names in the run's commits, and this says so before a long run.
+# Deadline and ceiling. The agent step is stopped at its time limit, and the packaging step after it runs only if the
+# agent step ended in time, so a run that outlasts the step loses every commit the job made. agent_job.sh workspace
+# writes the latest stop time as deadline= (none when the job gave no step limit) and the Bash call's ceiling as
+# ceiling= (factory.json's limits.command_minutes); this script reads both from verify.conf and never from the agent's
+# environment. Every django run, labelled or not, is capped with `timeout` at the time left before the deadline less a
+# margin kept for packaging and the agent's last steps (25 minutes: the job starts nothing new in its last 20), and at
+# the ceiling less 120 s (the cap's 30 s kill delay and the 65 s wait below, so verify returns inside the call). It is
+# refused below a floor: for the full suite, its timed length plus a margin (suite_minutes=, stack.suite_minutes),
+# which a shorter cap would only kill unfinished, and 3 minutes for a labelled run, which needs that for database setup
+# and imports. Without a deadline or a suite time the full suite is refused, and without a deadline a labelled run is
+# capped by the ceiling alone. A test runner that
+# claims shared state in Redis must release it, or let it go stale, within 60 s of being killed; a run the cap killed
+# is waited out for 65 s before verify returns, so the next run doesn't fail on the claim. A signal to verify (a Bash
+# call's timeout) goes to the whole process group of the area being run, which stops its tools with it. Each area
+# runs in its own process group (set -m), out of the caller's own. So a SIGKILL of verify, or of the caller's group,
+# can't be caught and leaves the area running: a django run until its cap, a Node area (which has none) until the
+# job's own cleanup (quiesce).
+# Every area asked for is built first, so a bad one fails before a long run, then run, even after one fails; exits 1 if
+# any did or was refused.
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+conf=$here/verify.conf
+
+# verify.conf holds what agent_job.sh workspace wrote before the agent started. Every line this script uses is checked for
+# its shape, so nothing a stray write adds can reach a command line, and a second line for a key it reads once (or for
+# any root's key) is refused; a key it doesn't use is ignored, so a key a later release adds doesn't break this profile.
+dir_re='[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*'
+root_re='[A-Za-z0-9_-][A-Za-z0-9._-]*'
+cfg_re='((\.\./)*[A-Za-z0-9._-]+)?'
+mod_re='[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*'
+check_re='(eslint|tsc|vitest|vite|next)'
+dotted() { [[ /$1/ == */../* || /$1/ == */./* ]]; }
+conf_line_ok() { # <line>
+  local line=$1 key val
+  [[ $line == *=* ]] || return 0
+  key=${line%%=*} val=${line#*=}
+  if [[ $key == *:* ]]; then
+    [[ ${key%%:*} =~ ^$root_re$ ]] || return 1
+    case ${key#*:} in
+      eslint_config|vite_config|vitest_config|vitest_workspace) [[ $val =~ ^$cfg_re$ ]] ;;
+      checks) [[ $val =~ ^($check_re( $check_re)*)?$ ]] ;;
+      *) return 0 ;;
+    esac
+    return
+  fi
+  case $key in
+    python|node) [[ $val == . ]] || { [[ $val =~ ^$dir_re$ ]] && ! dotted "$val"; } ;;
+    database) [[ $val =~ ^[a-z_][a-z0-9_]*$ ]] ;;
+    test_settings) [[ $val =~ ^$mod_re$ ]] ;;
+    node_roots) [[ $val =~ ^($root_re( $root_re)*)?$ ]] ;;
+    suite_minutes) [[ $val =~ ^[1-9][0-9]{0,2}$ ]] ;;
+    deadline) [[ $val =~ ^[1-9][0-9]{8,10}$ ]] ;;
+    ceiling) [[ $val =~ ^[1-9][0-9]{0,9}$ ]] ;;
+    *) return 0 ;;
+  esac
+}
+[ -f "$conf" ] || { echo "verify: no $conf" >&2; exit 2; }
+seen=$'\n'
+while IFS= read -r line || [ -n "$line" ]; do
+  conf_line_ok "$line" || { echo "verify: $conf has a line this profile can't use safely: ${line:0:80}" >&2; exit 2; }
+  key=${line%%=*}
+  if [[ $line == *=* ]] && { [[ $key =~ ^(python|node|database|test_settings|suite_minutes|node_roots|deadline|ceiling)$ ]] || [[ $key == *:* ]]; }; then
+    [[ $seen != *$'\n'"$key"$'\n'* ]] || { echo "verify: $conf has a second $key line" >&2; exit 2; }
+    seen+="$key"$'\n'
+  fi
+done < "$conf"
+
+conf_value() { sed -n "s/^$1=//p" "$conf"; }
+python_dir=$(conf_value python)
+node_dir=$(conf_value node)
+db=$(conf_value database)
+test_settings=$(conf_value test_settings)
+read -ra roots <<< "$(conf_value node_roots)"
+[ -n "$python_dir" ] && [ -n "$node_dir" ] || { echo "verify: no python or node directory in $conf" >&2; exit 2; }
+[ -n "$db" ] || { echo "verify: no database= line in $conf" >&2; exit 2; }
+[ -n "$test_settings" ] || { echo "verify: no test_settings= line in $conf: set stack.test_settings in factory.json" >&2; exit 2; }
+[ ${#roots[@]} -gt 0 ] || { echo "verify: no node_roots= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
+wrap=$here/with-test-services
+bin=node_modules/.bin
+record="/usr/local/bin/python3 -I $here/record"
+syspath="/usr/local/bin/python3 -I $here/python_names.py check $python_dir $here/python-names.json"
+
+areas=()
+labels=()
+is_root() { local r; for r in "${roots[@]}"; do [ "$r" = "$1" ] && return 0; done; return 1; }
+print=no
+for a in "$@"; do
+  case "$a" in
+    --print) print=yes ;;
+    django|migrations|probe) areas+=("$a") ;;
+    *)
+      # A label follows django (an app, module, class or test), and is a path of plain name characters: it reaches a
+      # command line, so it can't start an option or leave the checkout.
+      if is_root "$a"; then areas+=("$a")
+      elif [ ${#areas[@]} -gt 0 ] && [ "${areas[${#areas[@]}-1]}" = django ] && [[ $a =~ ^[A-Za-z0-9_][A-Za-z0-9_./]*$ && $a != *..* ]]; then labels+=("$a")
+      else echo "verify: unknown area $a (django [label...], migrations, probe, ${roots[*]})" >&2; exit 2; fi ;;
+  esac
+done
+[ ${#areas[@]} -gt 0 ] || areas=(django migrations "${roots[@]}")
+
+# The pin of one Node tool in one root, as a command-line flag in $flag ("" when none was recorded). ESLint is pinned only
+# from the root's own directory: given --config, it reads the config's paths from the working directory rather than the
+# config's own.
+pin_flag() { # <root> <key>
+  local v
+  grep -q "^$1:$2=" "$conf" || { echo "verify: no $1:$2= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
+  v=$(sed -n "s/^$1:$2=//p" "$conf")
+  [[ $2 == eslint_config && $v == ../* ]] && v=
+  flag=${v:+ --config $v}
+}
+
+# The offline `next build` needs every name the project's code requires at module load (a CMS project ID, an API
+# token), and a project's values live in untracked env files a job doesn't have, so the build would fail on every job.
+# Gives it a fixed placeholder for each name the root's tracked .env.example lists and the environment leaves unset: a
+# placeholder for a credential name exposes nothing. Only the names are read from the file, never the values (another
+# project's example may hold real ones), and only names matching ^[A-Z][A-Z0-9_]*$ reach the command line. Names the
+# shell, the dynamic loader, Node, the package managers, git or the TLS libraries read to change how a process starts
+# or what it trusts are skipped, since a placeholder there would break or hijack the build. The value follows the name's
+# shape, because a build validates what it is given: a URL for *_URL, a date for *_VERSION (Sanity's apiVersion), else a
+# lowercase word that passes an ID, dataset or token presence check. The build only proves the code compiles and
+# collects its pages; it doesn't prove they render with real values.
+# Reading the working tree's .env.example while the agent runs is a deliberate exception to "verify never rediscovers":
+# the agent could edit the file, but the names it adds only become placeholder variables on one sandboxed build.
+build_env() { # <root>
+  local n v out=""
+  [ -f "$1/.env.example" ] || return 0
+  while read -r n; do
+    [[ $n =~ ^(PATH|HOME|IFS|ENV|SHELL|USER|PWD|TMP|TEMP|TMPDIR|LANG|LC_[A-Z0-9_]*|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|BASH_[A-Z0-9_]*|BASHOPTS|SHELLOPTS|NODE_[A-Z0-9_]*|NPM_[A-Z0-9_]*|PNPM_[A-Z0-9_]*|GITHUB_[A-Z0-9_]*|GIT_[A-Z0-9_]*|XDG_[A-Z0-9_]*|SSL_CERT_[A-Z0-9_]*|OPENSSL_CONF|GCONV_PATH|CI|HTTPS?_PROXY|NO_PROXY)$ ]] && continue
+    [ -n "${!n+x}" ] && continue
+    case $n in *_URL) v=http://localhost ;; *_VERSION) v=2000-01-01 ;; *) v=placeholder ;; esac
+    out+="$n=$v "
+  done < <(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Z][A-Z0-9_]*)=.*/\2/p' "$1/.env.example" | sort -u)
+  printf '%s' "$out"
+}
+
+# One root's command. Runs in command_for's subshell, so an exit 2 here ends that and the caller exits.
+root_command() { # <root>
+  local r=$1 c checks tools="" steps="" flag=""
+  grep -q "^$r:checks=" "$conf" || { echo "verify: no $r:checks= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
+  checks=$(sed -n "s/^$r:checks=//p" "$conf")
+  for c in $checks; do
+    case $c in
+      eslint) pin_flag "$r" eslint_config; tools+=" eslint"; steps+=" && $bin/eslint .$flag" ;;
+      tsc) steps+=" && $bin/tsc --noEmit" ;;
+      vitest) pin_flag "$r" vitest_config; tools+=" vitest"; steps+=" && $bin/vitest run$flag" ;;
+      vite) pin_flag "$r" vite_config; tools+=" vite"; steps+=" && $bin/vite build$flag" ;;
+      next) steps+=" && $(build_env "$r")NEXT_TELEMETRY_DISABLED=1 $bin/next build" ;;
+    esac
+  done
+  [ -n "$steps" ] || { echo "verify: $r has no check to run (no eslint, typescript, vitest or build in its package.json)" >&2; exit 2; }
+  printf '%s' "${tools:+$record check $r $conf$tools && }cd $r$steps"
+}
+
+# The fresh databases for migrations: one per alias in the test settings' DATABASES (with POSTGRES_DB overridden, so the
+# names carry the _migrations prefix), minus mirrors. Runs in the sandbox, in one bash -c, with the aliases asked of the
+# settings by manage.py shell. A database is dropped only if its name begins <database>_migrations, so an alias whose
+# NAME doesn't follow POSTGRES_DB fails the area, named, before anything is dropped or migrated; so does a settings
+# module with no `default` alias.
+migrations_script() {
+  cat <<EOF
+set -e
+export POSTGRES_DB=${db}_migrations
+cd $python_dir
+settings=--settings=$test_settings
+lines=\$(python manage.py shell \$settings -c 'from django.conf import settings
+for alias, c in settings.DATABASES.items():
+    if not c.get("TEST", {}).get("MIRROR"):
+        print("factory-db", alias, c["NAME"])' | grep -E '^factory-db ' || true)
+bad=
+while read -r _ alias name; do
+  [ -n "\$alias" ] || continue
+  [[ \$alias =~ ^[a-z_][a-z0-9_]*\$ && \$name =~ ^${db}_migrations[a-z0-9_]*\$ ]] || bad+=" \$alias(\$name)"
+done <<< "\$lines"
+[ -z "\$bad" ] || { echo "verify: these aliases name a database that doesn't derive from POSTGRES_DB (${db}_migrations...):\$bad" >&2; exit 1; }
+grep -q '^factory-db default ' <<< "\$lines" || { echo "verify: the test settings have no default database alias" >&2; exit 1; }
+while read -r _ alias name; do
+  dropdb --if-exists --force -h 127.0.0.1 -U $db "\$name"
+  createdb -h 127.0.0.1 -U $db "\$name"
+done <<< "\$lines"
+python manage.py check \$settings
+python manage.py migrate --noinput \$settings
+while read -r _ alias name; do
+  [ "\$alias" = default ] || python manage.py migrate --noinput --database="\$alias" \$settings
+done <<< "\$lines"
+python manage.py makemigrations --check --dry-run \$settings
+EOF
+}
+
+command_for() {
+  case "$1" in
+    django)
+      # exec: the run is the `timeout` process itself, so a signal to verify can be handed to it.
+      printf '%s' "$syspath && exec timeout -k 30 ${django_cap:-REFUSED} $wrap bash -c 'cd $python_dir && python manage.py test --settings=$test_settings --noinput --parallel=1${labels[*]:+ ${labels[*]}}'" ;;
+    migrations)
+      printf '%s' "$syspath && $wrap bash -c $(printf %q "$(migrations_script)")" ;;
+    probe)
+      printf '%s' "$syspath && $wrap bash -c 'cd $python_dir && python manage.py migrate --plan --settings=$test_settings > /dev/null && echo db-ok' && (cd $node_dir && $bin/tsc --version)"
+      local r
+      for r in "${roots[@]}"; do printf ' && %s' "$record load $r $conf"; done
+      printf ' && echo probe-ok' ;;
+    *) root_command "$1" ;;
+  esac
+}
+
+# A django run's time budget; see "Deadline and ceiling" above. Sets django_cap (seconds), or says why not and fails.
+margin=1500
+ceiling=$(conf_value ceiling)
+suite_minutes=$(conf_value suite_minutes)
+[[ $ceiling =~ ^[1-9][0-9]{0,9}$ ]] || ceiling=600000
+django_budget() {
+  local cap floor kind deadline left
+  cap=$(( ceiling / 1000 - 120 ))
+  deadline=$(conf_value deadline)
+  if [[ $deadline =~ ^[1-9][0-9]{8,10}$ ]]; then
+    left=$(( deadline - $(date +%s) - margin ))
+    [ "$left" -ge "$cap" ] || cap=$left
+  elif [ ${#labels[@]} -eq 0 ]; then
+    echo "verify: the full django suite not started: $conf has no deadline= line, so there is no knowing how long it may run; run labels" >&2
+    return 1
+  fi
+  floor=180 kind="a labelled run"
+  if [ ${#labels[@]} -eq 0 ]; then
+    [ -n "$suite_minutes" ] || {
+      echo "verify: the full django suite not started: $conf has no suite_minutes= line (factory.json's stack.suite_minutes, its timed length plus a margin), so there is no knowing whether it fits; run labels" >&2
+      return 1
+    }
+    floor=$(( suite_minutes * 60 )) kind="the full suite"
+  fi
+  if [ "$cap" -lt "$floor" ]; then
+    echo "verify: django not started: it may run $(( cap / 60 )) min (the job's deadline less $(( margin / 60 )) kept for packaging, and the Bash ceiling of $ceiling ms less 120 s), under the $(( floor / 60 )) $kind needs" >&2
+    return 1
+  fi
+  django_cap=$cap
+}
+
+node_ms=$(( ceiling < 600000 ? ceiling : 600000 ))
+if [ -n "$suite_minutes" ]; then full="the full suite $suite_minutes min"
+else full="the full suite is refused until factory.json's stack.suite_minutes is set"; fi
+echo "note: give each Bash call an explicit timeout in ms (the default, 120000, is too short) and run one area per call: $ceiling for django (every django run is capped to end inside it and before the job's deadline), $node_ms for migrations and each Node root. A labelled run needs 3 min of cap and $full; iterate with django <module label>s. next build runs on placeholder values, so a web pass doesn't prove pages render. A job touching only the Node roots (${roots[*]}) can skip django and migrations."
+
+cmds=()
+for area in "${areas[@]}"; do
+  cmd=$(django_cap=1 command_for "$area") || exit 2
+  cmds+=("$cmd")
+done
+failed=()
+child=
+stopped=
+set -m
+sent=
+# Each area leads its own process group (set -m), so the group's id is the child's pid. A child is signalled once, whether
+# the trap or the check right after its start gets there first.
+stop() {
+  stopped=1
+  [ -n "$child" ] && [ "$sent" != "$child" ] || return 0
+  sent=$child
+  kill -TERM -- "-$child" 2> /dev/null
+}
+trap stop TERM INT HUP
+interrupted() { echo "verify: stopped by a signal; the area being run was stopped with it" >&2; exit 143; }
+i=0
+for area in "${areas[@]}"; do
+  [ -z "$stopped" ] || interrupted
+  cmd=${cmds[$i]}
+  i=$((i + 1))
+  if [ "$area" = django ]; then
+    unset django_cap
+    django_budget || { [ "$print" = yes ] || { failed+=("$area"); continue; }; }
+    cmd=$(command_for "$area")
+  fi
+  if [ "$print" = yes ]; then echo "$area: $cmd"; continue; fi
+  echo "== verify $area: $cmd"
+  # Not the loop's input: a check that reads its stdin would take the lines of the checks after it.
+  bash -c "$cmd" < /dev/null &
+  child=$!
+  # A signal that came before $child was set found nothing to stop; this catches it.
+  [ -z "$stopped" ] || stop
+  wait "$child"
+  status=$?
+  [ -z "$stopped" ] || { wait "$child"; interrupted; }
+  child=
+  [ "$status" -eq 0 ] || failed+=("$area")
+  if [ "$area" = django ] && { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; }; then
+    echo "verify: django was killed (the time limit, or memory); waiting 65 s for the test runner's Redis claim to go stale" >&2
+    sleep 65 &
+    child=$!
+    [ -z "$stopped" ] || stop
+    wait "$child"
+    [ -z "$stopped" ] || interrupted
+    child=
+  fi
+done
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "verify: failed: ${failed[*]}"
+  exit 1
+fi
+[ "$print" = yes ] || echo "verify: passed: ${areas[*]}"

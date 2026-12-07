@@ -140,6 +140,15 @@ One research agent, about 30 minutes. It answers § 1's B, C and D rows and find
    push deploys.
 9. **An architecture map:** one picture of this project against the factory's reference project,
    before asking CD anything.
+10. **Do the checks pass on the default branch?** Run the profile's checks as its `verify` will (the same commands,
+    offline, against test services like the jobs') on the default branch. Every implement and revise run first runs
+    the checks its issue touches and stops as `failed` when they fail on the base (`sdlc-implement`'s green
+    baseline), so a red base fails every run. List each failure with its cause: broken code, a test that needs the
+    network or a secret no job has, a lint rule the code never met. Fixing them on the default branch, through
+    ordinary PRs, is part of the install, before § 3.5's first real issue. Leaving a part out instead (a category of
+    tests the profile skips, as `dotnet-node` skips `Nightly` and `External`) is CD's decision, recorded in the
+    profile's row. A list of known failures, an `xfail` or a lint suppressions file is never the answer: each hides
+    a run's new failures among the old ones.
 
 The result is one table per area: what the project has, the profile or route it maps to, and the
 "New" items § 4 will build. Then ask § 1.
@@ -163,7 +172,12 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
 
 - **Step 2, `factory.json`:**
   - `stack`: profile, directories, `env_file`, `database`, which must be the name the tests bootstrap
-    from;
+    from; for `django-node`, `test_settings` (the settings module its `manage.py` commands run under) and, once
+    § 3.5 has timed a serial run on the runner host, `suite_minutes` (until then only labelled runs start);
+  - `limits.command_minutes`: the longest one of an agent's Bash calls may run, 10 by default (Claude Code's own
+    ceiling). Raise it only for a check that can't finish in 10 minutes, such as a serial suite, and keep
+    `limits.agent_minutes` above it with room for the rest of the run. `factory-smoke` proves a raise of 12 or more
+    (§ 3.5): one Bash call of 10.5 minutes must finish;
   - `image.repository`: one package per profile (`factory-image` pushes `:latest`, so two profiles
     sharing a package overwrite each other);
   - `smoke.echo_host`;
@@ -241,8 +255,39 @@ role, through the real route; an MCP token bound to the reader's connection fail
    MCP service, and `browser-host` when `factory.json` names a browser host (Enablement step 14). Smoke
    checks out the default branch, so the browser route takes two PRs: its settings, smoked once they
    merge, then `browser.stages`.
-2. **One trivial real issue** through triage, plan, implement and the PR. Smoke proves the plumbing,
-   not `verify` on the project's code, nor planning's data access.
+2. **The suite's time, for a profile that needs it** (`django-node`'s `stack.suite_minutes`), on CD's go-ahead to
+   use the runner host. `verify` won't start the full suite before the value exists, so time the run `verify django`
+   makes, by hand, once, in the published job image, as root, in a fresh clone of the default branch. Where `docker`
+   needs `sudo`, give it to both `docker` commands, the login included, or the run can't use the login's credentials:
+
+   ```bash
+   docker login ghcr.io             # a token that can read the image's package
+   git clone <repository URL> /tmp/suite-time && cd /tmp/suite-time    # a throwaway clone
+   docker run --rm -it -v "$PWD":/w -w /w <image.repository>@<image.digest> bash
+   # The rest runs inside the container.
+   git config --global --add safe.directory /w
+   export GITHUB_WORKSPACE=/w CHECKS=/tmp/factory-checks RUNNER_TEMP=/tmp GITHUB_ENV=/tmp/env GITHUB_OUTPUT=/tmp/out
+   touch "$GITHUB_ENV" "$GITHUB_OUTPUT"
+   .github/factory/agent_job.sh freeze
+   "$CHECKS/agent_job.sh" services && "$CHECKS/agent_job.sh" workspace
+   cd <stack.python> && time /opt/factory/with-test-services \
+     python manage.py test --settings=<stack.test_settings> --noinput --parallel=1
+   ```
+
+   Then leave the container and delete the clone (`sudo rm -rf /tmp/suite-time`): `services` and `workspace` write the
+   env file, `.factory/` and root-owned `node_modules` into it.
+
+   Set `suite_minutes` to the measured minutes times 1.25, rounded up, and at least 10 more than measured. It can be at
+   most `limits.command_minutes` less 2, since `verify` caps a run at the ceiling less 2 minutes and never starts one
+   that can't fit (118 under a ceiling of 120): if the margin doesn't fit, raise `command_minutes` first, and keep
+   `limits.agent_minutes` at least `suite_minutes` plus 25 and the job's setup. Too low lets a run start that the cap
+   then kills; too high refuses one late in a job. Until it's set, only labelled runs start.
+3. **One trivial real issue** through triage, plan, implement and the PR, once the default branch passes the
+   profile's checks (§ 2 item 10). Smoke proves the plumbing,
+   not `verify` on the project's code, nor planning's data access. Step 2's run reached the test services directly,
+   where an agent's `verify` goes through the sandbox's proxy: in the first implement run that runs the full suite,
+   read Django's `Ran N tests in X s` from the run's transcript (the `implement-transcript` artifact), and raise
+   `suite_minutes` when X is more than `suite_minutes` less 10 minutes.
 
 ### 3.6 Sitting 2: hosts [CD]
 
@@ -317,6 +362,14 @@ only the default branch.
 5. **Prove it on the project's real setup and teardown sequence,** not only a probe. Note the
    production database's major version beside the profile's.
 6. Its CODEOWNERS list (§ Stack Profiles) and the tests for it.
+   - **A profile whose test runner puts the Python directory first on `sys.path`** (as `manage.py test` does, and
+     pytest-django when it loads) opts in to the names check: add the profile to `python_names.PROFILES`, which
+     the publish guard reads, and run `python_names.py check` in its `verify` before every area that starts that runner
+     (`django-node`'s and `python-node`'s do). `tests/test_python_names.py` requires both or neither. The question is
+     whether the directory is ahead of the installed packages on `sys.path` when the code under test imports, not only
+     at start: `python-node` runs `python -m pytest` with `PYTHONSAFEPATH=1`, which keeps the directory off at start,
+     but pytest-django puts `manage.py`'s directory first when it loads (its `django_find_project` default), before the
+     tests import the project, so it is opted in too.
 7. Release, migrate, publish its image to a package of its own, pin the digest, render, run smoke.
 
 ### 4.2 A new planning data route
