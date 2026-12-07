@@ -425,7 +425,7 @@ Key feedback incorporated:
 - Omit agents that found no issues (don't write "[agent] no issues found")
 - This section is **mandatory** — the task cannot be marked complete without it
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **result** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the result doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **result** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the result doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### 3a. Architecture Decision Crystallization Check (skip-if-absent)
 

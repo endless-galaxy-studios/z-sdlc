@@ -2,7 +2,7 @@
 name: sdlc-walkthru
 description: >
   Required procedure for presenting an SDLC artifact (spec, plan, result doc, review-findings doc)
-  as a guided, part-by-part interactive walkthrough in lieu of an HTML explainer — CD paces with
+  as a guided, part-by-part interactive walkthrough in lieu of an explainer — CD paces with
   "next", asks questions answered against real code, and raises changes that are classified and
   routed to revision agents mid-walkthrough without losing the thread. Built for comprehension
   without reading the whole document: comprehensive in content, small in bites.
@@ -100,7 +100,7 @@ After the final part:
 - **Recap in one short paragraph** what the reader would be approving/accepting — the whole artifact compressed to its decisions.
 - **List changes made during the walkthrough** (classification, what changed, where recorded) so the reader knows the document they heard is the document that now exists.
 - **Surface any open decisions** that remain unmade.
-- **Hand back to the invoking gate.** If the walkthrough served an approval gate (spec approval, plan approval), the gate comes *after* the walkthrough fully resolves, in its own turn and in the form the invoking skill defines (for spec and plan approval, the Approval Brief message that ends the turn — `[sdlc-root]/process/writing-for-cd.md` § Approval Briefs), never bundled into the final part. The walkthrough is the alternative to the HTML explainer at that gate: like the explainer, it must complete *before* the approval question, never after.
+- **Hand back to the invoking gate.** If the walkthrough served an approval gate (spec approval, plan approval), the gate comes *after* the walkthrough fully resolves, in its own turn and in the form the invoking skill defines (for spec and plan approval, the Approval Brief message that ends the turn — `[sdlc-root]/process/writing-for-cd.md` § Approval Briefs), never bundled into the final part. The walkthrough is the alternative to the explainer at that gate: like the explainer, it must complete *before* the approval question, never after.
 
 ## Output
 

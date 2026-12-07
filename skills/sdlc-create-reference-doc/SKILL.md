@@ -174,7 +174,7 @@ Once the fix loop exits under its exit bar:
 2. Update `docs/reference/_index.md` — add a row to the index table. If the index file does not exist, create it with a header + initial table schema (columns: `Title`, `Category`, `Owner`, `Audience`, `Last Verified`, `Link`).
 3. If `docs/reference/` or `docs/reference/{category}/` does not exist yet, create the directory.
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **reference** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the reference doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **reference** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the reference doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### 7. Commit
 

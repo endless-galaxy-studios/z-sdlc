@@ -272,7 +272,8 @@
       "skills/sdlc-run-runbook/SKILL.md",
       "skills/sdlc-reflect/SKILL.md",
       "skills/sdlc-walkthru/SKILL.md",
-      "skills/sdlc-explain/SKILL.md"
+      "skills/sdlc-explain/SKILL.md",
+      "skills/sdlc-explain/references/picture-style.md"
     ],
     "agents": [
       "agents/AGENT_SUGGESTIONS.md",

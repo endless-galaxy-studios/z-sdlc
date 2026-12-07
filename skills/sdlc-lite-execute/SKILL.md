@@ -373,7 +373,7 @@ Reference the template at `[sdlc-root]/templates/sdlc_lite_result_template.md`. 
 
 The result doc lives alongside the plan file in `docs/current_work/sdlc-lite/`. When the plan is moved to `completed/`, the result doc moves with it.
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **result** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the result doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **result** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the result doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### 3c. Architecture Decision Crystallization Check (skip-if-absent)
 

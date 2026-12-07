@@ -253,7 +253,7 @@ Save to: `docs/current_work/ideas/{slug}_idea-brief.md`
 
 If the `docs/current_work/ideas/` directory doesn't exist, create it.
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **exploration** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the idea brief — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **exploration** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the idea brief — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 **Recommend next step based on what emerged:**
 - Clear requirements, bounded scope → `sdlc-lite-plan`

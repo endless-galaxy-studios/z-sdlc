@@ -1,6 +1,6 @@
 # HTML Rendering
 
-Markdown is the source of truth for all SDLC deliverables — agents read it, version control tracks it, templates define its structure. HTML is how a human absorbs it: an explainer with big pictures and few words, produced by `sdlc-explain` (the `/eli5` command). It is opt-in, generated alongside the markdown, never instead of it.
+Markdown is the source of truth for all SDLC deliverables — agents read it, version control tracks it, templates define its structure. An explainer is how a human absorbs it, produced by `sdlc-explain` (the `/eli5` command): first in plain words, through one everyday comparison that carries the problem and the fix, then, when CD asks, as an HTML picture explainer with big pictures and few words. It is opt-in, made alongside the markdown, never instead of it.
 
 ## Philosophy
 
@@ -13,8 +13,8 @@ Markdown is the source of truth for all SDLC deliverables — agents read it, ve
 Every HTML artifact the framework produces — explainers and exploration artifacts — follows one doctrine. It comes from Thariq Shihipar's day-to-day practice with Claude Code artifacts ("use big pictures and few words", the `eli5` plugin) and from a plain observation about agentic work: **one picture plus a hard limit beats three paragraphs of vibe.** Prose is where a human in the loop becomes the bottleneck; pictures are how they stay in the loop. The same instinct as "show me the diff, not the essay."
 
 1. **Picture first.** Anything that has a shape — a mechanism, a flow, a sequence, a structure, a dependency, a comparison, a before/after, a timeline — is drawn before it is described.
-2. **Inline SVG is the picture medium.** Self-contained, themeable through design-system tokens, editable by the next person, readable by agents. Build from the design system's diagram vocabulary (`[sdlc-root]/templates/html-design-system.html` § SVG Diagrams). No `<img>`, no Mermaid, no external assets.
-3. **Few words, with hard limits.** Captions are one sentence. Labels are nouns. Explainers carry an explicit word budget (`sdlc-explain` step 4); walkthrough parts stay under 350 words (`sdlc-walkthru`). When a limit is hit, add a picture or a real value — never words.
+2. **Inline SVG is the picture medium.** Self-contained, editable by the next person, readable by agents. Explainers draw in the eli5 picture-book style (`sdlc-explain`'s `references/picture-style.md`: line-art characters, one accent colour); exploration artifacts build from the design system's diagram vocabulary (`[sdlc-root]/templates/html-design-system.html` § SVG Diagrams). No `<img>`, no Mermaid, no external assets.
+3. **Few words, with hard limits.** Captions are one sentence. Labels are nouns. Explainers carry an explicit word budget (`sdlc-explain` step 6); walkthrough parts stay under 350 words (`sdlc-walkthru`). When a limit is hit, add a picture or a real value — never words.
 4. **Real names, real values.** `RankingService → score (0–100) → feed` teaches; `Service A → data → Consumer` decorates. Draw from the source's own identifiers.
 5. **Big means one picture per screen.** A picture and its caption fill the viewport; labels are legible without zooming.
 6. **Gloss jargon at the point of use, inside the picture.** A three-to-six-word annotation beside the term. Never a glossary section.
@@ -24,7 +24,7 @@ What the doctrine does **not** mean: decorative pictures for content with no sha
 
 ## Two Categories of HTML
 
-**Explainers** — Big-pictures-few-words explanations of one subject: a deliverable (spec, plan, result, idea brief, handoff, audit, incident, reference, review), a module, a tradeoff, or an incident. Produced by `sdlc-explain`, static apart from an optional prev/next stepper, inline SVG only, hard word budget. Offered after a skill writes a deliverable; on demand for questions.
+**Explainers** — Explanations of one subject: a deliverable (spec, plan, result, idea brief, handoff, audit, incident, reference, review), a module, a tradeoff, or an incident. Produced by `sdlc-explain`: in words by default (one everyday comparison, a few bullets), and as a big-pictures-few-words HTML page when CD asks, static apart from an optional prev/next stepper, inline SVG only, hard word budget. Offered after a skill writes a deliverable; on demand for questions.
 
 **Exploration artifacts** — Interactive HTML files created during `sdlc-idea` exploration and `sdlc-plan` discovery to help CD evaluate options: side-by-side comparisons, interaction prototypes, parameter tuning with sliders, drag-and-drop prioritization. They use the design system for tokens but allow any JavaScript the interaction needs. Demand-driven — built when a text description would not let CD decide confidently.
 
@@ -33,16 +33,16 @@ How the two HTML categories and the walkthrough relate:
 | | Explainer (`sdlc-explain`) | Walkthrough (`sdlc-walkthru`) | Exploration artifact |
 |---|---|---|---|
 | **Input** | A deliverable, module, tradeoff, or incident | A deliverable | An open decision during idea / plan discovery |
-| **Output** | One static HTML file | A paced conversation (no file) | An interactive HTML tool |
+| **Output** | A plain comparison in the conversation; one static HTML file when CD asks for the picture | A paced conversation (no file) | An interactive HTML tool |
 | **Fidelity** | Lossy by design — never false | Selective — nothing load-bearing omitted | N/A — a tool, not a view |
 | **Feeds** | Understanding before a gate, onboarding, incident review | Comprehension and decisions at the gate | One decision |
 | **Offered** | After a skill writes a deliverable; on demand | Same offer point, the explainer's peer | Built directly when needed |
 
 ## Post-Skill Offer
 
-After a skill writes a deliverable MD file to `docs/current_work/`, CC **asks CD** whether they want an explainer (`sdlc-explain`) or a walkthrough (`sdlc-walkthru`) — never unprompted. The markdown stands on its own; both are optional ways for a human to absorb it. CD picks one, both, or neither. If CD accepts the explainer, it is built with the document type's storyboard defaults (below) and no further Q&A.
+After a skill writes a deliverable MD file to `docs/current_work/`, CC **asks CD** whether they want an explainer (`sdlc-explain`) or a walkthrough (`sdlc-walkthru`) — never unprompted. The markdown stands on its own; both are optional ways for a human to absorb it. CD picks one, both, or neither. If CD accepts the explainer, it comes in words first, with no further Q&A, and ends by offering the picture; a picture CD asks for is built with the document type's storyboard defaults (below).
 
-**Offer precedes approval — never in sequence with it.** When the deliverable feeds an approval gate (spec approval, plan approval), the offer is its own interaction, fully resolved before approval is requested: offer, and if accepted, deliver so CD can absorb it *before* being asked to approve. Never bundle the offer into the approval question, and never deliver after approval — a post-approval explainer cannot inform the decision it exists to support.
+**Offer precedes approval — never in sequence with it.** When the deliverable feeds an approval gate (spec approval, plan approval), the offer is its own interaction, fully resolved before approval is requested: offer, and if accepted, deliver (the words, and the picture if CD asks for it) so CD can absorb it *before* being asked to approve. Never bundle the offer into the approval question, and never deliver after approval — a post-approval explainer cannot inform the decision it exists to support.
 
 **Headless runs** (no person present) take the no path: no offer, no explainer, no walkthrough. The run's result lists the offer under `skipped` (`[sdlc-root]/process/headless-mode.md`).
 

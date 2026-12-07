@@ -215,7 +215,7 @@ related_deliverables: []  # filled in as deliverables get created
 - {question}
 ```
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **incident** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the incident doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **incident** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the incident doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### T2a. First Response Checklist
 

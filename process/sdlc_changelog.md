@@ -37,6 +37,44 @@ Each entry contains:
 
 ---
 
+## 2026-12-06: `/eli5` explains in plain words through one everyday comparison, and draws on request
+
+**Origin:** CD, 2026-12-06, after a session explained the factory's `sys.path` names guard. Three precise paragraphs
+didn't land; one comparison did: Python is a cook who takes the first jar labelled "salt", the project's own shelf is
+checked first, so no new jar on that shelf may copy a pantry label. CD: default to that kind of comparison, offer a
+visual or make one when asked, and model the visual on the community `eli5` plugin's look. Sessions read as jargony
+at the end of a day of screens.
+
+**What happened:** `sdlc-explain` always built an HTML explainer, even where five plain bullets would do, and drew in
+the framework's design-system tokens rather than the picture-book look CD picked.
+
+**Changes made:**
+
+1. **`skills/sdlc-explain/SKILL.md`:**
+   - words first: step 4 picks one everyday comparison in which each part, the problem and the fix all have a
+     counterpart; step 5 says it in a few bullets under 150 words, maps the real names, and ends by offering the
+     picture;
+   - the HTML picture (steps 6–8) is built only when CD asks ("draw it", `--picture`, or yes to the offer), drawing
+     the same comparison's characters;
+   - validation, red flags and integration follow the change. The words-per-page budget now counts the title and lead.
+2. **`skills/sdlc-explain/references/picture-style.md`** (new): the eli5 picture-book style, taken from the look
+   Claude gives the community plugin. A big question for the title, a short lead, numbered steps with one-line
+   headings and captions, white cards of line art, one indigo accent, system parts drawn as characters (a robot, a
+   notebook, a browser window) with the real names small beneath them, and arrows whose style says how things talk.
+3. **`process/html-rendering.md`:** the explainer is words first with the picture on request; explainers draw in the
+   picture-book style, and exploration artifacts keep the design system; the post-skill offer delivers the words,
+   and the picture if CD asks, before any approval.
+4. **`CLAUDE-SDLC.md`, `process/commands.md`, and the post-write offers** in `sdlc-plan`, `sdlc-lite-plan`,
+   `sdlc-execute`, `sdlc-lite-execute`, `sdlc-idea`, `sdlc-handoff`, `sdlc-audit`, `sdlc-create-reference-doc`,
+   `sdlc-debug-incident`, `sdlc-review-code` and `sdlc-walkthru`: the offer is "an explainer: plain words through one
+   everyday comparison, and a picture if CD asks", no longer "an HTML explainer".
+5. **`skeleton/manifest.json`:** the new reference file.
+
+**Rationale:** Minor: a new default mode of an existing command. No `[contract-change]`: the knowledge-layer phrases
+are unchanged.
+
+---
+
 ## 2026-12-06: Checkpoints on a default branch that takes only pull requests
 
 **Origin:** CD's answer for a project whose default branch takes changes only through pull requests: every session

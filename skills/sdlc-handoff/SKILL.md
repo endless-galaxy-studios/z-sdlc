@@ -164,7 +164,7 @@ Validate before saving:
 - Evidence section has at least one concrete reference (file path, line number, or verbatim error). A handoff with no evidence is a TODO, not a handoff.
 - Recommended next skill names a real, installed skill (or `direct-dispatch`).
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **handoff** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the handoff doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **handoff** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the handoff doc — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### 6. Surface the Handoff
 

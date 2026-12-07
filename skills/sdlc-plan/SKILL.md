@@ -451,7 +451,7 @@ Reference the template at `[sdlc-root]/templates/spec_template.md`. The writing 
 
 Save to: `docs/current_work/specs/dNN_name_spec.md`
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **spec** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the spec — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **spec** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the spec — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### 2a. Spec Approval Brief
 
@@ -616,7 +616,7 @@ Every section required by the template — package impact, phase dependencies ta
 
 Writer saves to: `docs/current_work/planning/dNN_name_plan.md`
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **plan** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the plan — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **plan** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the plan — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### 5. Domain Agent Plan Review
 
@@ -734,7 +734,7 @@ CD approves the plan from its `## Approval Brief` section (`[sdlc-root]/process/
 
 ### 6. Present the Approval Brief
 
-**Explainer precedes approval:** if CD opted into an HTML explainer of the plan, regenerate it now so it reflects the final revised plan **before** the brief is presented — CD approves what they last saw explained. Never generate it after the approval or in the same message as the brief.
+**Explainer precedes approval:** if CD opted into an explainer of the plan, give it again now from the final revised plan, and regenerate its picture if CD asked for one, **before** the brief is presented — CD approves what they last saw explained. Never generate it after the approval or in the same message as the brief.
 
 **Headless run:** skip 6a–6b; the reviewed plan is saved, so stop with status `awaiting-approval` and the plan path (`[sdlc-root]/process/headless-mode.md`).
 

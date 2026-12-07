@@ -128,7 +128,7 @@ Action Items
 - No narrative between findings — the table IS the report
 - Offer to fix actionable items at the end
 
-**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an HTML explainer (`sdlc-explain`, **report** storyboard) or a guided walkthrough (`sdlc-walkthru`) of the audit report — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
+**Post-write: offer an explainer or a walkthrough.** Ask CD whether they want an explainer (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **report** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) of the audit report — never unprompted. Mechanics and the precedes-approval rule: `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
 ### 3. Triage
 

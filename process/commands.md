@@ -101,7 +101,7 @@ Installed only when CD opts into the `factory` bundle (`[sdlc-root]/process/fact
 | Command | Action |
 |---------|--------|
 | `/sdlc-walkthru` or "walk me through the spec/plan" | Guided part-by-part interactive walkthrough of an SDLC artifact — CD paces with "next", questions answered against real code, feedback classified and dispatched mid-flight. The explainer's peer at every offer point. |
-| `/sdlc-explain <subject>` or `/eli5 <subject>` | Big-pictures-few-words HTML explainer of a deliverable, module, tradeoff, decision, or incident for someone who knows nothing about it — inline SVG, hard word budget, every claim verified and cited. Lossy by design. Offered (opt-in) after skills write deliverables, as the walkthrough's peer; on demand for questions. |
+| `/sdlc-explain <subject>` or `/eli5 <subject>` | Explains a deliverable, module, tradeoff, decision, or incident for someone who knows nothing about it: in plain words through one everyday comparison that carries the problem and the fix, then, on request ("draw it", `--picture`), a big-pictures-few-words HTML page in the eli5 picture-book style (inline SVG, hard word budget). Every claim verified and cited. Lossy by design. Offered (opt-in) after skills write deliverables, as the walkthrough's peer; on demand for questions. |
 
 ## Testing
 

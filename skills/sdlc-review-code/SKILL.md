@@ -331,7 +331,7 @@ Do NOT ingest into the knowledge store from within this skill. Do NOT create par
 
 ### 7. HTML Review Artifact (opt-in)
 
-After completing the review report, ask CD whether they want an HTML explainer of it (`sdlc-explain`, **review** storyboard) or a guided walkthrough (`sdlc-walkthru`) — never unprompted. If CD declines both, the markdown report stands as the deliverable and you skip the rest of this step. If CD picks the walkthrough, invoke `sdlc-walkthru` and skip the rest of this step.
+After completing the review report, ask CD whether they want an explainer of it (`sdlc-explain`: plain words through one everyday comparison, and a picture with the **review** storyboard if CD asks) or a guided walkthrough (`sdlc-walkthru`) — never unprompted. If CD declines both, the markdown report stands as the deliverable and you skip the rest of this step. If CD picks the walkthrough, invoke `sdlc-walkthru` and skip the rest of this step.
 
 If CD accepts, invoke `sdlc-explain` on the report; mechanics in `[sdlc-root]/process/html-rendering.md` § Post-Skill Offer.
 
