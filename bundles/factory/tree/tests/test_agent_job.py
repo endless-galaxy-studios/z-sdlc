@@ -823,7 +823,7 @@ class Verify(unittest.TestCase):
             f"python: /usr/local/bin/python3 -I {self.dir}/python_names.py check api {self.dir}/python-names.json && "
             f"{wrap} bash -c 'cd api && PYTHONSAFEPATH=1 python -m pytest -q'",
             "node: " + self.check("web", "eslint vite") + "cd web && npx --no-install eslint . --config eslint.config.js"
-            " && npx --no-install tsc -b && npx --no-install vite build --config vite.config.ts"])
+            " && npx --no-install tsc -b && NODE_OPTIONS=--max-old-space-size=4096 npx --no-install vite build --config vite.config.ts"])
         self.assertIn("echo probe-ok", self.verify("--print", "probe").stdout)
         # The probe loads the recorded Vite config in the sandbox, as Vite does (node_configs.py load).
         self.assertIn(f"node_configs.py load web {self.dir}/verify.conf && echo probe-ok",
@@ -885,7 +885,7 @@ class VerifyDotnetNode(Verify):
             " --filter \"Category!=Nightly&Category!=External\"'",
             "node: " + self.check("src/Web", "eslint vitest vite") + "cd src/Web && node_modules/.bin/eslint ."
             " --config eslint.config.js && node_modules/.bin/tsc -b && node_modules/.bin/vitest run --config"
-            " vitest.config.ts && node_modules/.bin/vite build --config vite.config.ts"])
+            " vitest.config.ts && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build --config vite.config.ts"])
         probe = self.verify("--print", "probe").stdout
         self.assertIn("dotnet build --no-restore -c Release -m:1", probe)
         self.assertIn(f"node_configs.py load src/Web {self.dir}/verify.conf && echo probe-ok", probe)

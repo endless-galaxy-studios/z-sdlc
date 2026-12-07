@@ -202,10 +202,16 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
 
 1. **[CD]** Give the agent's `gh` the scopes the checks need (`gh auth refresh -s
    read:packages,write:packages,admin:org`).
-2. **Step 3, the image:** run `factory-image`. A first publish can fail on the tag push with `denied`:
-   re-run it once. Pin the printed digest in `image.digest`, render, commit. For an existing profile's
-   package, grant this repository read access instead.
-3. **Step 6:** `python3 .github/factory/bootstrap.py --apply`, with an organization owner's login.
+2. **Step 6's first run, then step 3, the image:** before the install's PR merges, run
+   `python3 .github/factory/bootstrap.py --apply` from its branch. While `factory.json` still holds the
+   seed's placeholders, it creates the labels and the environments (item 7) and leaves the runner groups,
+   so it exits 1. Merge only once its environment rows read `created` or `ok` and no row reads `failed`;
+   then run `factory-image`. A first publish can fail on the tag push with
+   `denied`: re-run it once. Pin the printed digest in `image.digest`, render, commit. For an existing
+   profile's package, grant this repository read access instead.
+3. **Step 6:** `python3 .github/factory/bootstrap.py --apply` again, with an organization owner's login,
+   once the App, image and echo settings are filled: it adds this repository and its workflows to the
+   runner groups.
 4. **Step 7, [CD] secrets:** the App's key and client ID, `CLAUDE_CODE_OAUTH_TOKEN` (`claude
    setup-token`, in CD's own terminal), and the planning secrets. A new App key for an existing App is
    generated in its settings page and fed from the file.
@@ -232,7 +238,8 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
    small one of the organization's own, such as the runner audit's) gets `* @<CD>`.
 7. **Environments before the workflows that name them:** a run naming an environment that doesn't
    exist creates it unprotected. `bootstrap.py --apply` creates the factory's own environments,
-   deployable from the default branch only, and reports one that already exists without that policy,
+   deployable from the default branch only (on a first install, item 2's first run, before the install's
+   PR merges), and reports one that already exists without that policy,
    which is then CD's to fix. Any other environment the project adds (an alarm's, say) is created with
    its branch policy before the workflow that names it lands: a custom policy naming the default
    branch only, since "protected branches" also admits a ruleset-protected release branch.

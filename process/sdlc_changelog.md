@@ -74,6 +74,66 @@ the work's own history says which base it sits on, so it is measured when the wo
 
 ---
 
+## 2026-12-07: A first install's environments before its merge, and a 4 GB heap for every Vite build
+
+**Origin:** A project installing the factory, on its first install (runbook § 3.3) and in its own CI. CD's go for both,
+2026-12-07.
+
+**What happened:**
+- **A first install couldn't follow both orders.** Runbook § 3.3 item 7 says the environments must exist before the
+  workflows that name them, since a run naming a missing environment creates it unprotected. But
+  `bootstrap.py --apply` applied nothing while `factory.json` held the seed's placeholders. One of those, the image's
+  digest, only exists after `factory-image` runs, and that run needs the workflows on the default branch. The project
+  created its two environments by hand, with the script's own two API calls, before merging.
+- **A Vite build ran out of Node's heap.** The project's front end died in `vite build` on a GitHub-hosted runner, at
+  about 2 GB with source maps on. That is Node's default there: a share of the memory it sees. Its CI now sets
+  `NODE_OPTIONS=--max-old-space-size=4096`. `django-node`'s verify ran the same build with the default heap, as did
+  `python-node`'s and `dotnet-node`'s; `node-firebase`'s already set 4096.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/bootstrap.py`:**
+   - while the placeholders stand, `--apply` still creates the labels and the environments;
+   - it holds back only the runner-group entries, which would let the workflows run jobs on the runners with someone
+     else's App or image, and says so ("runner groups not applied");
+   - its docstring gives a first install's two runs.
+2. **`bundles/factory/tree/tests/test_bootstrap.py`:** the placeholder test becomes
+   `test_the_seeds_placeholders_hold_back_only_the_runner_groups`:
+   - the first run creates the labels and environments and writes nothing to a runner group;
+   - once the settings are filled, a second run writes only the runner-group entries.
+3. **`process/factory.md` Enablement:**
+   - the lead says what `--apply` does with placeholders;
+   - step 3 runs step 6's first run before its merge;
+   - step 6 gives a first install's two runs, and why each waits where it does.
+4. **`process/factory-runbook.md` § 3.3:**
+   - item 2 starts with step 6's first run, from the install's branch before its PR merges, which exits 1; the
+     merge waits until its environment rows read `created` or `ok` and none reads `failed`;
+   - item 3 is the second run, once the App, image and echo settings are filled;
+   - item 7 points to item 2's run;
+   - no item is renumbered.
+5. **`bundles/factory/tree/profiles/{django-node,python-node,dotnet-node}/verify`:**
+   - `vite build` runs with `NODE_OPTIONS=--max-old-space-size=4096`, as `node-firebase`'s does, with a comment on why;
+   - the heap is a limit, not a reservation, but three such builds at once on the strict tier can now pass its shared
+     slice cap (`STRICT_MEMORY_MAX`, 10G by default) together, as `node-firebase`'s already could. The kernel then
+     kills one, which fails that job as Node's own heap error would;
+   - `next build` keeps Node's default.
+6. **`bundles/factory/seed/factory.json`:** the `_doc` said `bootstrap.py` applies nothing until the placeholders are
+   filled; it now says only the runner-group entries wait.
+7. **`bundles/factory/tree/tests/test_django_node.py`, `tests/test_agent_job.py`:** the printed commands include the
+   heap setting. They fail on the old scripts.
+
+**Project action:**
+- None for the heap: the import brings the new verify.
+- A project already installed has its environments; its next `bootstrap.py` run reports as before.
+
+**Rationale:** Patch: both fix existing steps.
+- The environments only protect, so creating them early costs nothing, and holding them back made a first install
+  either break the runbook's order or create them by hand.
+- A project can't raise the heap itself, because verify calls `vite build` directly, not through the project's
+  scripts.
+
+---
+
 ## 2026-12-07: Every ESLint config name in the owned samples, and no project section fenced into CLAUDE.md's SDLC region
 
 **Origin:** Reviewers of a project migrating to v3.3.0: its security reviewer (ESLint's config lookup, read in ESLint's

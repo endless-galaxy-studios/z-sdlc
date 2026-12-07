@@ -162,6 +162,9 @@ build_env() { # <root>
 }
 
 # One root's command. Runs in command_for's subshell, so an exit 2 here ends that and the caller exits.
+# vite build runs with a 4 GB heap, as node-firebase's does: Node's default is a share of the memory it sees,
+# and a large app's build with source maps outgrew it (about 2 GB, on a GitHub-hosted runner). The heap is a
+# limit, not a reservation; the strict tier's slice cap (STRICT_MEMORY_MAX) still bounds every job together.
 root_command() { # <root>
   local r=$1 c checks tools="" steps="" flag=""
   grep -q "^$r:checks=" "$conf" || { echo "verify: no $r:checks= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
@@ -171,7 +174,7 @@ root_command() { # <root>
       eslint) pin_flag "$r" eslint_config; tools+=" eslint"; steps+=" && $bin/eslint .$flag" ;;
       tsc) steps+=" && $bin/tsc --noEmit" ;;
       vitest) pin_flag "$r" vitest_config; tools+=" vitest"; steps+=" && $bin/vitest run$flag" ;;
-      vite) pin_flag "$r" vite_config; tools+=" vite"; steps+=" && $bin/vite build$flag" ;;
+      vite) pin_flag "$r" vite_config; tools+=" vite"; steps+=" && NODE_OPTIONS=--max-old-space-size=4096 $bin/vite build$flag" ;;
       next) steps+=" && $(build_env "$r")NEXT_TELEMETRY_DISABLED=1 $bin/next build" ;;
     esac
   done

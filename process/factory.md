@@ -864,7 +864,8 @@ The bundle installs inert: nothing runs until a person adds `factory:triage` to 
 first run fails without the setup below, done in order. Steps 3 to 5 replace the seed's placeholders
 in `factory.json`; after each settings change, run `python3 .github/factory/render.py` and merge the
 settings and the workflows into `main` through a PR. `python3 .github/factory/bootstrap.py` checks steps 2 to 9 and
-changes nothing; with `--apply` it does step 6, and only once the placeholders are gone. It reports,
+changes nothing; with `--apply` it does step 6: the labels and environments at once, the runner-group entries
+only once the placeholders are gone. It reports,
 and never sets, the secrets, the App's install, CODEOWNERS and the `main` ruleset, which stay CD's. It
 needs an organization owner's `gh` login (`admin:org`) for the runner groups and the App.
 
@@ -908,7 +909,8 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    - **A host that can't follow a branch yet** (a Compose host, until its broker follows the branch):
      set `release.branch` to `""`. Deploys are then gates' operations, the fallback.
 3. **The job image.** Set `image.repository` to where the organization publishes it (for example
-   `ghcr.io/<org>/factory-job`), render, and merge it into `main`: `factory-image` builds the profile's
+   `ghcr.io/<org>/factory-job`), render, run step 6's first `bootstrap.py --apply` (a first install's
+   environments come before this merge), and merge it into `main`: `factory-image` builds the profile's
    `Dockerfile` on a GitHub-hosted runner and publishes it (or run it by hand). Its run on the
    install's own merge fails, publishing to the placeholder; this one is the first that counts. On
    a package's first publish, GHCR can refuse the tag (`error from registry: denied`) in the
@@ -938,7 +940,12 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    (`factory-pool-<repository>-prod`, on the host that runs its production). Through the API, an
    update to a group replaces its selected-workflows list with the list it sends (an omitted list
    empties it), and one that sends `visibility` empties its repository list: send the whole workflow
-   list and never `visibility` (`bootstrap.py` does).
+   list and never `visibility` (`bootstrap.py` does). A first install runs it twice. The first run is
+   before the install's PR merges, when the image can't exist yet (step 3 builds it after that merge):
+   while the seed's placeholders stand, it creates only the labels and the environments, so they exist
+   before the workflows that name them (a run naming a missing environment creates it unprotected). The
+   second run, with steps 3 to 5 done, adds the runner-group entries, which would otherwise let the
+   workflows run jobs on the runners with someone else's App or image.
 7. **Secrets.** In `factory-writer`: secret `FACTORY_APP_PRIVATE_KEY` and variable
    `FACTORY_APP_CLIENT_ID` (the commands `create_app.py` printed; then delete the key file). In
    `factory-planning`: `FACTORY_DB_READER_PASSWORD` with a planning database, and `FACTORY_SVC_1`..`4`
