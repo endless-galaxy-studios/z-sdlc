@@ -37,6 +37,32 @@ Each entry contains:
 
 ---
 
+## 2026-12-08: The factory imported from the incubator (00e091a..d0fcca2): v2.9.7 to v3.3.0 and master handed back
+
+**Origin:** The incubator took z-sdlc's factory changes since v2.9.6 in its PR #156, merged with CD's admin bypass
+on CD's request.
+
+**What happened:** z-sdlc had run ahead of the incubator by 54 files: bundle code, the three stage skills,
+`factory.md` and the runbook. `--to-incubator` wrote them into the incubator, whose render check, workflow policy
+and factory tests passed. Taking the release also surfaced a gap: the incubator's CODEOWNERS didn't own 25 of the
+build files the guard lists for its stack (the `.env` files, `eslint-suppressions.json`, `vitest.projects.*`,
+`next.config.*` and every package manager's lockfiles and configs). Its CODEOWNERS test, written before the seed's,
+kept its own copy of the list, so it never learned the names added since v2.9.7. The PR added the lines and pointed
+the test at `profile_build_files`, as the seed's test already does. That is § After migrating's CODEOWNERS item doing
+its job.
+
+**Changes made:**
+
+1. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to the incubator's merge of #156,
+   `d0fcca2`. Every bundle file is in sync, and no bundle code or seed changed. The incubator's own CODEOWNERS
+   test changed, and the bundle's seed needs nothing: it already reads the guard's list. The proof passed in
+   the incubator and in an empty project.
+
+**Rationale:** The factory's next change (acting on every reply from CD) starts in the incubator, and it touches
+files z-sdlc had changed. Without the handback, every such edit would read as a conflict on import.
+
+---
+
 ## 2026-12-08: A restarted plan run publishes from the base its work sits on
 
 **Origin:** A project that installed the factory bundle: a planning run restarted by CD's reply finished its plan, and
