@@ -14,6 +14,11 @@ Usage:
       configuration over the tree (hidden from git, as revise does). Prints restored=yes|no, base=<sha>
       (the saved base, or main) and why=<reason> when it refuses. A refusal is not an error: the run
       continues from main, as it did before work was saved.
+  python3 -I resume_state.py base <base> <main>
+      In the agent's repository, after git_guard.sh: prints base=<sha>, the base the agent's commits sit on.
+      That is <base> (the run's start), or <main> when the agent moved its work onto the main this run
+      started from, as a restarted run may to read what merged since; then its commits since the restored
+      base would carry main's own commits, which the publish guard refuses and a restore can't take.
 
 A run that stops for CD (a question, the discovery check-in, its time budget) used to resume its session
 but not its working tree, and a run killed at its time limit kept nothing it could resume (handoff § work
@@ -161,6 +166,20 @@ def check(state, stage, main, patterns):
     return base, head, patch if meta.get("patch") else None
 
 
+def work_base(base, main):
+    """<main> when HEAD is on it and it is newer than <base>; otherwise <base>, the base the run started on.
+    Only <base> and <main> can come out: both were recorded before the agent ran, so its tree only picks one."""
+    if not SHA.match(str(base)) or not SHA.match(str(main)):
+        raise Refused("bad base or main")
+    if base == main:
+        return base
+    def ancestor(a, b):
+        # The agent's repository: the same hook and fsmonitor overrides as git() (git_guard.sh ran first).
+        return not subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                                   "merge-base", "--is-ancestor", a, b], capture_output=True).returncode
+    return main if ancestor(base, main) and ancestor(main, "HEAD") else base
+
+
 def restore(state, stage, main):
     state = pathlib.Path(state)
     if not (state / "work.json").is_file():
@@ -202,6 +221,12 @@ def main():
         except Refused as e:
             print(f"::warning::the work tree wasn't saved: {e}", file=sys.stderr)
             print("saved=no")
+        return 0
+    if cmd == "base":
+        try:
+            print(f"base={work_base(sys.argv[2], sys.argv[3])}")
+        except Refused as e:
+            print(f"::warning::the work's base wasn't measured: {e}", file=sys.stderr)
         return 0
     if cmd == "restore":
         result = restore(sys.argv[2], sys.argv[3], sys.argv[4])
