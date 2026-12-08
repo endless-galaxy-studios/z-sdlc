@@ -190,7 +190,8 @@ jobs:
         --security-opt systempaths=unconfined
     outputs:
       result: ${{ steps.shorten.outputs.structured_output || steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
-      base: ${{ steps.prepare.outputs.base }}
+      # The base the agent's commits sit on (the package step measures it), which publish checks them from.
+      base: ${{ steps.package.outputs.base || steps.prepare.outputs.base }}
       prepared: ${{ steps.prepare.outcome }}
       packaged: ${{ steps.package.outcome }}
       status: ${{ steps.package.outputs.status }}
@@ -300,6 +301,7 @@ jobs:
             echo "Resume the previous session: no" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "main=$main" >> "$GITHUB_OUTPUT"
 
           "$CHECKS/agent_job.sh" issue-context "$base" "$DELIVERABLE"
 
@@ -515,12 +517,21 @@ jobs:
         shell: bash
         env:
           BASE: ${{ steps.prepare.outputs.base }}
+          MAIN: ${{ steps.prepare.outputs.main }}
           RESULT: ${{ steps.shorten.outputs.structured_output || steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
           SESSION: ${{ steps.resumed.outputs.session_id || steps.fresh.outputs.session_id }}
         run: |
           set -euo pipefail
           # Nothing the agent started may outlive its step, and git runs only on a repository that checks out.
           "$CHECKS/agent_job.sh" quiesce
+          # A restart begins on the earlier run's base. An agent that moved its work onto this run's main
+          # builds on main, and its commits since the old base would carry main's own (resume_state.py base).
+          measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
+          if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" != "$BASE" ]; then
+            echo "The work sits on main ($measured), not on the restored base ($BASE): main is its base." >> "$GITHUB_STEP_SUMMARY"
+            BASE=$measured
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           printf '%s' "$RESULT" | jq -e '
             (.status | IN("awaiting-approval", "split", "escalated", "needs-input", "rescope", "failed"))
             and ([.reason, .title, .document, .deliverable, .notes] | all(type == "string")) and (.brief | type == "object")
@@ -595,6 +606,7 @@ jobs:
           OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           GHTOKEN: ${{ github.token }}
           BASE: ${{ steps.prepare.outputs.base }}
+          MAIN: ${{ steps.prepare.outputs.main }}
         run: |
           "$CHECKS/agent_job.sh" lost planning
           # The run is still resumable, like a stop for a question: keep its session and, once the repository
@@ -607,6 +619,9 @@ jobs:
             install -d -m 700 "$RUNNER_TEMP/session"
             cp "$session" "$RUNNER_TEMP/session/session.jsonl"
             if "$CHECKS/git_guard.sh" "$CHECKS/git-hooks.sha256" > /dev/null 2>&1; then
+              # Saved from the base its commits sit on, as the package step measures it, or restore refuses them.
+              measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
+              if [[ $measured =~ ^[0-9a-f]{40}$ ]]; then BASE=$measured; fi
               /usr/local/bin/python3 -I "$CHECKS/resume_state.py" save "$RUNNER_TEMP/session" "$BASE" >> "$GITHUB_STEP_SUMMARY" || true
             fi
             echo "resumable=yes" >> "$GITHUB_OUTPUT"

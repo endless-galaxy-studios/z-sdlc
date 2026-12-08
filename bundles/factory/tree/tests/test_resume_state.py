@@ -97,6 +97,88 @@ class Base(unittest.TestCase):
         return run("restore", str(self.state), stage, main, cwd=ws2)
 
 
+class WorkBase(Base):
+    """A restart starts on the earlier run's base. An agent that moves its work onto the newer main (to read
+    what merged since) builds on main: its commits since the old base carry main's own commits, so packing
+    them from the old base gets them refused, at publish and at the next restore. `base` measures it."""
+
+    def restarted(self):
+        self.work(commits=[("docs/current_work/specs/d1_x_spec.md", "draft 1\n")])
+        self.save()
+        ws2, main = self.fresh()
+        self.assertEqual(self.restore(ws2, main)["restored"], "yes")
+        return ws2, main
+
+    def rebase_onto_main(self, ws2):
+        # Restore hides main's agent configuration in the tree (skip-worktree); the agent's own move to main
+        # has to get past that the way any checkout of main would.
+        tracked = [p for p in git("ls-files", "-v", cwd=ws2).splitlines() if p.startswith("S ")]
+        if tracked:
+            git("update-index", "--no-skip-worktree", "--", *[p[2:] for p in tracked], cwd=ws2)
+        git("checkout", "-q", "--", ".", cwd=ws2)
+        git("rebase", "-q", "main", cwd=ws2)
+
+    def measure(self, ws2, base, main):
+        return run("base", base, main, cwd=ws2).get("base")
+
+    def bundle(self, ws2, base):
+        bundle = self.root / f"out-{base[:7]}.bundle"
+        git("bundle", "create", "-q", str(bundle), f"{base}..HEAD", cwd=ws2)
+        return bundle
+
+    def publish(self, bundle, base):
+        """The publish job: a checkout of the base it is given, and the guard's check of a planning stage."""
+        dst = self.root / f"publish-{bundle.stem}"
+        git("clone", "-q", "--no-local", str(self.src), str(dst), cwd=self.root)
+        git("checkout", "-q", "--detach", base, cwd=dst)
+        patterns = rs.guard.codeowners_patterns((self.src / ".github/CODEOWNERS").read_text())
+        cwd = os.getcwd()
+        os.chdir(dst)
+        try:
+            return rs.guard.check_commits(str(bundle), base, patterns, rs.guard.DOC_STAGE_PATHS)
+        finally:
+            os.chdir(cwd)
+
+    def test_work_left_on_the_restored_base_keeps_it(self):
+        ws2, main = self.restarted()
+        self.assertEqual(self.measure(ws2, self.base, main), self.base)
+        self.publish(self.bundle(ws2, self.base), self.base)
+
+    def test_work_moved_onto_main_is_measured_from_main(self):
+        ws2, main = self.restarted()
+        self.rebase_onto_main(ws2)
+        self.assertEqual(self.measure(ws2, self.base, main), main)
+        # From the measured base, publish takes the agent's one commit.
+        _, paths = self.publish(self.bundle(ws2, main), main)
+        self.assertEqual(sorted(paths), ["docs/current_work/specs/d1_x_spec.md"])
+        # From the restored base, the same work carries main's commit, which changes code: refused.
+        with self.assertRaises(rs.guard.Refused):
+            self.publish(self.bundle(ws2, self.base), self.base)
+
+    def test_work_moved_onto_main_saves_for_the_next_restore(self):
+        ws2, main = self.restarted()
+        self.rebase_onto_main(ws2)
+        state = self.root / "state2"
+        self.assertEqual(run("save", str(state), self.measure(ws2, self.base, main), cwd=ws2)["saved"], "yes")
+        ws3 = self.root / "ws3"
+        git("clone", "-q", "--no-local", str(self.src), str(ws3), cwd=self.root)
+        out = run("restore", str(state), "spec", main, cwd=ws3)
+        self.assertEqual((out["restored"], out["base"], out["commits"]), ("yes", main, "1"))
+
+    def test_a_fresh_run_is_unchanged(self):
+        self.work(commits=[("docs/current_work/specs/d1_x_spec.md", "draft 1\n")])
+        self.assertEqual(self.measure(self.ws, self.base, self.base), self.base)
+
+    def test_head_not_on_main_keeps_the_base(self):
+        ws2, main = self.restarted()
+        # main gone from HEAD's history (a tree the agent reset elsewhere): only the run's base can come out.
+        git("checkout", "-q", "--detach", self.base, cwd=ws2)
+        self.assertEqual(self.measure(ws2, self.base, main), self.base)
+
+    def test_bad_input_prints_no_base(self):
+        self.assertIsNone(self.measure(self.ws, "nope", self.base))
+
+
 class SaveAndRestore(Base):
     def test_round_trip(self):
         self.work(commits=[("docs/current_work/specs/d1_x_spec.md", "draft 1\n")],

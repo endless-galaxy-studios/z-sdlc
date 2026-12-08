@@ -37,6 +37,37 @@ Each entry contains:
 
 ---
 
+## 2026-12-08: A restarted plan run publishes from the base its work sits on
+
+**Origin:** A project that installed the factory bundle: a planning run restarted by CD's reply finished its plan, and
+publish refused it. CD's go to send the fix upstream, 2026-12-08.
+
+**What happened:** A restart checks the earlier run's saved commits out on that run's base, and the prompt says main
+may have moved past it. Main had: the plan needed code merged since, so the agent rebased its work onto the main the
+restart had checked out. The package step still bundled "commits since the restored base", which now included main's
+own merges, and the publish guard, checking from that base, refused the merges. The plan itself was clean: the same
+guard accepted it from main. The "lost" step has the same gap: it saves the work tree from the restored base, so a
+restart after that kill would refuse to restore it.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/resume_state.py`:** a `base <base> <main>` command prints the base the agent's commits sit
+   on: main when HEAD is on it and it is newer than the restored base, otherwise the restored base. Only those two
+   can come out, both recorded before the agent ran.
+2. **`bundles/factory/tree/templates/factory-plan.yml`:**
+   - prepare outputs the main it checked out;
+   - the package step measures the base after `quiesce` (so after `git_guard.sh`), bundles and saves from it, and
+     outputs it; the job's `base` output, which publish checks out and guards from, is the measured one;
+   - the "lost" step saves from the measured base too.
+3. **`bundles/factory/tree/tests/test_resume_state.py`:** `WorkBase`: work left on the restored base keeps it; work
+   rebased onto main is measured from main, publish's guard takes it from there and refuses it from the restored base;
+   such work saves for a restore that takes it; a fresh run and a HEAD off main keep the base; bad input prints none.
+
+**Rationale:** Patch: a fix within the existing resume contract. The base was a remembered value that could go stale;
+the work's own history says which base it sits on, so it is measured when the work is packed. No `[contract-change]`.
+
+---
+
 ## 2026-12-07: Every ESLint config name in the owned samples, and no project section fenced into CLAUDE.md's SDLC region
 
 **Origin:** Reviewers of a project migrating to v3.3.0: its security reviewer (ESLint's config lookup, read in ESLint's
