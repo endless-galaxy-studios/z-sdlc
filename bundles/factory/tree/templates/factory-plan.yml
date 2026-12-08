@@ -294,7 +294,7 @@ jobs:
             if [ "$restored" = yes ]; then
               commits=$(sed -n 's/^commits=//p' <<< "$state")
               changes=$([ "$(sed -n 's/^patch=//p' <<< "$state")" = yes ] && echo "its uncommitted changes" || echo "no uncommitted changes")
-              tree="Your working tree is restored as the earlier run left it: its commits ($commits) and $changes, on $base. main may have moved past that base; .claude/, CLAUDE.md and CODEOWNERS are main's."
+              tree="Your working tree is restored as the earlier run left it: its commits ($commits) and $changes, on $base. main may have moved past that base; .claude/, CLAUDE.md and CODEOWNERS are main's. To build on the newer main ($main, the local branch $DEFAULT_BRANCH), rebase your commits onto it; never merge it into them: the publish check refuses a merge commit."
             fi
             echo "Resume the previous session: yes; work tree restored: $restored $(sed -n 's/^why=//p' <<< "$state")" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -526,10 +526,12 @@ jobs:
           "$CHECKS/agent_job.sh" quiesce
           # A restart begins on the earlier run's base. An agent that moved its work onto this run's main
           # builds on main, and its commits since the old base would carry main's own (resume_state.py base).
+          # Publish checks out this base and runs its guard from it, with the writer's credentials: only this
+          # run's main may replace the restored base, which the script promises and this line holds it to.
           measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
-          if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" != "$BASE" ]; then
-            echo "The work sits on main ($measured), not on the restored base ($BASE): main is its base." >> "$GITHUB_STEP_SUMMARY"
-            BASE=$measured
+          if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" = "$MAIN" ] && [ "$MAIN" != "$BASE" ]; then
+            echo "The work sits on main ($MAIN), not on the restored base ($BASE): main is its base." >> "$GITHUB_STEP_SUMMARY"
+            BASE=$MAIN
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           printf '%s' "$RESULT" | jq -e '
@@ -621,7 +623,7 @@ jobs:
             if "$CHECKS/git_guard.sh" "$CHECKS/git-hooks.sha256" > /dev/null 2>&1; then
               # Saved from the base its commits sit on, as the package step measures it, or restore refuses them.
               measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
-              if [[ $measured =~ ^[0-9a-f]{40}$ ]]; then BASE=$measured; fi
+              if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" = "$MAIN" ]; then BASE=$MAIN; fi
               /usr/local/bin/python3 -I "$CHECKS/resume_state.py" save "$RUNNER_TEMP/session" "$BASE" >> "$GITHUB_STEP_SUMMARY" || true
             fi
             echo "resumable=yes" >> "$GITHUB_OUTPUT"
