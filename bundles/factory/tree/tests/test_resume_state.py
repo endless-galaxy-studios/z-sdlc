@@ -109,14 +109,17 @@ class WorkBase(Base):
         self.assertEqual(self.restore(ws2, main)["restored"], "yes")
         return ws2, main
 
-    def rebase_onto_main(self, ws2):
+    def onto_main(self, ws2, *move):
         # Restore hides main's agent configuration in the tree (skip-worktree); the agent's own move to main
         # has to get past that the way any checkout of main would.
         tracked = [p for p in git("ls-files", "-v", cwd=ws2).splitlines() if p.startswith("S ")]
         if tracked:
             git("update-index", "--no-skip-worktree", "--", *[p[2:] for p in tracked], cwd=ws2)
         git("checkout", "-q", "--", ".", cwd=ws2)
-        git("rebase", "-q", "main", cwd=ws2)
+        git(*move, cwd=ws2)
+
+    def rebase_onto_main(self, ws2):
+        self.onto_main(ws2, "rebase", "-q", "main")
 
     def measure(self, ws2, base, main):
         return run("base", base, main, cwd=ws2).get("base")
@@ -154,6 +157,15 @@ class WorkBase(Base):
         # From the restored base, the same work carries main's commit, which changes code: refused.
         with self.assertRaises(rs.guard.Refused):
             self.publish(self.bundle(ws2, self.base), self.base)
+
+    def test_main_merged_into_the_work_is_refused_from_either_base(self):
+        # The restart prompt says to rebase, never merge: a merge commit is refused whichever base it's checked from.
+        ws2, main = self.restarted()
+        self.onto_main(ws2, "merge", "-q", "--no-edit", "main")
+        self.assertEqual(self.measure(ws2, self.base, main), main)
+        for base in (main, self.base):
+            with self.assertRaisesRegex(rs.guard.Refused, "merge"):
+                self.publish(self.bundle(ws2, base), base)
 
     def test_work_moved_onto_main_saves_for_the_next_restore(self):
         ws2, main = self.restarted()

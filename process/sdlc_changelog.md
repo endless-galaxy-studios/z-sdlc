@@ -40,7 +40,8 @@ Each entry contains:
 ## 2026-12-08: A restarted plan run publishes from the base its work sits on
 
 **Origin:** A project that installed the factory bundle: a planning run restarted by CD's reply finished its plan, and
-publish refused it. CD's go to send the fix upstream, 2026-12-08.
+publish refused it. CD's go to send the fix upstream, 2026-12-08; z-sdlc's review added the check that holds the
+measured base to main, the restart prompt's rebase line and the merge test, with CD's go to merge.
 
 **What happened:** A restart checks the earlier run's saved commits out on that run's base, and the prompt says main
 may have moved past it. Main had: the plan needed code merged since, so the agent rebased its work onto the main the
@@ -58,10 +59,15 @@ restart after that kill would refuse to restore it.
    - prepare outputs the main it checked out;
    - the package step measures the base after `quiesce` (so after `git_guard.sh`), bundles and saves from it, and
      outputs it; the job's `base` output, which publish checks out and guards from, is the measured one;
-   - the "lost" step saves from the measured base too.
+   - the "lost" step saves from the measured base too;
+   - both steps take the measured base only when it is this run's main, not any commit the script prints: publish
+     runs its guard from that base with the writer's credentials, so the workflow itself says what may reach it;
+   - a restored run's prompt says to build on the newer main by rebasing onto it, never by merging it in, since the
+     publish guard refuses a merge commit whichever base it checks from.
 3. **`bundles/factory/tree/tests/test_resume_state.py`:** `WorkBase`: work left on the restored base keeps it; work
    rebased onto main is measured from main, publish's guard takes it from there and refuses it from the restored base;
-   such work saves for a restore that takes it; a fresh run and a HEAD off main keep the base; bad input prints none.
+   such work saves for a restore that takes it; work with main merged in is measured from main and still refused from
+   either base; a fresh run and a HEAD off main keep the base; bad input prints none.
 
 **Rationale:** Patch: a fix within the existing resume contract. The base was a remembered value that could go stale;
 the work's own history says which base it sits on, so it is measured when the work is packed. No `[contract-change]`.
