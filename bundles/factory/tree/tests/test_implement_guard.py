@@ -468,6 +468,7 @@ class Result(unittest.TestCase):
         self.assertIn("Stopped before production gate G1", body)
         for result, stage in [(stop, "implement"), (self.ok(status="awaiting-approval", gate=""), "execute"),
                               (self.ok(status="awaiting-approval", gate="G0"), "execute"),
+                              (self.ok(status="awaiting-approval", gate="G1\n"), "execute"),
                               (self.ok(gate="G1"), "execute"),
                               (self.ok(status="awaiting-approval", gate="G1", findings=[
                                   {"severity": "major", "location": "a", "summary": "b"}]), "execute")]:
@@ -583,7 +584,7 @@ class Result(unittest.TestCase):
     def test_plan_stage(self):
         guard.check_result(self.plan(), "plan")
         for kw in [{"status": "done"}, {"document": "api/x.py"}, {"document": "docs/../api/x.md"},
-                   {"document": "docs/a`b.md"}, {"deliverable": "15"}, {"deliverable": None},
+                   {"document": "docs/a`b.md"}, {"deliverable": "15"}, {"deliverable": None}, {"deliverable": "D15\n"},
                    {"findings": [{"severity": "major", "location": "a", "summary": "b"}]},
                    {"brief": brief()}, {"orchestrator": {"self_edits": 0, "review_rounds": 1, "agents": [], "facts": 4}}]:
             with self.assertRaises(guard.Refused, msg=json.dumps(kw)):

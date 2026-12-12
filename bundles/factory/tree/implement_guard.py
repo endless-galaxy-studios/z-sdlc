@@ -503,7 +503,7 @@ def check_extras(result, stage):
     conforms(result.get("add_ons"), props["add_ons"], "add_ons")
     conforms(result.get("follow_ups"), props["follow_ups"], "follow_ups")
     for i, f in enumerate(result["follow_ups"], 1):
-        if f["id"] != f"F{i}" or not FOLLOW_UP_ID.match(f["id"]):
+        if f["id"] != f"F{i}" or not FOLLOW_UP_ID.fullmatch(f["id"]):
             raise Refused(f"follow_ups[{i - 1}].id must be F{i}")
         if not f["title"].strip() or "\n" in f["title"]:
             raise Refused(f"follow-up {f['id']} has an empty or multi-line title")
@@ -690,7 +690,7 @@ def check_result(result, stage="implement"):
         raise Refused(f"nothing to publish for status {result.get('status')!r} at the {stage} stage")
     gate = result.get("gate", "")
     if stage == "execute" and result["status"] == "awaiting-approval":
-        if not isinstance(gate, str) or not GATE_ID.match(gate):
+        if not isinstance(gate, str) or not GATE_ID.fullmatch(gate):
             raise Refused("an execution stopped at a gate needs the gate's ID (G1, G2, ...)")
     elif gate:
         raise Refused("only an execution stopped at a production gate names a gate")
@@ -703,7 +703,7 @@ def check_result(result, stage="implement"):
         if not isinstance(document, str) or not document.startswith(DOC_PREFIX) or not document.endswith(".md") \
                 or not SAFE_PATH.fullmatch(document) or {".", ".."} & set(document.split("/")):
             raise Refused("a document result needs a docs/*.md path")
-        if not isinstance(result.get("deliverable"), str) or not DELIVERABLE.match(result["deliverable"]):
+        if not isinstance(result.get("deliverable"), str) or not DELIVERABLE.fullmatch(result["deliverable"]):
             raise Refused("a document result needs its deliverable ID (Dnn)")
     title = result.get("title")
     if not isinstance(title, str) or not title.strip() or "\n" in title or len(title) > 72:

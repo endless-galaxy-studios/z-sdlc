@@ -37,6 +37,28 @@ Each entry contains:
 
 ---
 
+## 2026-12-12: The IDs an agent writes are matched whole
+
+**Origin:** The same trailing line-break check as the entry below, on the values an agent writes. CD's go,
+2026-12-12.
+
+**What happened:**
+- The publish guard checked a document result's deliverable ID and an execution's gate ID with `match` on patterns
+  ending in `$`, so `D15` or `G1` followed by a line break passed.
+- A follow-up's ID was already safe: it must also equal `F<n>`.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:** `fullmatch` for `DELIVERABLE`, `GATE_ID` and `FOLLOW_UP_ID`.
+2. **`bundles/factory/tree/tests/test_implement_guard.py`:** a deliverable and a gate ID ending in a line break are
+   refused. Both fail on the old code.
+
+**Project action:** None.
+
+**Rationale:** Patch: stricter checks within the existing contract. No `[contract-change]`.
+
+---
+
 ## 2026-12-12: Each services.json value and shown path is matched whole
 
 **Origin:** Found while fixing `services.py`'s `prefix` (the 2026-12-11 entry). CD's go, 2026-12-12.
