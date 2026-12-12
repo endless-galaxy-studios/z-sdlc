@@ -37,6 +37,45 @@ Each entry contains:
 
 ---
 
+## 2026-12-12: In a script, only an addition can be marked
+
+**Origin:** A project's factory report (runbook § 3.5): `project-section-markers.md` gives no target for a `replaces`
+mark in a Python file, so its stopgaps in the factory's code had nothing to name. CD's go, 2026-12-12, to write
+down how scripts are handled rather than design a grammar for them.
+
+**What happened:**
+- § Target Grammar names Markdown headings and YAML keys only.
+- `sdlc-migrate` §2.1 keeps every addition block in a file it copies directly, after the upstream line it followed.
+  That includes a bundle's scripts and a skill's `scripts/`, whose `#` comments take the same mark lines as YAML.
+- But a replacement or removal in a script has no target short of the whole file. Neither the markers doc nor
+  `sdlc-migrate` said what a project's change to upstream's lines there is, and migrate named only frontmatter as
+  unmarkable.
+
+**Changes made:**
+
+1. **`process/project-section-markers.md`:**
+   - § When Markers Are Needed gains two rows:
+     - a bundle's scripts and a skill's scripts take marks only for an addition, and a change to upstream's lines
+       is drift;
+     - a bundle's seeds are the project's, and migration never touches them.
+   - § What Markers Can't Hold adds a change to upstream's lines in a script. It's drift, decided at the drift gate.
+     A change every project needs goes upstream, and one a single project wants is a setting, or a request upstream
+     for one.
+   - Rule 8 names a script that comments with `#` beside YAML.
+2. **`skills/sdlc-migrate/SKILL.md`:**
+   - §1.2a's drift gate and §2.1c's unmarkable customizations name a script's upstream lines beside frontmatter,
+     and offer re-applying the change by hand instead of a mark.
+   - §2.0a's tree bullet says only an addition can be marked in a tree script.
+
+**Project action:** A project that changed upstream's lines in a bundle's script finds that file is drift at the next
+migration. It takes upstream's copy where upstream now has the fix; otherwise it keeps or re-applies its change and
+asks upstream for the fix or a setting.
+
+**Rationale:** Patch: it settles what the rules left unsaid, with no new contract. Workflow templates, which are
+YAML with the renderer's placeholders, aren't covered here. No `[contract-change]`.
+
+---
+
 ## 2026-12-12: The proxy's deadline drops the client, not the query
 
 **Origin:** A project's report on its planning database (runbook § 3.5), with a test that showed it. CD's go,
