@@ -59,7 +59,7 @@ Posting under several identities would silently break resume, and an agent holdi
 5. **Marker grammar.** Markers form a block of consecutive lines at the top of a factory comment (D4's gate markers on execution PRs are display only, never trusted for anything):
    - **stage marker,** first when present: `<!-- factory-stage: <stage> [k=v ...] -->`, meaning "waiting on CD; a reply restarts `<stage>`";
    - **decision record:** `<!-- factory-triage: {...} -->`;
-   - **deliverable reservation:** `<!-- factory-id: Dnn -->`, posted by the plan stage's claim job before planning starts (F11 without a push to `main`): the next ID is the highest of the catalog's Next ID, its rows and every earlier reservation, plus one, claimed one at a time across the repository;
+   - **deliverable reservation:** `<!-- factory-id: Dnn -->`, posted by the plan stage's claim job before planning starts (F11 without a push to `main`): the next ID is the highest of the catalog's Next ID (its line in any formatting: `Next ID: **D74**`, `**Next ID:** D74` or plain, with only markup before it on its line), its rows and every earlier reservation, plus one, claimed one at a time across the repository;
    - **revision count:** `<!-- factory-revise: N -->`, one per revise run (F16: 3 per code PR, 5 per spec or plan PR, then `factory:escalated`).
 
    Writer jobs escape `<!--` in agent text and validate every value they write into a marker. Resume reads the leading marker only from comments by the App's bot user, matched by ID (REST has returned its login in different case), and maps stages to workflows through an explicit allowlist. The claim job's reservation scan also counts `github-actions[bot]` reservations from before the switch.
@@ -221,7 +221,7 @@ Spec and plan stages make judgment calls that depend on how the system behaves i
    - **The deadline the role can't lift is the proxy's.** A role's `statement_timeout` is only a default it can `SET` away, so pgbouncer cancels a query after 60 seconds and drops a transaction left idle, or a client left waiting, after 30.
    - **The connection limit covers the proxy's pool,** 4 connections per planning job, times the planning runners.
    - **The same rules hold for a database read through a service** (`services.json`, an MCP server such as pgEdge): the role's privileges are the boundary, never the service's read-only mode.
-4. **Services come from a reviewed list.** `.github/factory/services.json` (CODEOWNERS) names each service: its domains, the GitHub secret with its credential, and how the credential attaches. The planning job turns the list into sandbox settings (`credentials.envVars` with `mode: mask`, `injectHosts` set to the service's domains, `network.tlsTerminate`), or into an MCP server entry with its credential in the Authorization header, its slot masked in the sandbox and its allowed tools (`tools`, or all of the server's) in the settings (D2 rules 9 and 10). Sandboxed commands see a placeholder; the proxy substitutes the real value only on requests to that service. Adding a service is one entry plus one secret, with no workflow edit.
+4. **Services come from a reviewed list.** `.github/factory/services.json` (CODEOWNERS) names each service: its domains, the GitHub secret with its credential, and how the credential attaches. The planning job turns the list into sandbox settings (`credentials.envVars` with `mode: mask`, `injectHosts` set to the service's domains, `network.tlsTerminate`), or into an MCP server entry with its credential in the Authorization header (after its `prefix`, a scheme word such as `Bearer ` or Sentry's `Sentry-Bearer `), its slot masked in the sandbox and its allowed tools (`tools`, or all of the server's) in the settings (D2 rules 9 and 10). Sandboxed commands see a placeholder; the proxy substitutes the real value only on requests to that service. Adding a service is one entry plus one secret, with no workflow edit.
 5. **Open internet for planning.** Planning's sandbox allows general web access for research. What leaks is bounded by what the tier can read: credentials are masked and go only to their own hosts, and the database login can't see personal or secret data.
 6. **Planning never copies raw data into its documents.** Specs and plans state facts and aggregates (counts, ranges, distributions, examples with identifiers removed), not row dumps. The skill says so; the writer job's checks apply as for every stage.
 7. **Planning still writes only documents.** Its output is a spec or plan PR; it never pushes code to run. Rules D1 and D2 otherwise hold unchanged (read-only GitHub token, writer jobs post, frozen code after the agent).
@@ -587,6 +587,11 @@ names the files CD should always look at, and the factory finds them in each cod
   `dict.update(`. A project adds its own always-high areas as rules with
   paths, such as the code that computes money. Migrations never touch seeds: a project installed before
   this has no `review` block, and its PRs list nothing until it copies the seed's in.
+- **The PR's own words.** `review.user_changes_heading` names the PR description's heading over what
+  changes for the people the product serves, "What changes for users" by default, for a project whose PR
+  template uses its own word for them. It's one plain line of 2 to 60 letters, digits, single spaces and
+  plain punctuation. The bundle's tests load it with the rules, so CI catches a bad one; a publish that
+  can't read it uses the default.
 
 ## The stages' sandbox
 

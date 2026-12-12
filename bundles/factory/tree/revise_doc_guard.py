@@ -65,8 +65,8 @@ def main():
         patterns = g.codeowners_patterns(pathlib.Path(".github/CODEOWNERS").read_text())
         head, paths = g.check_commits(bundle, base, patterns, g.DOC_STAGE_PATHS)
         # The document must be the PR's own, still there at the head.
-        pr_paths = g.git("diff", "--name-only", "-M", merge_base, head).split()
-        present = g.git("diff", "--name-only", "-M", "--diff-filter=d", merge_base, head).split()
+        pr_paths = g.git_names(g.git("diff", "--name-only", "-z", "-M", merge_base, head, binary=True))
+        present = g.git_names(g.git("diff", "--name-only", "-z", "-M", "--diff-filter=d", merge_base, head, binary=True))
         if result["document"] not in present:
             raise g.Refused(f"{result['document']} isn't a document this PR adds or changes")
         try:
@@ -79,7 +79,7 @@ def main():
         if stage == "plan" and result["document"].endswith("_plan.md"):
             plan_gates = g.plan_gate_lines(g.git("show", f"{head}:{result['document']}"), g.read_catalog()) or None
         body = g.pr_body({k: v for k, v in result.items() if k not in REVISION_KEYS}, issue, run_url, pr_paths, stage,
-                         stats, present=present, plan_gates=plan_gates)
+                         stats, present=present, plan_gates=plan_gates, user_changes=g.publish_user_changes_heading())
     except (g.Refused, ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as e:
         print(f"::error::{stage} revision refused: {e}")
         return 1

@@ -37,6 +37,92 @@ Each entry contains:
 
 ---
 
+## 2026-12-11: What a project's first real factory runs refused: spaced and bracketed file names, Next ID's other forms, a hyphenated scheme, the PR's own words
+
+**Origin:** A project's first real factory runs on the bundle at v3.3.0 (runbook § 3.5). CD's go for each, 2026-12-11.
+Its report on the planning database's deadline on an MCP route isn't here: CD's call, 2026-12-12, is that a
+database-side deadline isn't one for every project, so it stays the project's own.
+
+**What happened:**
+- **The publish guard refused a brief naming an ordinary file.** `brief.files` paths had to match `SAFE_PATH`,
+  which has no space and none of `& ( ) [ ] ~`. That refuses an Obsidian wiki page named with spaces, a Next.js route
+  folder (`app/(group)/[id]/page.tsx`) and iOS asset variants. The project's rules make an agent list the wiki pages
+  it updates, so every such run was lost at publish.
+- **The plan stage's claim step ended with exit 1 and no message.**
+  - It read the catalog's `**Next ID:** D74` form only, under `set -o pipefail`, so `grep` finding nothing ended
+    the step before its fallback.
+  - The SDLC skills and `sdlc-initialize` write `Next ID: **D74**`, so every catalog z-sdlc seeded failed it.
+  - The rows `grep` failed the same way on a catalog with no rows yet.
+- **`services.py` refused Sentry's scheme.** Sentry's hosted MCP takes an API token as
+  `Authorization: Sentry-Bearer <token>`. `prefix` allowed letters only, and `re.match` with `$` also passed a
+  trailing line break.
+- **Every factory PR said "What changes for users".** It's a literal in the guard; a project whose PR template uses
+  its own word couldn't change it.
+- **Also seen:**
+  - **The footer said the factory "doesn't revise PRs yet".** `factory-revise-trigger` revises code, spec and plan
+    PRs, so the PR told CD the opposite of how to ask for changes.
+  - **A changed file named with spaces counted as several.** The guard counted changed files with
+    `git diff --name-only … .split()`, and so did `revise_doc_guard.py`, twice.
+  - **"Shorten the brief" couldn't fill the services' slots.** That step loaded the MCP config, which names the
+    services' `${FACTORY_SVC_n}`, without them in its env.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:**
+   - `BRIEF_PATH`, for `brief.files` only:
+     - each segment is `[A-Za-z0-9_.@+~&()\[\]-]+` with single spaces inside;
+     - it refuses backticks, line breaks, leading, trailing or doubled spaces, and `.` and `..` segments;
+     - the reading list renders each path inside one code span;
+     - `SAFE_PATH` still guards a document result's path and the changed-files list.
+   - `review.user_changes_heading`:
+     - `focus_rules` accepts the key;
+     - `user_changes_heading()` checks it: one plain line of 2 to 60 letters, digits, single spaces and plain
+       punctuation;
+     - `pr_body` renders it, and a publish that can't read it uses the default (`publish_user_changes_heading`).
+   - The footer:
+     - it says how to ask for a revision (a review requesting changes, or a comment and `factory:revise`);
+     - a split's PR and a comparison run's (`COMPARE`), which the trigger doesn't revise, say it doesn't revise them.
+   - The changed-file count reads `git diff -z`.
+2. **`bundles/factory/tree/revise_doc_guard.py`:** both of its path lists read `-z`, and it renders the project's
+   heading.
+3. **`bundles/factory/tree/services.py`:**
+   - `prefix` is a scheme word, with hyphens inside it, then one optional space (`fullmatch`, 20 characters at most);
+   - a lone space, a trailing hyphen and a line break are refused.
+4. **`bundles/factory/tree/templates/factory-plan.yml`:**
+   - The claim step:
+     - it reads the Next ID line in any formatting, with only markup before it on its line, so a comment that
+       mentions the line doesn't count;
+     - neither `grep` finding nothing ends the step;
+     - a catalog with no Next ID line gets a warning, and the rows and reservations still set the floor.
+   - "Shorten the brief" runs with no MCP servers (`--strict-mcp-config` alone), since rewriting the brief needs
+     none.
+5. **`bundles/factory/seed/factory.json`:** `review.user_changes_heading` with the default, and the `review` `_doc`
+   says what it's for.
+6. **`.claude/skills/zsdlc-import-factory/import.json`:** `review.user_changes_heading` is an optional setting.
+7. **`process/factory.md`:**
+   - the reservation line names the Next ID forms;
+   - D3 rule 4 names the MCP scheme;
+   - § Where to look gains "The PR's own words".
+8. **Tests:**
+   - `test_implement_guard.py`: the paths, rendering, heading, footer, spaced-name count and comparison-run cases,
+     and a bracketed route folder read literally by a line rule;
+   - `test_revise_doc_guard.py`: the spaced-name count;
+   - `test_services.py`: `Prefix`;
+   - `test_plan_workflow.py`, new: it runs the claim step with a stand-in `gh` over every Next ID form, a comment
+     naming the line, no rows and no line. It also checks that every step loading the services' MCP config holds
+     their slots.
+   - Each of the new tests fails on the old code.
+
+**Project action:**
+- A project that patched any of these (`PROJECT-SECTION` stopgaps in `implement_guard.py`, `services.py` or its
+  catalog's Next ID form) drops its patch at the migration that brings this.
+- A project whose PR template renames "What changes for users" sets `review.user_changes_heading` to the same words.
+
+**Rationale:** Minor: a new optional setting (`review.user_changes_heading`); the rest are fixes. Each refusal cost a
+whole agent run, and the claim step's refused every catalog the framework itself seeds. No `[contract-change]`.
+
+---
+
 ## 2026-12-08: The factory imported from the incubator (00e091a..d0fcca2): v2.9.7 to v3.3.0 and master handed back
 
 **Origin:** The incubator took z-sdlc's factory changes since v2.9.6 in its PR #156, merged with CD's admin bypass

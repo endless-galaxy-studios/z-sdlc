@@ -119,8 +119,12 @@ jobs:
             echo "id=$mine" >> "$GITHUB_OUTPUT"; echo "Reusing $mine" >> "$GITHUB_STEP_SUMMARY"; exit 0
           fi
           catalog=$(GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/contents/docs/_index.md" -H "Accept: application/vnd.github.raw")
-          next=$(grep -oE '\*\*Next ID:\*\* *D[0-9]+' <<< "$catalog" | grep -oE '[0-9]+$' | head -1)
-          rows=$(grep -oE '^\| *\[?D[0-9]+' <<< "$catalog" | grep -oE '[0-9]+' | sort -n | tail -1)
+          # The catalog's Next ID line in any formatting: "Next ID: **D74**" (the SDLC skills'), "**Next ID:** D74",
+          # "**Next ID**: D74" or plain. Only markup may come before it on its line, so a comment that mentions the line doesn't count.
+          # Neither grep finding nothing ends the step: the rows and the reservations below still set the floor.
+          next=$(grep -ioE '^[[:space:]>*_-]*next id[*_]*:[*_[:space:]]*d[0-9]+' <<< "$catalog" | grep -oE '[0-9]+$' | head -1 || true)
+          [ -n "$next" ] || echo "::warning::docs/_index.md has no Next ID line: reserving past its rows and earlier reservations"
+          rows=$(grep -oE '^\| *\[?D[0-9]+' <<< "$catalog" | grep -oE '[0-9]+' | sort -n | tail -1 || true)
           claimed=$(gh api "repos/$GH_REPO/issues/comments?per_page=100" --paginate \
                     --jq ".[] | $bot | .body | $marker" | sort -n | tail -1)
           n=${next:-1}
@@ -487,6 +491,8 @@ jobs:
         if: steps.briefcheck.outputs.fix == 'yes'
         continue-on-error: true
         timeout-minutes: 20
+        # No MCP servers: rewriting the brief needs none, and the services' credential slots (FACTORY_SVC_n) aren't
+        # in this step's env, which a config naming them would need.
         uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -507,7 +513,7 @@ jobs:
             --setting-sources user,project
             --append-system-prompt "SDLC headless mode: no person is present."
             --json-schema '${{ env.FACTORY_PLAN_SCHEMA }}'
-            --mcp-config ${{ env.FACTORY_MCP_CONFIG }} --strict-mcp-config
+            --strict-mcp-config
             --permission-mode auto --permission-prompts none
             --max-turns 20
 

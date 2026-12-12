@@ -100,6 +100,16 @@ class ReviseDocGuard(unittest.TestCase):
         self.assertIn("Refs #15", body)
         self.assertEqual((o / "head").read_text().strip(), git("rev-parse", "HEAD", cwd=self.src))
 
+    def test_counts_a_name_with_spaces_once(self):
+        # The plan PR's first run also updated a wiki page named with spaces.
+        self.write("docs/wiki/Release Notes Draft.md", "page\n")
+        self.commit("plan: the wiki page")
+        self.base = git("rev-parse", "HEAD", cwd=self.src)
+        self.revise()
+        out, o = self.run_guard(result())
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("files changed: 3", (o / "pr-body.md").read_text())  # the plan, the catalog and the page
+
     def refused(self, res, why, **kw):
         out, _ = self.run_guard(res, **kw)
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)

@@ -80,6 +80,21 @@ class Validation(unittest.TestCase):
                 load(bad)
 
 
+class Prefix(unittest.TestCase):
+    def test_a_scheme_word_hyphens_inside_and_one_optional_space(self):
+        # Sentry takes a direct API token as "Authorization: Sentry-Bearer <token>".
+        for good in ("", "Bearer ", "Bearer", "Token ", "Sentry-Bearer ", "X "):
+            load([dict(MCP, prefix=good)])
+        for bad in (" ", "Bearer- ", "-Bearer ", "Sentry--", "Bearer\n", "Bearer \n", "Bearer  ", "Bearer x",
+                    "B" * 21 + " ", "Sentry_Bearer ", 5):
+            with self.assertRaises(svc.Invalid, msg=repr(bad)):
+                load([dict(MCP, prefix=bad)])
+
+    def test_the_server_sends_the_scheme_before_the_slot(self):
+        servers = svc.mcp_servers(load([dict(MCP, prefix="Sentry-Bearer ")]), "plan")
+        self.assertEqual(servers["linear"]["headers"], {"Authorization": "Sentry-Bearer ${FACTORY_SVC_2}"})
+
+
 class Settings(unittest.TestCase):
     def masks(self, out):
         return {v["name"]: v for v in out["sandbox"]["credentials"]["envVars"]}

@@ -37,7 +37,8 @@
       "release",
       "browser",
       "evidence",
-      "limits.command_minutes"
+      "limits.command_minutes",
+      "review.user_changes_heading"
     ],
     "planning.json": [
       "database.sslmode"

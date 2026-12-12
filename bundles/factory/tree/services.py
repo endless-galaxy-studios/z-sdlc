@@ -104,8 +104,11 @@ def load(path):
             if s.get("header") != "Authorization":
                 raise Invalid(f"{where}: header must be Authorization (fetch drops it on a redirect to another "
                               f"origin; it keeps any other header)")
-            if not isinstance(s.get("prefix", ""), str) or not re.match(r"^[A-Za-z]{0,20} ?$", s.get("prefix", "")):
-                raise Invalid(f"{where}: prefix must be a short scheme such as 'Bearer '")
+            # A scheme word, hyphens inside it allowed (Sentry takes its API tokens as "Sentry-Bearer <token>"),
+            # then one optional space; fullmatch, so a trailing line break can't add a header line.
+            if not isinstance(s.get("prefix", ""), str) \
+                    or not re.fullmatch(r"(?:[A-Za-z](?:[A-Za-z-]{0,18}[A-Za-z])? ?)?", s.get("prefix", "")):
+                raise Invalid(f"{where}: prefix must be a short scheme such as 'Bearer ' or 'Sentry-Bearer '")
         else:
             raise Invalid(f"{where}: attach must be env or mcp")
     return services
