@@ -37,6 +37,41 @@ Each entry contains:
 
 ---
 
+## 2026-12-12: The proxy's deadline drops the client, not the query
+
+**Origin:** A project's report on its planning database (runbook § 3.5), with a test that showed it. CD's go,
+2026-12-12, for the wording only: a database-side deadline isn't one for every project, so the bundle ships none.
+
+**What happened:**
+- D3 rule 3, `planning-services.sh`'s pgbouncer settings and `create_role.sql`'s header said pgbouncer's
+  `query_timeout` cancels a query after 60 seconds, the deadline the role can't lift.
+- It doesn't. pgbouncer 1.24.1 closes the server connection without a cancel request, and the query runs on in
+  Postgres: the project's test found a `pg_sleep(60)` and a cross-join count still active after the proxy dropped
+  them. Only the database side ends one, through `client_connection_check_interval`, which the role can `SET` away.
+- So no deadline the role can't lift bounds a query's time. What bounds its load is the role's connection limit,
+  since a dropped query keeps its connection while it runs, and `temp_file_limit`.
+
+**Changes made:**
+
+1. **`process/factory.md`:**
+   - D3 rule 3's deadline bullet says what the proxy's deadlines do and don't, what ends a query on the database
+     side, and what bounds its load.
+   - D3's Costs line on load says a dropped query runs on.
+   - § After migrating gains "The planning login's files". A release that changes `planning_reader.py`'s generated
+     text has a project rerun `update` and commit the files, since its CI's `check` reports them stale. The database
+     needs the new `create_role.sql` only when its statements changed.
+2. **`bundles/factory/tree/planning-services.sh`:** the pgbouncer settings' comment.
+3. **`bundles/factory/tree/planning_reader.py`:** `create_role.sql`'s settings comment. Its statements are unchanged.
+
+**Project action:** A project with a planning login reruns `planning_reader.py update` and commits the regenerated
+`create_role.sql`, where one comment changed, through a PR CD reviews. Its CI's `check` reports the file stale until
+then. The database needs nothing.
+
+**Rationale:** Patch: documentation and a generated comment. A project reading the old words believed a runaway query
+ended at 60 seconds. No `[contract-change]`.
+
+---
+
 ## 2026-12-12: A plan that releases can be revised
 
 **Origin:** Found while fixing the 2026-12-11 entry's guards. CD's go, 2026-12-12.

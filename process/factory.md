@@ -218,7 +218,7 @@ Spec and plan stages make judgment calls that depend on how the system behaves i
      - revokes from PUBLIC `EXECUTE` on the large-object write functions (`lo_create`, `lo_creat`, `lo_from_bytea`, `lo_put`, `lowrite`, `lo_truncate`, `lo_truncate64`) and `TEMPORARY` on the database, granting back to the app's own roles what they use;
      - sets `temp_file_limit` on the role, which only a superuser can change.
    - **`planning-services.sh` checks this through the proxy before the agent starts.** It refuses a role that can write a table (a column-level grant included), a sequence or a large object, create a temporary table, a schema or an object in a schema, own anything, lift `temp_file_limit`, or that has superuser, role-creating or server-file powers. It names each problem.
-   - **The deadline the role can't lift is the proxy's.** A role's `statement_timeout` is only a default it can `SET` away, so pgbouncer cancels a query after 60 seconds and drops a transaction left idle, or a client left waiting, after 30.
+   - **The proxy's deadlines end the agent's wait, not the query.** A role's `statement_timeout` is only a default it can `SET` away. pgbouncer drops a client whose query runs past 60 seconds, and a transaction left idle, or a client left waiting for a connection, after 30. But it closes a running query's server connection without a cancel request, so the query runs on in Postgres (a project's test on pgbouncer 1.24.1, 2026-12-11). Only the database side ends it, through `client_connection_check_interval`, which the role can `SET` away too. So nothing the role can't lift bounds a query's time. What bounds its load is the role's connection limit, since a dropped query keeps its connection while it runs, and `temp_file_limit`.
    - **The connection limit covers the proxy's pool,** 4 connections per planning job, times the planning runners.
    - **The same rules hold for a database read through a service** (`services.json`, an MCP server such as pgEdge): the role's privileges are the boundary, never the service's read-only mode.
 4. **Services come from a reviewed list.** `.github/factory/services.json` (CODEOWNERS) names each service: its domains, the GitHub secret with its credential, and how the credential attaches. The planning job turns the list into sandbox settings (`credentials.envVars` with `mode: mask`, `injectHosts` set to the service's domains, `network.tlsTerminate`), or into an MCP server entry with its credential in the Authorization header (after its `prefix`, a scheme word such as `Bearer ` or Sentry's `Sentry-Bearer `), its slot masked in the sandbox and its allowed tools (`tools`, or all of the server's) in the settings (D2 rules 9 and 10). Sandboxed commands see a placeholder; the proxy substitutes the real value only on requests to that service. Adding a service is one entry plus one secret, with no workflow edit.
@@ -238,7 +238,7 @@ Spec and plan stages make judgment calls that depend on how the system behaves i
 - A second runner user, its own rootless Docker, firewall and runners on the host.
 - The exclusion list must be maintained as models change (mechanical, but it needs CD's review for new sensitive fields).
 - Planning can exfiltrate what it can read through the open web; the bound is the data's sensitivity, not the network.
-- A read-only role can still load the primary: `work_mem`, parallel queries and session advisory locks stay the role's to use within the proxy's deadline. A read replica removes that; until there is one, it's CD's to accept.
+- A read-only role can still load the primary: `work_mem`, parallel queries and session advisory locks stay the role's to use, and a query the proxy dropped runs on (rule 3), as many at once as the role's connection limit allows. A read replica removes that; until there is one, it's CD's to accept.
 
 ## D4: Production Tier (gates CD approves, run by a broker no agent can reach)
 
@@ -1504,6 +1504,10 @@ project's previous version with the release's.
   implement or revise run relies on a call longer than 10 minutes (§ Stack Profiles).
 - **A seed change:** the release's changelog entry names a seed change (a setting, a test's list, a review rule)
   → the migration doesn't apply it, since seeds are the project's: list it for CD, with what to copy.
+- **The planning login's files:** `planning_reader.py`'s generated text changed (`create_role.sql` or
+  `verify_role.sql`) → a project with a planning login reruns its `update` and commits the files through a PR CD
+  reviews: its CI's `check` reports them stale until then (D3 rule 3). The database needs the new
+  `create_role.sql` run only when the release's changelog entry says its statements changed, not its comments.
 - **The runner audit:** a template's runner labels or groups changed → regenerate the audit's expected state
   (Enablement step 12).
 - **Labels, environments and checks:** `bootstrap.py` changed → once the migration's PR merges, run

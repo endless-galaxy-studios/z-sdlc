@@ -53,8 +53,9 @@ $name = host=$host port=$port dbname=$name user=$user password=$FACTORY_DB_READE
 
 [pgbouncer]
 server_tls_sslmode = $sslmode
-; Deadlines the login can't lift (it can SET statement_timeout away): a query over a minute is cancelled, a
-; transaction left idle or a client left waiting for a connection is dropped after 30 seconds.
+; Deadlines the login can't lift (it can SET statement_timeout away): a client whose query runs over a minute is
+; dropped, and a transaction left idle or a client left waiting for a connection after 30 seconds. A dropped query
+; isn't cancelled: it runs on in Postgres (z-sdlc process/factory.md, D3 rule 3).
 query_timeout = 60
 idle_transaction_timeout = 30
 query_wait_timeout = 30

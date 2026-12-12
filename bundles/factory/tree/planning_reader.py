@@ -698,7 +698,8 @@ $role$;
 ALTER ROLE {r} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT {login["connection_limit"]};
 
 -- 2. Session settings, reset first so nothing stray survives. temp_file_limit only a superuser can change;
---    the others the role can SET away (guard rails; pgbouncer's query_timeout is the deadline it can't lift).
+--    the others the role can SET away (guard rails). pgbouncer's query_timeout drops the client but doesn't
+--    cancel its query, so the connection limit above is what caps the queries running at once.
 ALTER ROLE {r} RESET ALL;
 DO $settings$
 DECLARE d name;
