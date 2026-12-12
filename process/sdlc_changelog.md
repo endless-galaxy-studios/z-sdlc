@@ -37,6 +37,26 @@ Each entry contains:
 
 ---
 
+## 2026-12-12: The factory imported from the incubator (d0fcca2..14576f0): this release's fixes handed back
+
+**Origin:** The incubator took z-sdlc's factory changes since its #156 in its PR #157, merged by CD.
+
+**What happened:**
+- `--to-incubator` wrote z-sdlc's 11 newer files into the incubator, along with its re-rendered `factory-plan.yml`.
+  These are bundle code, tests and `factory.md`, from the 2026-12-11 and 2026-12-12 entries above.
+- Its render check, workflow policy and 1161 factory tests passed locally.
+- CI's workflow policy job, which runs those tests, hit its 5-minute limit. It had been doing so on the incubator's
+  `main` since #156. The PR gave the job 15 minutes, and every check passed.
+
+**Changes made:**
+
+1. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to the incubator's merge of #157,
+   `14576f0`. Every bundle file is in sync, and no bundle code or seed changed.
+
+**Rationale:** The incubator's next factory change builds on these fixes instead of reading them as conflicts.
+
+---
+
 ## 2026-12-12: The IDs an agent writes are matched whole
 
 **Origin:** The same trailing line-break check as the entry below, on the values an agent writes. CD's go,
