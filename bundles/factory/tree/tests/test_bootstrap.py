@@ -746,18 +746,33 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("doesn't own /.claude/", out)
 
-    def test_the_seeds_placeholders_block_apply(self):
-        cfg = json.loads((self.root / ".github/factory/factory.json").read_text())
+    def test_the_seeds_placeholders_hold_back_only_the_runner_groups(self):
+        # A first install: its environments must exist before its install merges, and its image is built after.
+        cfg_file = self.root / ".github/factory/factory.json"
+        filled = cfg_file.read_text()
+        cfg = json.loads(filled)
         cfg.update({"app": {"user_id": 0, "login": "your-factory-app[bot]"},
                     "image": {"repository": "ghcr.io/your-org/factory-job", "digest": "sha256:" + "0" * 64},
                     "smoke": {"echo_host": "echo.example.invalid", "host_probes": ""}})
-        (self.root / ".github/factory/factory.json").write_text(json.dumps(cfg))
+        cfg_file.write_text(json.dumps(cfg))
         code, out = self.run_it("--apply")
         self.assertEqual(code, 1)
-        self.assertEqual(self.gh.writes, [])
         for text in ("app.user_id and app.login", "image.repository", "image.digest", "smoke.echo_host",
-                     "nothing applied: fill the settings above"):
+                     "runner groups not applied: fill the settings above"):
             self.assertIn(text, out)
+        self.assertEqual({l["name"] for l in self.gh.labels}, {n for n, _, _ in bootstrap.LABELS})
+        for env in ("factory-writer", "factory-planning"):
+            self.assertEqual(self.gh.envs[env]["branches"], ["main"])
+            self.assertTrue(self.gh.envs[env]["policy"]["custom_branch_policies"])
+        self.assertEqual([p for _, p, _ in self.gh.writes if "runner-groups" in p], [])
+        self.assertIn("missing   repository widget", out)
+        # Once the settings are filled, the second run adds the runner-group entries and nothing else.
+        cfg_file.write_text(filled)
+        self.gh.writes.clear()
+        code, out = self.run_it("--apply")
+        self.assertNotEqual(self.gh.writes, [])
+        self.assertEqual([p for _, p, _ in self.gh.writes if "runner-groups" not in p], [], out)
+        self.assertEqual(sorted(self.pool()["repos"]), [7, 9])
 
     def test_only_the_seeds_exact_placeholders_count(self):
         cfg = json.loads((self.root / ".github/factory/factory.json").read_text())

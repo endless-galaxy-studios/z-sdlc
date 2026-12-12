@@ -97,7 +97,8 @@ GOVERNING_KNOWLEDGE = tuple("ops/sdlc/knowledge/" + name for name in (
 # reaches every project's test on migration (a seed is never updated, and a copied list drifts). Each glob in
 # factory.md's list has a sample here.
 NODE_BUILD_FILES = (
-    "package.json", ".npmrc", "eslint.config.js", "eslint.config.mjs", ".eslintrc.json", ".eslintrc.js",
+    "package.json", ".npmrc", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts",
+    "eslint.config.mts", "eslint.config.cts", ".eslintrc.json", ".eslintrc.js",
     "tsconfig.json", "tsconfig.app.json", "vite.config.ts", "vite.config.js", "vite.config.mjs", "vitest.config.ts",
     "vitest.config.js", "vitest.workspace.ts", "vitest.projects.ts", ".env", ".env.production",
     "postcss.config.js", "postcss.config.mjs", ".postcssrc", ".postcssrc.json", "babel.config.js", ".babelrc",
@@ -332,6 +333,13 @@ WORD_TARGET = {"plan": 450, "spec": 450, "split": 450, "implement": 500, "execut
 WORD_LIMIT_FACTOR = 2
 TIERS = ("low", "medium", "high")
 SAFE_PATH = re.compile(r"^[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*$")
+# A path in the brief's reading list, which renders only inside one code span (and is checked with exists()): the
+# names projects really use, such as a wiki page with spaces or an ampersand, or a Next.js route folder,
+# `app/(group)/[id]/page.tsx`. Single spaces inside a segment only, never a backtick, and no `.` or `..` segment.
+_BRIEF_SEGMENT = r"[A-Za-z0-9_.@+~&()\[\]-]+(?: [A-Za-z0-9_.@+~&()\[\]-]+)*"
+BRIEF_PATH = re.compile(rf"{_BRIEF_SEGMENT}(?:/{_BRIEF_SEGMENT})*")
+# The PR body's heading over brief.user_changes, unless factory.json's review.user_changes_heading names another.
+USER_CHANGES_HEADING = "What changes for users"
 PUNCT = re.compile(r"([!-/:-@\[-`{-~])")
 CODE_SPAN = re.compile(r"`([^`]{1,200})`")
 # Control characters, and characters that reorder or hide text in what GitHub shows.
@@ -495,7 +503,7 @@ def check_extras(result, stage):
     conforms(result.get("add_ons"), props["add_ons"], "add_ons")
     conforms(result.get("follow_ups"), props["follow_ups"], "follow_ups")
     for i, f in enumerate(result["follow_ups"], 1):
-        if f["id"] != f"F{i}" or not FOLLOW_UP_ID.match(f["id"]):
+        if f["id"] != f"F{i}" or not FOLLOW_UP_ID.fullmatch(f["id"]):
             raise Refused(f"follow_ups[{i - 1}].id must be F{i}")
         if not f["title"].strip() or "\n" in f["title"]:
             raise Refused(f"follow-up {f['id']} has an empty or multi-line title")
@@ -542,7 +550,7 @@ def check_brief(brief, stage):
     if missing:
         raise Refused(f"the PR brief leaves {', '.join(missing)} empty")
     for f in brief["files"]:
-        if not SAFE_PATH.match(f["path"]) or {".", ".."} & set(f["path"].split("/")):
+        if not BRIEF_PATH.fullmatch(f["path"]) or {".", ".."} & set(f["path"].split("/")):
             raise Refused(f"brief.files has a path this check won't render: {f['path'][:80]!r}")
     words, limit = brief_words(brief), WORD_TARGET[stage] * WORD_LIMIT_FACTOR
     if words > limit:
@@ -682,7 +690,7 @@ def check_result(result, stage="implement"):
         raise Refused(f"nothing to publish for status {result.get('status')!r} at the {stage} stage")
     gate = result.get("gate", "")
     if stage == "execute" and result["status"] == "awaiting-approval":
-        if not isinstance(gate, str) or not GATE_ID.match(gate):
+        if not isinstance(gate, str) or not GATE_ID.fullmatch(gate):
             raise Refused("an execution stopped at a gate needs the gate's ID (G1, G2, ...)")
     elif gate:
         raise Refused("only an execution stopped at a production gate names a gate")
@@ -693,9 +701,9 @@ def check_result(result, stage="implement"):
     if stage in DOC_STAGES:
         document = result.get("document")
         if not isinstance(document, str) or not document.startswith(DOC_PREFIX) or not document.endswith(".md") \
-                or not SAFE_PATH.match(document) or {".", ".."} & set(document.split("/")):
+                or not SAFE_PATH.fullmatch(document) or {".", ".."} & set(document.split("/")):
             raise Refused("a document result needs a docs/*.md path")
-        if not isinstance(result.get("deliverable"), str) or not DELIVERABLE.match(result["deliverable"]):
+        if not isinstance(result.get("deliverable"), str) or not DELIVERABLE.fullmatch(result["deliverable"]):
             raise Refused("a document result needs its deliverable ID (Dnn)")
     title = result.get("title")
     if not isinstance(title, str) or not title.strip() or "\n" in title or len(title) > 72:
@@ -827,8 +835,9 @@ def focus_rules(settings):
     (`added`), removes (`removed`) or does either to (`changed`) a matching line. A rule with paths and
     line regexes needs both to match; it needs at least one of them."""
     review = settings.get("review", {})
-    if not isinstance(review, dict) or any(k != "focus" and not k.startswith("_") for k in review):
-        raise Refused("factory.json review may hold only focus (and _ notes)")
+    if not isinstance(review, dict) or any(k not in ("focus", "user_changes_heading") and not k.startswith("_")
+                                           for k in review):
+        raise Refused("factory.json review may hold only focus and user_changes_heading (and _ notes)")
     rules = review.get("focus", [])
     if not isinstance(rules, list) or len(rules) > MAX_FOCUS_RULES:
         raise Refused(f"factory.json review.focus must be a list of at most {MAX_FOCUS_RULES} rules")
@@ -894,6 +903,35 @@ def release_line(plan_text, branch):
 def read_focus_rules():
     """review.focus from FOCUS_SETTINGS: the default branch's, in every publish job."""
     return focus_rules(json.loads(FOCUS_SETTINGS.read_text()))
+
+
+def user_changes_heading(settings):
+    """factory.json's review.user_changes_heading, or the default: a project whose own words for the people its
+    product serves differ (its PR template's heading) names them here. One short plain line, since the writer job
+    prints it as a heading: letters, digits, spaces and plain punctuation, with no Markdown."""
+    review = settings.get("review") or {}
+    heading = review.get("user_changes_heading", USER_CHANGES_HEADING) if isinstance(review, dict) \
+        else USER_CHANGES_HEADING
+    if not isinstance(heading, str) or not re.fullmatch(r"(?:[^\W_]|[,.'’&()/:;!?-])(?:[^\W_]|[ ,.'’&()/:;!?-]){0,58}"
+                                                        r"(?:[^\W_]|[,.'’&()/:;!?-])", heading) or "  " in heading:
+        raise Refused("factory.json review.user_changes_heading must be one plain line of 2 to 60 letters, digits, "
+                      "single spaces and plain punctuation")
+    return heading
+
+
+def read_user_changes_heading():
+    """review.user_changes_heading from FOCUS_SETTINGS: the default branch's, in every publish job."""
+    return user_changes_heading(json.loads(FOCUS_SETTINGS.read_text()))
+
+
+def publish_user_changes_heading():
+    """read_user_changes_heading(), or the default when factory.json or the setting doesn't load: like the focus
+    rules, a publish never fails on it. The project's CI runs read_user_changes_heading() on its own factory.json,
+    so a bad heading fails the PR that adds it."""
+    try:
+        return read_user_changes_heading()
+    except (Refused, OSError, ValueError):
+        return USER_CHANGES_HEADING
 
 
 def git_names(raw):
@@ -1028,7 +1066,7 @@ def path_text(path):
     one is cut in the middle."""
     if len(path) > MAX_SHOWN_PATH:
         path = path[:MAX_SHOWN_PATH // 2] + "[...]" + path[-(MAX_SHOWN_PATH // 2):]
-    if SAFE_PATH.match(path):
+    if SAFE_PATH.fullmatch(path):
         return f"`{path}`"
     text = "".join(c if " " <= c <= "~" else f"[U+{ord(c):04X}]" for c in path)
     return PUNCT.sub(r"\\\1", escape(text))
@@ -1172,11 +1210,13 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
 
 
 def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists=None, present=None, plan_gates=None,
-            flags=(), focus_error="", release=None, evidence=()):
+            flags=(), focus_error="", release=None, evidence=(), user_changes=USER_CHANGES_HEADING, revisable=None):
     """The PR description in the template's fixed order. `exists` says whether a path is in the base
     checkout (the default branch), to mark a key file new or not found. `present` is the changed paths
     that still exist at the head (a moved file counts once, at its new path); defaults to `paths`.
-    `flags` is focus_flags() over the whole PR; `focus_error` says why the rules didn't load."""
+    `flags` is focus_flags() over the whole PR; `focus_error` says why the rules didn't load. `user_changes`
+    is the heading over brief.user_changes (read_user_changes_heading()). `revisable` says whether
+    factory-revise-trigger acts on this PR, which the footer tells CD: every stage's but a split's, by default."""
     present = paths if present is None else present
     exists = exists or (lambda path: pathlib.Path(path).exists())
     brief, code = result["brief"], stage in CODE_STAGES
@@ -1214,7 +1254,7 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
                   f"and merging that one deploys. The plan's Release section: {literal(release[1])}", ""]
 
     lines += ["## The problem", "", literal(brief["problem"])]
-    lines += ["", "## What changes for users", ""] + (bullets(brief["user_changes"]) or ["Nothing visible."])
+    lines += ["", f"## {user_changes}", ""] + (bullets(brief["user_changes"]) or ["Nothing visible."])
     lines += ["", "## What you're approving", ""]
     for i, d in enumerate(brief["decisions"], 1):
         # The renderer supplies "Rather than"; drop the agent's own copy of it.
@@ -1314,9 +1354,15 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
         record += [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
     if result.get("deferred"):
         record += ["", "**Deferred by the run**", ""] + bullets(result["deferred"])
+    if revisable is None:
+        revisable = stage != "split"
+    # factory-revise-trigger revises a code, spec or plan PR (factory/<n>-impl, -spec, -plan), never a split's or a
+    # comparison run's (factory/<n>-impl-<advisor>).
+    footer = ("To have it revise this PR, submit a review that requests changes, or comment and add the "
+              "`factory:revise` label." if revisable else
+              "It doesn't revise this PR: push fixes yourself or close it.")
     lines += ["", "<details><summary>Agent record</summary>", ""] + record + ["", "</details>",
-              "", "<sub>Opened by the factory, which never merges. It doesn't revise PRs yet: "
-                  "push fixes yourself or close the PR.</sub>"]
+              "", f"<sub>Opened by the factory, which never merges. {footer}</sub>"]
     return "\n".join(lines) + "\n"
 
 
@@ -1370,13 +1416,14 @@ def main():
                                   focus_error, evidence)
         else:
             # Changed paths that exist at the head: a move is one file, at its new path.
-            present = git("diff", "--name-only", "-M", "--diff-filter=d", base, head).split()
+            present = git_names(git("diff", "--name-only", "-z", "-M", "--diff-filter=d", base, head, binary=True))
             # Where to look covers the whole PR: from where it leaves the checkout (the default branch). For a
             # continued execution <base> is the PR's head before this segment, so base..head would miss the rest.
             start = git("merge-base", "HEAD", head).strip() if rules else base
             body = pr_body(result, issue, run_url, paths, stage, stats, present=present, plan_gates=plan_gates,
                            flags=focus_flags(rules, start, head), focus_error=focus_error, release=release,
-                           evidence=evidence)
+                           evidence=evidence, user_changes=publish_user_changes_heading(),
+                           revisable=stage != "split" and not os.environ.get("COMPARE"))
             # A continued execution's body is rewritten only when it's done, so its gate stop's comment lists
             # what this segment changed.
             if focus_error and stage in CODE_STAGES:

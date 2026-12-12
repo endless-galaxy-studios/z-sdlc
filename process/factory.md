@@ -59,7 +59,7 @@ Posting under several identities would silently break resume, and an agent holdi
 5. **Marker grammar.** Markers form a block of consecutive lines at the top of a factory comment (D4's gate markers on execution PRs are display only, never trusted for anything):
    - **stage marker,** first when present: `<!-- factory-stage: <stage> [k=v ...] -->`, meaning "waiting on CD; a reply restarts `<stage>`";
    - **decision record:** `<!-- factory-triage: {...} -->`;
-   - **deliverable reservation:** `<!-- factory-id: Dnn -->`, posted by the plan stage's claim job before planning starts (F11 without a push to `main`): the next ID is the highest of the catalog's Next ID, its rows and every earlier reservation, plus one, claimed one at a time across the repository;
+   - **deliverable reservation:** `<!-- factory-id: Dnn -->`, posted by the plan stage's claim job before planning starts (F11 without a push to `main`): the next ID is the highest of the catalog's Next ID (its line in any formatting: `Next ID: **D74**`, `**Next ID:** D74` or plain, with only markup before it on its line), its rows and every earlier reservation, plus one, claimed one at a time across the repository;
    - **revision count:** `<!-- factory-revise: N -->`, one per revise run (F16: 3 per code PR, 5 per spec or plan PR, then `factory:escalated`).
 
    Writer jobs escape `<!--` in agent text and validate every value they write into a marker. Resume reads the leading marker only from comments by the App's bot user, matched by ID (REST has returned its login in different case), and maps stages to workflows through an explicit allowlist. The claim job's reservation scan also counts `github-actions[bot]` reservations from before the switch.
@@ -218,10 +218,10 @@ Spec and plan stages make judgment calls that depend on how the system behaves i
      - revokes from PUBLIC `EXECUTE` on the large-object write functions (`lo_create`, `lo_creat`, `lo_from_bytea`, `lo_put`, `lowrite`, `lo_truncate`, `lo_truncate64`) and `TEMPORARY` on the database, granting back to the app's own roles what they use;
      - sets `temp_file_limit` on the role, which only a superuser can change.
    - **`planning-services.sh` checks this through the proxy before the agent starts.** It refuses a role that can write a table (a column-level grant included), a sequence or a large object, create a temporary table, a schema or an object in a schema, own anything, lift `temp_file_limit`, or that has superuser, role-creating or server-file powers. It names each problem.
-   - **The deadline the role can't lift is the proxy's.** A role's `statement_timeout` is only a default it can `SET` away, so pgbouncer cancels a query after 60 seconds and drops a transaction left idle, or a client left waiting, after 30.
+   - **The proxy's deadlines end the agent's wait, not the query.** A role's `statement_timeout` is only a default it can `SET` away. pgbouncer drops a client whose query runs past 60 seconds, and a transaction left idle, or a client left waiting for a connection, after 30. But it closes a running query's server connection without a cancel request, so the query runs on in Postgres (a project's test on pgbouncer 1.24.1, 2026-12-11). Only the database side ends it, through `client_connection_check_interval`, which the role can `SET` away too. So nothing the role can't lift bounds a query's time. What bounds its load is the role's connection limit, since a dropped query keeps its connection while it runs, and `temp_file_limit`.
    - **The connection limit covers the proxy's pool,** 4 connections per planning job, times the planning runners.
    - **The same rules hold for a database read through a service** (`services.json`, an MCP server such as pgEdge): the role's privileges are the boundary, never the service's read-only mode.
-4. **Services come from a reviewed list.** `.github/factory/services.json` (CODEOWNERS) names each service: its domains, the GitHub secret with its credential, and how the credential attaches. The planning job turns the list into sandbox settings (`credentials.envVars` with `mode: mask`, `injectHosts` set to the service's domains, `network.tlsTerminate`), or into an MCP server entry with its credential in the Authorization header, its slot masked in the sandbox and its allowed tools (`tools`, or all of the server's) in the settings (D2 rules 9 and 10). Sandboxed commands see a placeholder; the proxy substitutes the real value only on requests to that service. Adding a service is one entry plus one secret, with no workflow edit.
+4. **Services come from a reviewed list.** `.github/factory/services.json` (CODEOWNERS) names each service: its domains, the GitHub secret with its credential, and how the credential attaches. The planning job turns the list into sandbox settings (`credentials.envVars` with `mode: mask`, `injectHosts` set to the service's domains, `network.tlsTerminate`), or into an MCP server entry with its credential in the Authorization header (after its `prefix`, a scheme word such as `Bearer ` or Sentry's `Sentry-Bearer `), its slot masked in the sandbox and its allowed tools (`tools`, or all of the server's) in the settings (D2 rules 9 and 10). Sandboxed commands see a placeholder; the proxy substitutes the real value only on requests to that service. Adding a service is one entry plus one secret, with no workflow edit.
 5. **Open internet for planning.** Planning's sandbox allows general web access for research. What leaks is bounded by what the tier can read: credentials are masked and go only to their own hosts, and the database login can't see personal or secret data.
 6. **Planning never copies raw data into its documents.** Specs and plans state facts and aggregates (counts, ranges, distributions, examples with identifiers removed), not row dumps. The skill says so; the writer job's checks apply as for every stage.
 7. **Planning still writes only documents.** Its output is a spec or plan PR; it never pushes code to run. Rules D1 and D2 otherwise hold unchanged (read-only GitHub token, writer jobs post, frozen code after the agent).
@@ -238,7 +238,7 @@ Spec and plan stages make judgment calls that depend on how the system behaves i
 - A second runner user, its own rootless Docker, firewall and runners on the host.
 - The exclusion list must be maintained as models change (mechanical, but it needs CD's review for new sensitive fields).
 - Planning can exfiltrate what it can read through the open web; the bound is the data's sensitivity, not the network.
-- A read-only role can still load the primary: `work_mem`, parallel queries and session advisory locks stay the role's to use within the proxy's deadline. A read replica removes that; until there is one, it's CD's to accept.
+- A read-only role can still load the primary: `work_mem`, parallel queries and session advisory locks stay the role's to use, and a query the proxy dropped runs on (rule 3), as many at once as the role's connection limit allows. A read replica removes that; until there is one, it's CD's to accept.
 
 ## D4: Production Tier (gates CD approves, run by a broker no agent can reach)
 
@@ -587,6 +587,11 @@ names the files CD should always look at, and the factory finds them in each cod
   `dict.update(`. A project adds its own always-high areas as rules with
   paths, such as the code that computes money. Migrations never touch seeds: a project installed before
   this has no `review` block, and its PRs list nothing until it copies the seed's in.
+- **The PR's own words.** `review.user_changes_heading` names the PR description's heading over what
+  changes for the people the product serves, "What changes for users" by default, for a project whose PR
+  template uses its own word for them. It's one plain line of 2 to 60 letters, digits, single spaces and
+  plain punctuation. The bundle's tests load it with the rules, so CI catches a bad one; a publish that
+  can't read it uses the default.
 
 ## The stages' sandbox
 
@@ -820,7 +825,8 @@ new profile adds its own.
   rules language runs no code, so the profile doesn't require them; a project that deploys them should own them
   anyway, since they decide production's access.
 - **Node, in every profile:** `package.json` (`install` runs its lifecycle scripts), `.npmrc`, the eslint
-  (`eslint.config.*`, `.eslintrc*`, and `eslint-suppressions.json`, which ESLint 9.24+ applies from its working
+  (`eslint.config.*`, every one of its six names at any depth, since ESLint 10 obeys the one nearest each linted
+  file; `.eslintrc*`; and `eslint-suppressions.json`, which ESLint 9.24+ applies from its working
   directory whenever it exists, silencing every error it lists; a file a `--suppressions-location` names needs its
   own line), TypeScript (`tsconfig*.json`), Vite and Vitest
   (`vite.config.*`, `vitest.config.*`, and `vitest.workspace.*` or `vitest.projects.*`, which choose the
@@ -863,7 +869,8 @@ The bundle installs inert: nothing runs until a person adds `factory:triage` to 
 first run fails without the setup below, done in order. Steps 3 to 5 replace the seed's placeholders
 in `factory.json`; after each settings change, run `python3 .github/factory/render.py` and merge the
 settings and the workflows into `main` through a PR. `python3 .github/factory/bootstrap.py` checks steps 2 to 9 and
-changes nothing; with `--apply` it does step 6, and only once the placeholders are gone. It reports,
+changes nothing; with `--apply` it does step 6: the labels and environments at once, the runner-group entries
+only once the placeholders are gone. It reports,
 and never sets, the secrets, the App's install, CODEOWNERS and the `main` ruleset, which stay CD's. It
 needs an organization owner's `gh` login (`admin:org`) for the runner groups and the App.
 
@@ -907,7 +914,8 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    - **A host that can't follow a branch yet** (a Compose host, until its broker follows the branch):
      set `release.branch` to `""`. Deploys are then gates' operations, the fallback.
 3. **The job image.** Set `image.repository` to where the organization publishes it (for example
-   `ghcr.io/<org>/factory-job`), render, and merge it into `main`: `factory-image` builds the profile's
+   `ghcr.io/<org>/factory-job`), render, run step 6's first `bootstrap.py --apply` (a first install's
+   environments come before this merge), and merge it into `main`: `factory-image` builds the profile's
    `Dockerfile` on a GitHub-hosted runner and publishes it (or run it by hand). Its run on the
    install's own merge fails, publishing to the placeholder; this one is the first that counts. On
    a package's first publish, GHCR can refuse the tag (`error from registry: denied`) in the
@@ -937,7 +945,12 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    (`factory-pool-<repository>-prod`, on the host that runs its production). Through the API, an
    update to a group replaces its selected-workflows list with the list it sends (an omitted list
    empties it), and one that sends `visibility` empties its repository list: send the whole workflow
-   list and never `visibility` (`bootstrap.py` does).
+   list and never `visibility` (`bootstrap.py` does). A first install runs it twice. The first run is
+   before the install's PR merges, when the image can't exist yet (step 3 builds it after that merge):
+   while the seed's placeholders stand, it creates only the labels and the environments, so they exist
+   before the workflows that name them (a run naming a missing environment creates it unprotected). The
+   second run, with steps 3 to 5 done, adds the runner-group entries, which would otherwise let the
+   workflows run jobs on the runners with someone else's App or image.
 7. **Secrets.** In `factory-writer`: secret `FACTORY_APP_PRIVATE_KEY` and variable
    `FACTORY_APP_CLIENT_ID` (the commands `create_app.py` printed; then delete the key file). In
    `factory-planning`: `FACTORY_DB_READER_PASSWORD` with a planning database, and `FACTORY_SVC_1`..`4`
@@ -1491,6 +1504,10 @@ project's previous version with the release's.
   implement or revise run relies on a call longer than 10 minutes (§ Stack Profiles).
 - **A seed change:** the release's changelog entry names a seed change (a setting, a test's list, a review rule)
   → the migration doesn't apply it, since seeds are the project's: list it for CD, with what to copy.
+- **The planning login's files:** `planning_reader.py`'s generated text changed (`create_role.sql` or
+  `verify_role.sql`) → a project with a planning login reruns its `update` and commits the files through a PR CD
+  reviews: its CI's `check` reports them stale until then (D3 rule 3). The database needs the new
+  `create_role.sql` run only when the release's changelog entry says its statements changed, not its comments.
 - **The runner audit:** a template's runner labels or groups changed → regenerate the audit's expected state
   (Enablement step 12).
 - **Labels, environments and checks:** `bootstrap.py` changed → once the migration's PR merges, run

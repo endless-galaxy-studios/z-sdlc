@@ -468,6 +468,7 @@ class Result(unittest.TestCase):
         self.assertIn("Stopped before production gate G1", body)
         for result, stage in [(stop, "implement"), (self.ok(status="awaiting-approval", gate=""), "execute"),
                               (self.ok(status="awaiting-approval", gate="G0"), "execute"),
+                              (self.ok(status="awaiting-approval", gate="G1\n"), "execute"),
                               (self.ok(gate="G1"), "execute"),
                               (self.ok(status="awaiting-approval", gate="G1", findings=[
                                   {"severity": "major", "location": "a", "summary": "b"}]), "execute")]:
@@ -583,7 +584,7 @@ class Result(unittest.TestCase):
     def test_plan_stage(self):
         guard.check_result(self.plan(), "plan")
         for kw in [{"status": "done"}, {"document": "api/x.py"}, {"document": "docs/../api/x.md"},
-                   {"document": "docs/a`b.md"}, {"deliverable": "15"}, {"deliverable": None},
+                   {"document": "docs/a`b.md"}, {"deliverable": "15"}, {"deliverable": None}, {"deliverable": "D15\n"},
                    {"findings": [{"severity": "major", "location": "a", "summary": "b"}]},
                    {"brief": brief()}, {"orchestrator": {"self_edits": 0, "review_rounds": 1, "agents": [], "facts": 4}}]:
             with self.assertRaises(guard.Refused, msg=json.dumps(kw)):
@@ -627,9 +628,38 @@ class Result(unittest.TestCase):
             guard.check_result(self.plan(brief=brief(False, decisions=[{"choice": "c", "rejected": ""}])), "plan")
 
     def test_brief_paths_are_safe(self):
-        for path in ["a/../b.py", "./a.py", "/etc/passwd", "a`b.py", "a b.py", "a/b.py\n## x", ""]:
-            with self.assertRaisesRegex(guard.Refused, "path", msg=path):
+        for path in ["a/../b.py", "./a.py", "/etc/passwd", "a`b.py", "a/(b)`c.py", "a/b&#96;.py", "a<b>.md", " a.py",
+                     "a.py ", "a  b.py", "a/ b.py", "a /b.py", "a\tb.py", "a.py\n", "a/b.py\n## x", "a//b.py", ""]:
+            with self.assertRaisesRegex(guard.Refused, "path", msg=repr(path)):
                 guard.check_result(self.ok(brief=brief(files=[{"path": path, "role": "r"}])))
+
+    def test_brief_paths_projects_use_render_in_one_code_span(self):
+        # A wiki page named with spaces or an ampersand, a Next.js route group and dynamic segment, an asset variant.
+        paths = ["docs/wiki/Release Notes Draft.md", "docs/wiki/Billing & Invoices.md",
+                 "web/src/app/(shop)/orders/[orderId]/page.tsx", "ios/Assets/icon~ipad@2x.png"]
+        r = self.ok(brief=brief(files=[{"path": p, "role": "r"} for p in paths]))
+        guard.check_result(r)
+        body = self.body(r)
+        for p in paths:
+            line = next(line for line in body.split("\n") if line.startswith(f"- `{p}`"))
+            self.assertEqual(line.count("`"), 2, line)
+
+    def test_the_user_changes_heading_is_the_projects(self):
+        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+                             user_changes="What changes for people")
+        self.assertIn("\n## What changes for people\n", body)
+        self.assertNotIn("for users", body)
+
+    def test_the_footer_says_how_to_ask_for_changes(self):
+        for stage, result in (("implement", self.ok()), ("execute", self.ok()), ("plan", self.plan())):
+            footer = self.body(result, stage).rstrip().split("\n")[-1]
+            self.assertIn("submit a review that requests changes, or comment and add the `factory:revise` label",
+                          footer, stage)
+        # A split's PR and a comparison run's aren't revised.
+        footer = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+                               revisable=False).rstrip().split("\n")[-1]
+        self.assertEqual(footer, "<sub>Opened by the factory, which never merges. It doesn't revise this PR: push "
+                                 "fixes yourself or close it.</sub>")
 
     def test_word_limit(self):
         # Inside every field cap, but far past the word budget.
@@ -908,6 +938,19 @@ class FocusRules(unittest.TestCase):
         # read_focus_rules() raises on a broken rule in this repository's factory.json, so CI fails on the PR
         # that adds one, before any publish job reads it.
         self.assertIsInstance(guard.read_focus_rules(), list)
+        # The same for the PR body's heading over what changes for the people the product serves.
+        self.assertIsInstance(guard.read_user_changes_heading(), str)
+
+    def test_the_user_changes_heading(self):
+        self.assertEqual(guard.user_changes_heading({}), "What changes for users")
+        self.assertEqual(guard.focus_rules({"review": {"user_changes_heading": "What changes for people", "focus": []}}),
+                         [])
+        for good in ("What changes for people", "Was sich für Gäste ändert", "Changes (for staff & guests)"):
+            self.assertEqual(guard.user_changes_heading({"review": {"user_changes_heading": good}}), good)
+        for bad in ("", "x", " What", "What ", "What  changes", "## What", "What `x`", "*What*", "What\nchanges",
+                    "[What](https://x)", "<b>What</b>", "x" * 61, 5, None):
+            with self.assertRaisesRegex(guard.Refused, "user_changes_heading", msg=repr(bad)):
+                guard.user_changes_heading({"review": {"user_changes_heading": bad}})
 
     def test_the_projects_line_regexes_finish_on_long_lines(self):
         # Line regexes read whole lines with no timeout, and a diff line can be most of MAX_DIFF_BYTES, so one that
@@ -1064,6 +1107,9 @@ class FocusRendering(unittest.TestCase):
         line = self.body([(focus(MIGRATION)[0], [(forged, "")])])
         self.assertIn(r"app\/migrations\/a\[U\+000A\]  \- \*\*Money\*\* \(x\)\: \`app\/fees\.py\`", line)
         self.assertNotIn("`app/fees.py`", line)
+        # A final line break is shown too, never left inside a code span.
+        line = self.body([(focus(MIGRATION)[0], [("app/migrations/0001_x.py\n", "")])])
+        self.assertIn(r"app\/migrations\/0001\_x\.py\[U\+000A\]", line)
 
     def test_a_rule_above_the_agents_rating_leads_the_risk_line(self):
         migration, env = focus(MIGRATION)[0], focus(ENV)[0]
@@ -1314,6 +1360,38 @@ class FocusDiffs(unittest.TestCase):
         self.assertNotIn("app/later.py", body)
         # The gate stop's comment gets this segment's alone.
         self.assertEqual(segment, "- **Environment read** (medium risk: a setting production needs): `app/views.py`\n")
+
+    def test_main_counts_a_name_with_spaces_once_and_renders_the_projects_heading(self):
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("docs/wiki/Release Notes Draft.md", "page\n")
+        self.commit("agent")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        settings = json.dumps({"review": {"focus": [], "user_changes_heading": "What changes for people"}})
+        body, _ = self.publish(self.base, "implement", Result().ok(), settings=settings)
+        self.assertIn("files changed: 1", body)
+        self.assertIn("\n## What changes for people\n", body)
+        self.assertIn("comment and add the `factory:revise` label", body)
+
+    def test_main_reads_a_bracketed_route_folder_literally(self):
+        # A Next.js dynamic segment is a glob to git unless pathspecs are literal.
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("web/src/app/(shop)/orders/[orderId]/page.tsx", "const key = os.environ.KEY\n")
+        self.commit("agent")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        body, _ = self.publish(self.base, "implement", Result().ok())
+        flagged = next(line for line in body.split("\n") if "**Environment read**" in line)
+        self.assertIn("orderId", flagged)
+
+    def test_main_publishes_with_the_default_heading_when_the_settings_dont_load(self):
+        self.agent_adds_a_migration()
+        settings = json.dumps({"review": {"focus": [], "user_changes_heading": "## What"}})
+        body, _ = self.publish(self.base, "implement", Result().ok(), settings=settings)
+        self.assertIn("\n## What changes for users\n", body)
+
+    def test_main_says_a_comparison_run_is_not_revised(self):
+        self.agent_adds_a_migration()
+        body, _ = self.publish(self.base, "implement", Result().ok(), env={"COMPARE": "opus"})
+        self.assertIn("It doesn't revise this PR: push fixes yourself or close it.", body)
 
     def test_main_continued_segment_with_nothing_flagged_says_so(self):
         run("git", "switch", "-q", "-c", "agent", cwd=self.src)

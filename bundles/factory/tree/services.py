@@ -62,7 +62,7 @@ def load(path):
         if not isinstance(s, dict):
             raise Invalid("each service must be an object")
         name = s.get("name")
-        if not isinstance(name, str) or not NAME.match(name) or name in names:
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name in names:
             raise Invalid(f"bad or duplicate service name {name!r}")
         names.add(name)
         where = f"service {name}"
@@ -87,25 +87,28 @@ def load(path):
             raise Invalid(f"{where}: an execution stage's service must be attach mcp (Bash runs agent-written code)")
         if "tools" in s or execution:
             tools = s.get("tools")
-            if not isinstance(tools, list) or not tools or not all(isinstance(t, str) and TOOL.match(t) for t in tools) \
+            if not isinstance(tools, list) or not tools or not all(isinstance(t, str) and TOOL.fullmatch(t) for t in tools) \
                     or len(set(tools)) != len(tools):
                 raise Invalid(f"{where}: tools must be a non-empty list of distinct tool names"
                               f"{' (required for an execution stage)' if execution else ''}")
         if s.get("attach") == "env":
             domains = s.get("domains")
-            if not isinstance(domains, list) or not domains or not all(isinstance(d, str) and HOST.match(d) for d in domains):
+            if not isinstance(domains, list) or not domains or not all(isinstance(d, str) and HOST.fullmatch(d) for d in domains):
                 raise Invalid(f"{where}: domains must be host names (a leading *. is allowed; no bare *)")
             if not isinstance(s.get("auth", ""), str) or len(s.get("auth", "")) > 200:
                 raise Invalid(f"{where}: auth must be a short description of how to send the credential")
         elif s.get("attach") == "mcp":
             url = s.get("url")
-            if not isinstance(url, str) or not re.match(r"^https://[a-z0-9.-]+(:[0-9]+)?(/[\w./-]*)?$", url):
+            if not isinstance(url, str) or not re.fullmatch(r"^https://[a-z0-9.-]+(:[0-9]+)?(/[\w./-]*)?$", url):
                 raise Invalid(f"{where}: url must be an https URL")
             if s.get("header") != "Authorization":
                 raise Invalid(f"{where}: header must be Authorization (fetch drops it on a redirect to another "
                               f"origin; it keeps any other header)")
-            if not isinstance(s.get("prefix", ""), str) or not re.match(r"^[A-Za-z]{0,20} ?$", s.get("prefix", "")):
-                raise Invalid(f"{where}: prefix must be a short scheme such as 'Bearer '")
+            # A scheme word, hyphens inside it allowed (Sentry takes its API tokens as "Sentry-Bearer <token>"),
+            # then one optional space; fullmatch, so a trailing line break can't add a header line.
+            if not isinstance(s.get("prefix", ""), str) \
+                    or not re.fullmatch(r"(?:[A-Za-z](?:[A-Za-z-]{0,18}[A-Za-z])? ?)?", s.get("prefix", "")):
+                raise Invalid(f"{where}: prefix must be a short scheme such as 'Bearer ' or 'Sentry-Bearer '")
         else:
             raise Invalid(f"{where}: attach must be env or mcp")
     return services

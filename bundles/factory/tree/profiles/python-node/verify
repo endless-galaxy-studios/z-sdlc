@@ -55,10 +55,13 @@ for a in "$@"; do
 done
 [ ${#areas[@]} -gt 0 ] || areas=(python node)
 
+# vite build runs with a 4 GB heap, as node-firebase's does: Node's default is a share of the memory it sees,
+# and a large app's build with source maps outgrew it (about 2 GB, on a GitHub-hosted runner). The heap is a
+# limit, not a reservation; the strict tier's slice cap (STRICT_MEMORY_MAX) still bounds every job together.
 command_for() {
   case "$1" in
     python) echo "$syspath && $wrap bash -c 'cd $python_dir && PYTHONSAFEPATH=1 python -m pytest -q'" ;;
-    node) echo "$configs && cd $node_dir && npx --no-install eslint .$eslint && npx --no-install tsc -b && npx --no-install vite build$vite" ;;
+    node) echo "$configs && cd $node_dir && npx --no-install eslint .$eslint && npx --no-install tsc -b && NODE_OPTIONS=--max-old-space-size=4096 npx --no-install vite build$vite" ;;
     probe) echo "$syspath && $wrap bash -c 'cd $python_dir && python manage.py migrate --plan > /dev/null && echo db-ok' && (cd $node_dir && npx --no-install tsc --version) && /usr/local/bin/python3 -I $here/node_configs.py load $node_dir $here/verify.conf && echo probe-ok" ;;
   esac
 }

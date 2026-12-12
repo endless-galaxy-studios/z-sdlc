@@ -20,6 +20,8 @@ Markers are required for any deliberate change to a file `sdlc-migrate` updates 
 | `CLAUDE.md`'s SDLC sections | Yes | Merged from `CLAUDE-SDLC.md` (§2.1e) |
 | Disciplines (`[sdlc-root]/disciplines/*.md`) | Yes, for framework sections | Their framework sections merge from upstream (§2.3), so a change to one is marked. Their project data needs none: the `## Parking Lot` entries and triage markers, `## Project Context`, `## Active Questions`, and the Process Maturity Tracker block |
 | Agent-context-map (`[sdlc-root]/knowledge/agent-context-map.yaml`) | No | Project-specific, not overwritten |
+| A bundle's scripts (the factory's Python and shell) and a skill's `scripts/` | Only for an addition | A change to upstream's own lines has no target to name, so it's drift (§ What Markers Can't Hold) |
+| A bundle's seeds (the factory's `factory.json`, `planning.json`, `services.json`) | No | Written once at install, then the project's: migration never touches them |
 
 A value a framework file leaves for the project to set is the project's by design and needs no mark: a filled `[build command]`-style placeholder (a build, test or start command, a health-check URL), the project's agent name where the framework names a canonical one, a resolved `[PLUGIN: ...]` guard, a knowledge file's `spec_relevant`. Text an adapter plugin writes is the adapter's, under its phrasing contract. Every other difference from upstream is a change, and is marked.
 
@@ -154,15 +156,16 @@ Labels must be descriptive and unique within the file. Use this pattern:
 
 7. **One mark per target.** A target is replaced or removed once in a file. A replacement's block holds the whole of what it replaces; a removal names one target (§ Target Grammar).
 
-8. **A live mark is a whole line.** A mark is a line holding only its comment: `<!-- PROJECT-SECTION-… -->` in Markdown, or `# PROJECT-SECTION-…` in YAML, indented or not. Migration, `sdlc-compliance-auditor` and `sdlc-reviewer` read only those lines, outside code fences. A mark quoted inline in prose, or in a table cell, is text, so a document can describe the marks, as this one does.
+8. **A live mark is a whole line.** A mark is a line holding only its comment: `<!-- PROJECT-SECTION-… -->` in Markdown, or `# PROJECT-SECTION-…` in YAML or a script that comments with `#`, indented or not. Migration, `sdlc-compliance-auditor` and `sdlc-reviewer` read only those lines, outside code fences. A mark quoted inline in prose, or in a table cell, is text, so a document can describe the marks, as this one does.
 
 9. **Inside a whole-file replacement, nothing more is marked.** A file replaced as `` `*` `` is the project's: an entry added, changed or removed in it needs no mark of its own, and a mark inside it is malformed.
 
 ### What Markers Can't Hold
 
-One kind of project edit has no marker form:
+Two kinds of project edit have no marker form:
 
 - **YAML frontmatter.** A comment marker can't sit inside it, so a project's change to a skill's description has nowhere to go.
+- **A change to upstream's lines in a script.** § Target Grammar names Markdown headings and YAML keys, so in a bundle's script (the factory's Python and shell) or a skill's `scripts/`, a replacement or removal has no target short of the whole file (`` `*` ``). An addition holds: its `#` mark lines are put back after the upstream line the block followed (`sdlc-migrate` §2.1). A change to upstream's own lines is drift (`sdlc-migrate` §1.2a), decided at each migration's drift gate: take upstream's copy, keep the project's, or re-apply the change by hand to upstream's new copy. A fix every project needs goes upstream instead (the factory's goes straight into z-sdlc's bundle), and what one project wants done differently is a setting where the bundle has one (the factory's `factory.json`), or a request upstream for one.
 
 **Table rows** the project adds are an addition block inside the table, its start and end lines between rows. Agents read the source, where the rows hold; a Markdown renderer shows the table split at the marks, which framework files accept. Migration puts the block back after the same upstream row it followed, else at the end of the table. Changing or removing an upstream row is marked by replacing the section the table is in.
 

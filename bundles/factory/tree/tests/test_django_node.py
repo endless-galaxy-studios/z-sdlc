@@ -255,7 +255,7 @@ class Verify(Repo):
                                       " && node_modules/.bin/eslint . --config eslint.config.js"
                                       " && node_modules/.bin/tsc --noEmit"
                                       " && node_modules/.bin/vitest run --config vite.config.ts"
-                                      " && node_modules/.bin/vite build --config vite.config.ts")
+                                      " && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build --config vite.config.ts")
         self.assertEqual(cmds["web"], f"{py} check web {self.conf} eslint vitest && cd web"
                                       " && node_modules/.bin/eslint . --config eslint.config.mjs"
                                       " && node_modules/.bin/tsc --noEmit"

@@ -119,8 +119,12 @@ jobs:
             echo "id=$mine" >> "$GITHUB_OUTPUT"; echo "Reusing $mine" >> "$GITHUB_STEP_SUMMARY"; exit 0
           fi
           catalog=$(GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/contents/docs/_index.md" -H "Accept: application/vnd.github.raw")
-          next=$(grep -oE '\*\*Next ID:\*\* *D[0-9]+' <<< "$catalog" | grep -oE '[0-9]+$' | head -1)
-          rows=$(grep -oE '^\| *\[?D[0-9]+' <<< "$catalog" | grep -oE '[0-9]+' | sort -n | tail -1)
+          # The catalog's Next ID line in any formatting: "Next ID: **D74**" (the SDLC skills'), "**Next ID:** D74",
+          # "**Next ID**: D74" or plain. Only markup may come before it on its line, so a comment that mentions the line doesn't count.
+          # Neither grep finding nothing ends the step: the rows and the reservations below still set the floor.
+          next=$(grep -ioE '^[[:space:]>*_-]*next id[*_]*:[*_[:space:]]*d[0-9]+' <<< "$catalog" | grep -oE '[0-9]+$' | head -1 || true)
+          [ -n "$next" ] || echo "::warning::docs/_index.md has no Next ID line: reserving past its rows and earlier reservations"
+          rows=$(grep -oE '^\| *\[?D[0-9]+' <<< "$catalog" | grep -oE '[0-9]+' | sort -n | tail -1 || true)
           claimed=$(gh api "repos/$GH_REPO/issues/comments?per_page=100" --paginate \
                     --jq ".[] | $bot | .body | $marker" | sort -n | tail -1)
           n=${next:-1}
@@ -190,7 +194,8 @@ jobs:
         --security-opt systempaths=unconfined
     outputs:
       result: ${{ steps.shorten.outputs.structured_output || steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
-      base: ${{ steps.prepare.outputs.base }}
+      # The base the agent's commits sit on (the package step measures it), which publish checks them from.
+      base: ${{ steps.package.outputs.base || steps.prepare.outputs.base }}
       prepared: ${{ steps.prepare.outcome }}
       packaged: ${{ steps.package.outcome }}
       status: ${{ steps.package.outputs.status }}
@@ -293,13 +298,14 @@ jobs:
             if [ "$restored" = yes ]; then
               commits=$(sed -n 's/^commits=//p' <<< "$state")
               changes=$([ "$(sed -n 's/^patch=//p' <<< "$state")" = yes ] && echo "its uncommitted changes" || echo "no uncommitted changes")
-              tree="Your working tree is restored as the earlier run left it: its commits ($commits) and $changes, on $base. main may have moved past that base; .claude/, CLAUDE.md and CODEOWNERS are main's."
+              tree="Your working tree is restored as the earlier run left it: its commits ($commits) and $changes, on $base. main may have moved past that base; .claude/, CLAUDE.md and CODEOWNERS are main's. To build on the newer main ($main, the local branch $DEFAULT_BRANCH), rebase your commits onto it; never merge it into them: the publish check refuses a merge commit."
             fi
             echo "Resume the previous session: yes; work tree restored: $restored $(sed -n 's/^why=//p' <<< "$state")" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Resume the previous session: no" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "main=$main" >> "$GITHUB_OUTPUT"
 
           "$CHECKS/agent_job.sh" issue-context "$base" "$DELIVERABLE"
 
@@ -485,6 +491,8 @@ jobs:
         if: steps.briefcheck.outputs.fix == 'yes'
         continue-on-error: true
         timeout-minutes: 20
+        # No MCP servers: rewriting the brief needs none, and the services' credential slots (FACTORY_SVC_n) aren't
+        # in this step's env, which a config naming them would need.
         uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -505,7 +513,7 @@ jobs:
             --setting-sources user,project
             --append-system-prompt "SDLC headless mode: no person is present."
             --json-schema '${{ env.FACTORY_PLAN_SCHEMA }}'
-            --mcp-config ${{ env.FACTORY_MCP_CONFIG }} --strict-mcp-config
+            --strict-mcp-config
             --permission-mode auto --permission-prompts none
             --max-turns 20
 
@@ -515,12 +523,23 @@ jobs:
         shell: bash
         env:
           BASE: ${{ steps.prepare.outputs.base }}
+          MAIN: ${{ steps.prepare.outputs.main }}
           RESULT: ${{ steps.shorten.outputs.structured_output || steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
           SESSION: ${{ steps.resumed.outputs.session_id || steps.fresh.outputs.session_id }}
         run: |
           set -euo pipefail
           # Nothing the agent started may outlive its step, and git runs only on a repository that checks out.
           "$CHECKS/agent_job.sh" quiesce
+          # A restart begins on the earlier run's base. An agent that moved its work onto this run's main
+          # builds on main, and its commits since the old base would carry main's own (resume_state.py base).
+          # Publish checks out this base and runs its guard from it, with the writer's credentials: only this
+          # run's main may replace the restored base, which the script promises and this line holds it to.
+          measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
+          if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" = "$MAIN" ] && [ "$MAIN" != "$BASE" ]; then
+            echo "The work sits on main ($MAIN), not on the restored base ($BASE): main is its base." >> "$GITHUB_STEP_SUMMARY"
+            BASE=$MAIN
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           printf '%s' "$RESULT" | jq -e '
             (.status | IN("awaiting-approval", "split", "escalated", "needs-input", "rescope", "failed"))
             and ([.reason, .title, .document, .deliverable, .notes] | all(type == "string")) and (.brief | type == "object")
@@ -595,6 +614,7 @@ jobs:
           OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           GHTOKEN: ${{ github.token }}
           BASE: ${{ steps.prepare.outputs.base }}
+          MAIN: ${{ steps.prepare.outputs.main }}
         run: |
           "$CHECKS/agent_job.sh" lost planning
           # The run is still resumable, like a stop for a question: keep its session and, once the repository
@@ -607,6 +627,9 @@ jobs:
             install -d -m 700 "$RUNNER_TEMP/session"
             cp "$session" "$RUNNER_TEMP/session/session.jsonl"
             if "$CHECKS/git_guard.sh" "$CHECKS/git-hooks.sha256" > /dev/null 2>&1; then
+              # Saved from the base its commits sit on, as the package step measures it, or restore refuses them.
+              measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
+              if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" = "$MAIN" ]; then BASE=$MAIN; fi
               /usr/local/bin/python3 -I "$CHECKS/resume_state.py" save "$RUNNER_TEMP/session" "$BASE" >> "$GITHUB_STEP_SUMMARY" || true
             fi
             echo "resumable=yes" >> "$GITHUB_OUTPUT"

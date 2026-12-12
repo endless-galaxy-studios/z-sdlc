@@ -5,7 +5,11 @@
     python3 .github/factory/bootstrap.py --apply    also create what it can, then report
 
 It applies only the factory's labels, its environments (deployable from the default branch only, with
-production's required reviewer) and this repository's entries in the runner groups. It reports and never sets
+production's required reviewer) and this repository's entries in the runner groups. The labels and environments
+apply at once; the runner-group entries wait until factory.json names the project's own App, image and echo
+service, since they let the factory's workflows run jobs on the runners. A first install runs --apply before its
+pull request merges, so the environments exist before the workflows that name them, and again once the image is
+pinned. It reports and never sets
 secrets and variables (their values are CD's), the App's install and permissions, CODEOWNERS and the default
 branch's rules (security configuration stays CD's). It writes only what differs, so it is safe to run again.
 It runs as the gh login: the runner groups and the App check need an organization admin's token (admin:org),
@@ -109,6 +113,7 @@ def fnmatch_regex(pattern):
 class Bootstrap:
     def __init__(self, api, root, repo, apply, reviewer=None):
         self.api, self.root, self.repo, self.apply, self.reviewer = api, pathlib.Path(root), repo, apply, reviewer
+        self.apply_groups = apply  # the runner-group entries: until the settings are filled, reported only
         self.owner, self.name = repo.split("/", 1)
         self.rows, self.failed = [], 0
         factory = self.root / ".github" / "factory"
@@ -170,10 +175,13 @@ class Bootstrap:
         self.merge_settings = {k: info.get(k) for k in ("allow_merge_commit", "allow_squash_merge", "allow_rebase_merge")}
         self.org = (info.get("owner") or {}).get("type") == "Organization"
         if not self.check_settings() and self.apply:
-            # The labels and runner-group entries would work, but a factory with someone else's App or image
-            # wouldn't: fill factory.json first, so the setup is applied once, whole.
-            self.apply = False
-            self.note("problem", "settings", "nothing applied: fill the settings above, run render.py, then --apply")
+            # The labels and environments only label and protect, so they go in now: a first install needs its
+            # environments before its install merges (a run naming a missing environment creates it unprotected),
+            # and its image is only built after. The runner-group entries let the workflows run jobs on the
+            # runners, with someone else's App or image while the seed's placeholders stand: they wait.
+            self.apply_groups = False
+            self.note("problem", "settings", "runner groups not applied: fill the settings above, run render.py, "
+                      "then --apply again")
         self.check_browser_stages()
         self.check_root_package_json()
         self.check_labels()
@@ -418,7 +426,7 @@ class Bootstrap:
         base = f"orgs/{self.owner}/actions/runner-groups"
         if group is None:
             what = f"{len(refs)} workflows" if by_workflow else "any of its workflows"
-            if not self.apply:
+            if not self.apply_groups:
                 self.note("missing", section, f"the group itself (selected repositories, {what})")
                 return
             status, group = self.api("POST", base, {"name": name, "visibility": "selected",
@@ -443,10 +451,10 @@ class Bootstrap:
             return
         repo_ids = [r["id"] for r in repos]
         if self.repo_id not in repo_ids:
-            if self.apply and self.write(section, f"add {self.name}", "PUT", f"{base}/{gid}/repositories/{self.repo_id}"):
+            if self.apply_groups and self.write(section, f"add {self.name}", "PUT", f"{base}/{gid}/repositories/{self.repo_id}"):
                 self.note("added", section, f"repository {self.name}")
                 repo_ids.append(self.repo_id)
-            elif not self.apply:
+            elif not self.apply_groups:
                 self.note("missing", section, f"repository {self.name}")
         if not by_workflow:
             if group.get("restricted_to_workflows"):
@@ -474,7 +482,7 @@ class Bootstrap:
         if not missing:
             self.note("ok", section, f"{self.name} and its {len(refs)} workflow{'s' if len(refs) != 1 else ''}")
             return
-        if not self.apply:
+        if not self.apply_groups:
             for r in missing:
                 self.note("missing", section, f"workflow {r.removeprefix(prefix)}")
             return

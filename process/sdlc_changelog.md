@@ -37,6 +37,417 @@ Each entry contains:
 
 ---
 
+## 2026-12-12: The factory imported from the incubator (d0fcca2..14576f0): this release's fixes handed back
+
+**Origin:** The incubator took z-sdlc's factory changes since its #156 in its PR #157, merged by CD.
+
+**What happened:**
+- `--to-incubator` wrote z-sdlc's 11 newer files into the incubator, along with its re-rendered `factory-plan.yml`.
+  These are bundle code, tests and `factory.md`, from the 2026-12-11 and 2026-12-12 entries above.
+- Its render check, workflow policy and 1161 factory tests passed locally.
+- CI's workflow policy job, which runs those tests, hit its 5-minute limit. It had been doing so on the incubator's
+  `main` since #156. The PR gave the job 15 minutes, and every check passed.
+
+**Changes made:**
+
+1. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to the incubator's merge of #157,
+   `14576f0`. Every bundle file is in sync, and no bundle code or seed changed.
+
+**Rationale:** The incubator's next factory change builds on these fixes instead of reading them as conflicts.
+
+---
+
+## 2026-12-12: The IDs an agent writes are matched whole
+
+**Origin:** The same trailing line-break check as the entry below, on the values an agent writes. CD's go,
+2026-12-12.
+
+**What happened:**
+- The publish guard checked a document result's deliverable ID and an execution's gate ID with `match` on patterns
+  ending in `$`, so `D15` or `G1` followed by a line break passed.
+- A follow-up's ID was already safe: it must also equal `F<n>`.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:** `fullmatch` for `DELIVERABLE`, `GATE_ID` and `FOLLOW_UP_ID`.
+2. **`bundles/factory/tree/tests/test_implement_guard.py`:** a deliverable and a gate ID ending in a line break are
+   refused. Both fail on the old code.
+
+**Project action:** None.
+
+**Rationale:** Patch: stricter checks within the existing contract. No `[contract-change]`.
+
+---
+
+## 2026-12-12: Each services.json value and shown path is matched whole
+
+**Origin:** Found while fixing `services.py`'s `prefix` (the 2026-12-11 entry). CD's go, 2026-12-12.
+
+**What happened:**
+- `services.py` checked a service's `name`, `tools`, `domains` and MCP `url` with patterns ending in `$`, through
+  `match`. `$` also matches before a final line break, so each value passed with one.
+- The guard's `SAFE_PATH` did the same for a path it shows, which then rendered as a code span holding the break.
+- `services.json` is CODEOWNERS-reviewed, so the risk was small.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/services.py`:** `fullmatch` for `name`, `tools`, `domains` and `url`.
+2. **`bundles/factory/tree/implement_guard.py`:**
+   - `SAFE_PATH.fullmatch` for a document result's path and for a shown path;
+   - a shown path ending in a line break is shown as text, with the break as `[U+000A]`;
+   - a document path ending in a line break was already refused, since it doesn't end in `.md`.
+3. **Tests:**
+   - `test_services.py` gains `WholeValues`;
+   - `test_implement_guard.py`'s odd-path test gains a final line break;
+   - each fails on the old code.
+
+**Project action:** None, unless a project's `services.json` has a value ending in a line break, which it now
+refuses.
+
+**Rationale:** Patch: stricter checks within the existing contract. No `[contract-change]`.
+
+---
+
+## 2026-12-12: In a script, only an addition can be marked
+
+**Origin:** A project's factory report (runbook § 3.5): `project-section-markers.md` gives no target for a `replaces`
+mark in a Python file, so its stopgaps in the factory's code had nothing to name. CD's go, 2026-12-12, to write
+down how scripts are handled rather than design a grammar for them.
+
+**What happened:**
+- § Target Grammar names Markdown headings and YAML keys only.
+- `sdlc-migrate` §2.1 keeps every addition block in a file it copies directly, after the upstream line it followed.
+  That includes a bundle's scripts and a skill's `scripts/`, whose `#` comments take the same mark lines as YAML.
+- But a replacement or removal in a script has no target short of the whole file. Neither the markers doc nor
+  `sdlc-migrate` said what a project's change to upstream's lines there is, and migrate named only frontmatter as
+  unmarkable.
+
+**Changes made:**
+
+1. **`process/project-section-markers.md`:**
+   - § When Markers Are Needed gains two rows:
+     - a bundle's scripts and a skill's scripts take marks only for an addition, and a change to upstream's lines
+       is drift;
+     - a bundle's seeds are the project's, and migration never touches them.
+   - § What Markers Can't Hold adds a change to upstream's lines in a script. It's drift, decided at the drift gate.
+     A change every project needs goes upstream, and one a single project wants is a setting, or a request upstream
+     for one.
+   - Rule 8 names a script that comments with `#` beside YAML.
+2. **`skills/sdlc-migrate/SKILL.md`:**
+   - §1.2a's drift gate and §2.1c's unmarkable customizations name a script's upstream lines beside frontmatter,
+     and offer re-applying the change by hand instead of a mark.
+   - §2.0a's tree bullet says only an addition can be marked in a tree script.
+
+**Project action:** A project that changed upstream's lines in a bundle's script finds that file is drift at the next
+migration. It takes upstream's copy where upstream now has the fix; otherwise it keeps or re-applies its change and
+asks upstream for the fix or a setting.
+
+**Rationale:** Patch: it settles what the rules left unsaid, with no new contract. Workflow templates, which are
+YAML with the renderer's placeholders, aren't covered here. No `[contract-change]`.
+
+---
+
+## 2026-12-12: The proxy's deadline drops the client, not the query
+
+**Origin:** A project's report on its planning database (runbook § 3.5), with a test that showed it. CD's go,
+2026-12-12, for the wording only: a database-side deadline isn't one for every project, so the bundle ships none.
+
+**What happened:**
+- D3 rule 3, `planning-services.sh`'s pgbouncer settings and `create_role.sql`'s header said pgbouncer's
+  `query_timeout` cancels a query after 60 seconds, the deadline the role can't lift.
+- It doesn't. pgbouncer 1.24.1 closes the server connection without a cancel request, and the query runs on in
+  Postgres: the project's test found a `pg_sleep(60)` and a cross-join count still active after the proxy dropped
+  them. Only the database side ends one, through `client_connection_check_interval`, which the role can `SET` away.
+- So no deadline the role can't lift bounds a query's time. What bounds its load is the role's connection limit,
+  since a dropped query keeps its connection while it runs, and `temp_file_limit`.
+
+**Changes made:**
+
+1. **`process/factory.md`:**
+   - D3 rule 3's deadline bullet says what the proxy's deadlines do and don't, what ends a query on the database
+     side, and what bounds its load.
+   - D3's Costs line on load says a dropped query runs on.
+   - § After migrating gains "The planning login's files". A release that changes `planning_reader.py`'s generated
+     text has a project rerun `update` and commit the files, since its CI's `check` reports them stale. The database
+     needs the new `create_role.sql` only when its statements changed.
+2. **`bundles/factory/tree/planning-services.sh`:** the pgbouncer settings' comment.
+3. **`bundles/factory/tree/planning_reader.py`:** `create_role.sql`'s settings comment. Its statements are unchanged.
+
+**Project action:** A project with a planning login reruns `planning_reader.py update` and commits the regenerated
+`create_role.sql`, where one comment changed, through a PR CD reviews. Its CI's `check` reports the file stale until
+then. The database needs nothing.
+
+**Rationale:** Patch: documentation and a generated comment. A project reading the old words believed a runaway query
+ended at 60 seconds. No `[contract-change]`.
+
+---
+
+## 2026-12-12: A plan that releases can be revised
+
+**Origin:** Found while fixing the 2026-12-11 entry's guards. CD's go, 2026-12-12.
+
+**What happened:**
+- **A revision of a plan with a release gate was always refused.**
+  - A plan run's publish reads factory.json's `release.branch` and checks the plan's gates against it.
+  - `revise_doc_guard.py` passed no release branch, so every release gate read as "this project's production
+    doesn't follow a release branch".
+  - So CD's first request for changes on such a plan ended the revision with nothing pushed.
+- **A revised plan's PR lost its release line.** The guard never read the plan's Release section, so the
+  re-rendered description dropped "This plan releases", which CD approves the plan by.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/revise_doc_guard.py`:** a plan's gates and Release section are read as a plan run's
+   publish reads them: `read_release_branch()` for `plan_gate_lines`, and `release_line` for the PR body. A plan
+   with either in a project without a release branch is refused at revision as it is at publish.
+2. **`bundles/factory/tree/tests/test_revise_doc_guard.py`:** the guard can run in the test's own process with a
+   factory.json it writes (`run_with_settings`). New: a revised plan with a release gate, then with a Release
+   section, each accepted with a release branch, rendered, and refused without one. It fails on the old code.
+
+**Rationale:** Patch: a fix, with no new setting or contract. No `[contract-change]`.
+
+---
+
+## 2026-12-11: What a project's first real factory runs refused: spaced and bracketed file names, Next ID's other forms, a hyphenated scheme, the PR's own words
+
+**Origin:** A project's first real factory runs on the bundle at v3.3.0 (runbook § 3.5). CD's go for each, 2026-12-11.
+Its report on the planning database's deadline on an MCP route isn't here: CD's call, 2026-12-12, is that a
+database-side deadline isn't one for every project, so it stays the project's own.
+
+**What happened:**
+- **The publish guard refused a brief naming an ordinary file.** `brief.files` paths had to match `SAFE_PATH`,
+  which has no space and none of `& ( ) [ ] ~`. That refuses an Obsidian wiki page named with spaces, a Next.js route
+  folder (`app/(group)/[id]/page.tsx`) and iOS asset variants. The project's rules make an agent list the wiki pages
+  it updates, so every such run was lost at publish.
+- **The plan stage's claim step ended with exit 1 and no message.**
+  - It read the catalog's `**Next ID:** D74` form only, under `set -o pipefail`, so `grep` finding nothing ended
+    the step before its fallback.
+  - The SDLC skills and `sdlc-initialize` write `Next ID: **D74**`, so every catalog z-sdlc seeded failed it.
+  - The rows `grep` failed the same way on a catalog with no rows yet.
+- **`services.py` refused Sentry's scheme.** Sentry's hosted MCP takes an API token as
+  `Authorization: Sentry-Bearer <token>`. `prefix` allowed letters only, and `re.match` with `$` also passed a
+  trailing line break.
+- **Every factory PR said "What changes for users".** It's a literal in the guard; a project whose PR template uses
+  its own word couldn't change it.
+- **Also seen:**
+  - **The footer said the factory "doesn't revise PRs yet".** `factory-revise-trigger` revises code, spec and plan
+    PRs, so the PR told CD the opposite of how to ask for changes.
+  - **A changed file named with spaces counted as several.** The guard counted changed files with
+    `git diff --name-only … .split()`, and so did `revise_doc_guard.py`, twice.
+  - **"Shorten the brief" couldn't fill the services' slots.** That step loaded the MCP config, which names the
+    services' `${FACTORY_SVC_n}`, without them in its env.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:**
+   - `BRIEF_PATH`, for `brief.files` only:
+     - each segment is `[A-Za-z0-9_.@+~&()\[\]-]+` with single spaces inside;
+     - it refuses backticks, line breaks, leading, trailing or doubled spaces, and `.` and `..` segments;
+     - the reading list renders each path inside one code span;
+     - `SAFE_PATH` still guards a document result's path and the changed-files list.
+   - `review.user_changes_heading`:
+     - `focus_rules` accepts the key;
+     - `user_changes_heading()` checks it: one plain line of 2 to 60 letters, digits, single spaces and plain
+       punctuation;
+     - `pr_body` renders it, and a publish that can't read it uses the default (`publish_user_changes_heading`).
+   - The footer:
+     - it says how to ask for a revision (a review requesting changes, or a comment and `factory:revise`);
+     - a split's PR and a comparison run's (`COMPARE`), which the trigger doesn't revise, say it doesn't revise them.
+   - The changed-file count reads `git diff -z`.
+2. **`bundles/factory/tree/revise_doc_guard.py`:** both of its path lists read `-z`, and it renders the project's
+   heading.
+3. **`bundles/factory/tree/services.py`:**
+   - `prefix` is a scheme word, with hyphens inside it, then one optional space (`fullmatch`, 20 characters at most);
+   - a lone space, a trailing hyphen and a line break are refused.
+4. **`bundles/factory/tree/templates/factory-plan.yml`:**
+   - The claim step:
+     - it reads the Next ID line in any formatting, with only markup before it on its line, so a comment that
+       mentions the line doesn't count;
+     - neither `grep` finding nothing ends the step;
+     - a catalog with no Next ID line gets a warning, and the rows and reservations still set the floor.
+   - "Shorten the brief" runs with no MCP servers (`--strict-mcp-config` alone), since rewriting the brief needs
+     none.
+5. **`bundles/factory/seed/factory.json`:** `review.user_changes_heading` with the default, and the `review` `_doc`
+   says what it's for.
+6. **`.claude/skills/zsdlc-import-factory/import.json`:** `review.user_changes_heading` is an optional setting.
+7. **`process/factory.md`:**
+   - the reservation line names the Next ID forms;
+   - D3 rule 4 names the MCP scheme;
+   - § Where to look gains "The PR's own words".
+8. **Tests:**
+   - `test_implement_guard.py`: the paths, rendering, heading, footer, spaced-name count and comparison-run cases,
+     and a bracketed route folder read literally by a line rule;
+   - `test_revise_doc_guard.py`: the spaced-name count;
+   - `test_services.py`: `Prefix`;
+   - `test_plan_workflow.py`, new: it runs the claim step with a stand-in `gh` over every Next ID form, a comment
+     naming the line, no rows and no line. It also checks that every step loading the services' MCP config holds
+     their slots.
+   - Each of the new tests fails on the old code.
+
+**Project action:**
+- A project that patched any of these (`PROJECT-SECTION` stopgaps in `implement_guard.py`, `services.py` or its
+  catalog's Next ID form) drops its patch at the migration that brings this.
+- A project whose PR template renames "What changes for users" sets `review.user_changes_heading` to the same words.
+
+**Rationale:** Minor: a new optional setting (`review.user_changes_heading`); the rest are fixes. Each refusal cost a
+whole agent run, and the claim step's refused every catalog the framework itself seeds. No `[contract-change]`.
+
+---
+
+## 2026-12-08: The factory imported from the incubator (00e091a..d0fcca2): v2.9.7 to v3.3.0 and master handed back
+
+**Origin:** The incubator took z-sdlc's factory changes since v2.9.6 in its PR #156, merged with CD's admin bypass
+on CD's request.
+
+**What happened:** z-sdlc had run ahead of the incubator by 54 files: bundle code, the three stage skills,
+`factory.md` and the runbook. `--to-incubator` wrote them into the incubator, whose render check, workflow policy
+and factory tests passed. Taking the release also surfaced a gap: the incubator's CODEOWNERS didn't own 25 of the
+build files the guard lists for its stack (the `.env` files, `eslint-suppressions.json`, `vitest.projects.*`,
+`next.config.*` and every package manager's lockfiles and configs). Its CODEOWNERS test, written before the seed's,
+kept its own copy of the list, so it never learned the names added since v2.9.7. The PR added the lines and pointed
+the test at `profile_build_files`, as the seed's test already does. That is § After migrating's CODEOWNERS item doing
+its job.
+
+**Changes made:**
+
+1. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to the incubator's merge of #156,
+   `d0fcca2`. Every bundle file is in sync, and no bundle code or seed changed. The incubator's own CODEOWNERS
+   test changed, and the bundle's seed needs nothing: it already reads the guard's list. The proof passed in
+   the incubator and in an empty project.
+
+**Rationale:** The factory's next change (acting on every reply from CD) starts in the incubator, and it touches
+files z-sdlc had changed. Without the handback, every such edit would read as a conflict on import.
+
+---
+
+## 2026-12-08: A restarted plan run publishes from the base its work sits on
+
+**Origin:** A project that installed the factory bundle: a planning run restarted by CD's reply finished its plan, and
+publish refused it. CD's go to send the fix upstream, 2026-12-08; z-sdlc's review added the check that holds the
+measured base to main, the restart prompt's rebase line and the merge test, with CD's go to merge.
+
+**What happened:** A restart checks the earlier run's saved commits out on that run's base, and the prompt says main
+may have moved past it. Main had: the plan needed code merged since, so the agent rebased its work onto the main the
+restart had checked out. The package step still bundled "commits since the restored base", which now included main's
+own merges, and the publish guard, checking from that base, refused the merges. The plan itself was clean: the same
+guard accepted it from main. The "lost" step has the same gap: it saves the work tree from the restored base, so a
+restart after that kill would refuse to restore it.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/resume_state.py`:** a `base <base> <main>` command prints the base the agent's commits sit
+   on: main when HEAD is on it and it is newer than the restored base, otherwise the restored base. Only those two
+   can come out, both recorded before the agent ran.
+2. **`bundles/factory/tree/templates/factory-plan.yml`:**
+   - prepare outputs the main it checked out;
+   - the package step measures the base after `quiesce` (so after `git_guard.sh`), bundles and saves from it, and
+     outputs it; the job's `base` output, which publish checks out and guards from, is the measured one;
+   - the "lost" step saves from the measured base too;
+   - both steps take the measured base only when it is this run's main, not any commit the script prints: publish
+     runs its guard from that base with the writer's credentials, so the workflow itself says what may reach it;
+   - a restored run's prompt says to build on the newer main by rebasing onto it, never by merging it in, since the
+     publish guard refuses a merge commit whichever base it checks from.
+3. **`bundles/factory/tree/tests/test_resume_state.py`:** `WorkBase`: work left on the restored base keeps it; work
+   rebased onto main is measured from main, publish's guard takes it from there and refuses it from the restored base;
+   such work saves for a restore that takes it; work with main merged in is measured from main and still refused from
+   either base; a fresh run and a HEAD off main keep the base; bad input prints none.
+
+**Rationale:** Patch: a fix within the existing resume contract. The base was a remembered value that could go stale;
+the work's own history says which base it sits on, so it is measured when the work is packed. No `[contract-change]`.
+
+---
+
+## 2026-12-07: A first install's environments before its merge, and a 4 GB heap for every Vite build
+
+**Origin:** A project installing the factory, on its first install (runbook § 3.3) and in its own CI. CD's go for both,
+2026-12-07.
+
+**What happened:**
+- **A first install couldn't follow both orders.** Runbook § 3.3 item 7 says the environments must exist before the
+  workflows that name them, since a run naming a missing environment creates it unprotected. But
+  `bootstrap.py --apply` applied nothing while `factory.json` held the seed's placeholders. One of those, the image's
+  digest, only exists after `factory-image` runs, and that run needs the workflows on the default branch. The project
+  created its two environments by hand, with the script's own two API calls, before merging.
+- **A Vite build ran out of Node's heap.** The project's front end died in `vite build` on a GitHub-hosted runner, at
+  about 2 GB with source maps on. That is Node's default there: a share of the memory it sees. Its CI now sets
+  `NODE_OPTIONS=--max-old-space-size=4096`. `django-node`'s verify ran the same build with the default heap, as did
+  `python-node`'s and `dotnet-node`'s; `node-firebase`'s already set 4096.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/bootstrap.py`:**
+   - while the placeholders stand, `--apply` still creates the labels and the environments;
+   - it holds back only the runner-group entries, which would let the workflows run jobs on the runners with someone
+     else's App or image, and says so ("runner groups not applied");
+   - its docstring gives a first install's two runs.
+2. **`bundles/factory/tree/tests/test_bootstrap.py`:** the placeholder test becomes
+   `test_the_seeds_placeholders_hold_back_only_the_runner_groups`:
+   - the first run creates the labels and environments and writes nothing to a runner group;
+   - once the settings are filled, a second run writes only the runner-group entries.
+3. **`process/factory.md` Enablement:**
+   - the lead says what `--apply` does with placeholders;
+   - step 3 runs step 6's first run before its merge;
+   - step 6 gives a first install's two runs, and why each waits where it does.
+4. **`process/factory-runbook.md` § 3.3:**
+   - item 2 starts with step 6's first run, from the install's branch before its PR merges, which exits 1; the
+     merge waits until its environment rows read `created` or `ok` and none reads `failed`;
+   - item 3 is the second run, once the App, image and echo settings are filled;
+   - item 7 points to item 2's run;
+   - no item is renumbered.
+5. **`bundles/factory/tree/profiles/{django-node,python-node,dotnet-node}/verify`:**
+   - `vite build` runs with `NODE_OPTIONS=--max-old-space-size=4096`, as `node-firebase`'s does, with a comment on why;
+   - the heap is a limit, not a reservation, but three such builds at once on the strict tier can now pass its shared
+     slice cap (`STRICT_MEMORY_MAX`, 10G by default) together, as `node-firebase`'s already could. The kernel then
+     kills one, which fails that job as Node's own heap error would;
+   - `next build` keeps Node's default.
+6. **`bundles/factory/seed/factory.json`:** the `_doc` said `bootstrap.py` applies nothing until the placeholders are
+   filled; it now says only the runner-group entries wait.
+7. **`bundles/factory/tree/tests/test_django_node.py`, `tests/test_agent_job.py`:** the printed commands include the
+   heap setting. They fail on the old scripts.
+
+**Project action:**
+- None for the heap: the import brings the new verify.
+- A project already installed has its environments; its next `bootstrap.py` run reports as before.
+
+**Rationale:** Patch: both fix existing steps.
+- The environments only protect, so creating them early costs nothing, and holding them back made a first install
+  either break the runbook's order or create them by hand.
+- A project can't raise the heap itself, because verify calls `vite build` directly, not through the project's
+  scripts.
+
+---
+
+## 2026-12-07: Every ESLint config name in the owned samples, and no project section fenced into CLAUDE.md's SDLC region
+
+**Origin:** Reviewers of a project migrating to v3.3.0: its security reviewer (ESLint's config lookup, read in ESLint's
+source through Context7) and its compliance auditor (its `CLAUDE.md`). CD's go for both, without a release, 2026-12-07.
+
+**What happened:**
+- **The guard's Node samples named two of ESLint's six config files** (`eslint.config.js`, `.mjs`; not `.cjs`, `.ts`,
+  `.mts`, `.cts`). The factory's checks already knew all six, but a project whose CODEOWNERS listed names one by one
+  passed its seeded test with four unowned. ESLint 10 obeys the config nearest each linted file, so an unowned one in
+  a subfolder would govern lint there.
+- **`sdlc-migrate` §2.1e fences the SDLC sections of `CLAUDE.md` from the first to the last.** A project's own section
+  between two of them ended up inside the fence, and read as a deviation at every later migration. CD moved that
+  project's sections out by hand.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:** `NODE_BUILD_FILES` samples all six `eslint.config.*` names.
+2. **`process/factory.md` § Stack Profiles:** the Node bullet says every `eslint.config.*` name is owned at any depth,
+   and why.
+3. **`skills/sdlc-migrate/SKILL.md` §2.1e:**
+   - before writing `SDLC-START` and `SDLC-END`, migration asks CD about each project section between SDLC sections:
+     move it outside the region, or keep it inside as a `PROJECT-SECTION` addition;
+   - a project section an earlier migration already fenced in gets the same question, not a deviation.
+
+**Project action:** a project whose CODEOWNERS lists ESLint config names one by one adds the other four, or
+`eslint.config.*`, when its seeded CODEOWNERS test names them.
+
+**Rationale:** Patch: both strengthen existing contracts. No `[contract-change]`.
+
+---
+
 ## 2026-12-06: `/eli5` explains in plain words through one everyday comparison, and draws on request
 
 **Origin:** CD, 2026-12-06, after a session explained the factory's `sys.path` names guard. Three precise paragraphs
