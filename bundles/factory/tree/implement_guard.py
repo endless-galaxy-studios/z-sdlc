@@ -701,7 +701,7 @@ def check_result(result, stage="implement"):
     if stage in DOC_STAGES:
         document = result.get("document")
         if not isinstance(document, str) or not document.startswith(DOC_PREFIX) or not document.endswith(".md") \
-                or not SAFE_PATH.match(document) or {".", ".."} & set(document.split("/")):
+                or not SAFE_PATH.fullmatch(document) or {".", ".."} & set(document.split("/")):
             raise Refused("a document result needs a docs/*.md path")
         if not isinstance(result.get("deliverable"), str) or not DELIVERABLE.match(result["deliverable"]):
             raise Refused("a document result needs its deliverable ID (Dnn)")
@@ -1066,7 +1066,7 @@ def path_text(path):
     one is cut in the middle."""
     if len(path) > MAX_SHOWN_PATH:
         path = path[:MAX_SHOWN_PATH // 2] + "[...]" + path[-(MAX_SHOWN_PATH // 2):]
-    if SAFE_PATH.match(path):
+    if SAFE_PATH.fullmatch(path):
         return f"`{path}`"
     text = "".join(c if " " <= c <= "~" else f"[U+{ord(c):04X}]" for c in path)
     return PUNCT.sub(r"\\\1", escape(text))

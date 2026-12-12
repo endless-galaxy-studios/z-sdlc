@@ -1106,6 +1106,9 @@ class FocusRendering(unittest.TestCase):
         line = self.body([(focus(MIGRATION)[0], [(forged, "")])])
         self.assertIn(r"app\/migrations\/a\[U\+000A\]  \- \*\*Money\*\* \(x\)\: \`app\/fees\.py\`", line)
         self.assertNotIn("`app/fees.py`", line)
+        # A final line break is shown too, never left inside a code span.
+        line = self.body([(focus(MIGRATION)[0], [("app/migrations/0001_x.py\n", "")])])
+        self.assertIn(r"app\/migrations\/0001\_x\.py\[U\+000A\]", line)
 
     def test_a_rule_above_the_agents_rating_leads_the_risk_line(self):
         migration, env = focus(MIGRATION)[0], focus(ENV)[0]

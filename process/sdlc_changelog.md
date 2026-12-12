@@ -37,6 +37,35 @@ Each entry contains:
 
 ---
 
+## 2026-12-12: Each services.json value and shown path is matched whole
+
+**Origin:** Found while fixing `services.py`'s `prefix` (the 2026-12-11 entry). CD's go, 2026-12-12.
+
+**What happened:**
+- `services.py` checked a service's `name`, `tools`, `domains` and MCP `url` with patterns ending in `$`, through
+  `match`. `$` also matches before a final line break, so each value passed with one.
+- The guard's `SAFE_PATH` did the same for a path it shows, which then rendered as a code span holding the break.
+- `services.json` is CODEOWNERS-reviewed, so the risk was small.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/services.py`:** `fullmatch` for `name`, `tools`, `domains` and `url`.
+2. **`bundles/factory/tree/implement_guard.py`:**
+   - `SAFE_PATH.fullmatch` for a document result's path and for a shown path;
+   - a shown path ending in a line break is shown as text, with the break as `[U+000A]`;
+   - a document path ending in a line break was already refused, since it doesn't end in `.md`.
+3. **Tests:**
+   - `test_services.py` gains `WholeValues`;
+   - `test_implement_guard.py`'s odd-path test gains a final line break;
+   - each fails on the old code.
+
+**Project action:** None, unless a project's `services.json` has a value ending in a line break, which it now
+refuses.
+
+**Rationale:** Patch: stricter checks within the existing contract. No `[contract-change]`.
+
+---
+
 ## 2026-12-12: In a script, only an addition can be marked
 
 **Origin:** A project's factory report (runbook § 3.5): `project-section-markers.md` gives no target for a `replaces`

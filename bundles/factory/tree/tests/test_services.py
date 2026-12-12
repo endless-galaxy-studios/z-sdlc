@@ -95,6 +95,15 @@ class Prefix(unittest.TestCase):
         self.assertEqual(servers["linear"]["headers"], {"Authorization": "Sentry-Bearer ${FACTORY_SVC_2}"})
 
 
+class WholeValues(unittest.TestCase):
+    def test_a_trailing_line_break_is_refused(self):
+        # A pattern ending in $ matches before a final line break: each value is matched whole.
+        for bad in ([dict(ENV, name="sentry\n")], [dict(ENV, domains=["sentry.io\n"])],
+                    [dict(MCP, url="https://mcp.linear.app/mcp\n")], [dict(EXEC, tools=["memory_search\n"])]):
+            with self.assertRaises(svc.Invalid, msg=repr(bad)):
+                load(bad)
+        load([ENV, MCP, EXEC])
+
 class Settings(unittest.TestCase):
     def masks(self, out):
         return {v["name"]: v for v in out["sandbox"]["credentials"]["envVars"]}
