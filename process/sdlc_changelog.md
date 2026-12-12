@@ -37,6 +37,32 @@ Each entry contains:
 
 ---
 
+## 2026-12-12: A plan that releases can be revised
+
+**Origin:** Found while fixing the 2026-12-11 entry's guards. CD's go, 2026-12-12.
+
+**What happened:**
+- **A revision of a plan with a release gate was always refused.**
+  - A plan run's publish reads factory.json's `release.branch` and checks the plan's gates against it.
+  - `revise_doc_guard.py` passed no release branch, so every release gate read as "this project's production
+    doesn't follow a release branch".
+  - So CD's first request for changes on such a plan ended the revision with nothing pushed.
+- **A revised plan's PR lost its release line.** The guard never read the plan's Release section, so the
+  re-rendered description dropped "This plan releases", which CD approves the plan by.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/revise_doc_guard.py`:** a plan's gates and Release section are read as a plan run's
+   publish reads them: `read_release_branch()` for `plan_gate_lines`, and `release_line` for the PR body. A plan
+   with either in a project without a release branch is refused at revision as it is at publish.
+2. **`bundles/factory/tree/tests/test_revise_doc_guard.py`:** the guard can run in the test's own process with a
+   factory.json it writes (`run_with_settings`). New: a revised plan with a release gate, then with a Release
+   section, each accepted with a release branch, rendered, and refused without one. It fails on the old code.
+
+**Rationale:** Patch: a fix, with no new setting or contract. No `[contract-change]`.
+
+---
+
 ## 2026-12-11: What a project's first real factory runs refused: spaced and bracketed file names, Next ID's other forms, a hyphenated scheme, the PR's own words
 
 **Origin:** A project's first real factory runs on the bundle at v3.3.0 (runbook § 3.5). CD's go for each, 2026-12-11.

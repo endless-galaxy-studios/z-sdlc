@@ -75,11 +75,15 @@ def main():
             stats = None
         comment = g.revise_comment({**result, "status": "escalated" if result["status"] == "escalated" else "done"},
                                    revision, limit, run_url, paths, stats)
-        plan_gates = None
+        # The plan's gates and release, read as a plan run's publish reads them, the release branch included.
+        plan_gates, release = None, None
         if stage == "plan" and result["document"].endswith("_plan.md"):
-            plan_gates = g.plan_gate_lines(g.git("show", f"{head}:{result['document']}"), g.read_catalog()) or None
+            plan_text, branch = g.git("show", f"{head}:{result['document']}"), g.read_release_branch()
+            plan_gates = g.plan_gate_lines(plan_text, g.read_catalog(), branch) or None
+            release = g.release_line(plan_text, branch)
         body = g.pr_body({k: v for k, v in result.items() if k not in REVISION_KEYS}, issue, run_url, pr_paths, stage,
-                         stats, present=present, plan_gates=plan_gates, user_changes=g.publish_user_changes_heading())
+                         stats, present=present, plan_gates=plan_gates, release=release,
+                         user_changes=g.publish_user_changes_heading())
     except (g.Refused, ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as e:
         print(f"::error::{stage} revision refused: {e}")
         return 1
