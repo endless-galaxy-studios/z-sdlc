@@ -60,7 +60,7 @@ Posting under several identities would silently break resume, and an agent holdi
    - **stage marker,** first when present: `<!-- factory-stage: <stage> [k=v ...] -->`, meaning "waiting on CD; a reply restarts `<stage>`";
    - **decision record:** `<!-- factory-triage: {...} -->`;
    - **deliverable reservation:** `<!-- factory-id: Dnn -->`, posted by the plan stage's claim job before planning starts (F11 without a push to `main`): the next ID is the highest of the catalog's Next ID (its line in any formatting: `Next ID: **D74**`, `**Next ID:** D74` or plain, with only markup before it on its line), its rows and every earlier reservation, plus one, claimed one at a time across the repository;
-   - **revision count:** `<!-- factory-revise: N -->`, one per revise run (F16: 3 per code PR, 5 per spec or plan PR, then `factory:escalated`).
+   - **revision count:** `<!-- factory-revise: N -->`, one per revise run (F16: a limit of 3 per code PR, 5 per spec or plan PR, which never refuses a revision: one at or past it runs and marks the PR `factory:escalated`; CD, 2026-12-13).
 
    Writer jobs escape `<!--` in agent text and validate every value they write into a marker. Resume reads the leading marker only from comments by the App's bot user, matched by ID (REST has returned its login in different case), and maps stages to workflows through an explicit allowlist. The claim job's reservation scan also counts `github-actions[bot]` reservations from before the switch.
 6. **Resumable questions go on the issue.** A stage that pauses about a PR puts its question on the issue with `pr=<n>` in the marker. Non-resumable notices on a PR (such as F16's escalation) are allowed.
@@ -179,7 +179,7 @@ Agent jobs run on self-hosted runners, and a runner host may also run production
 
 - **`CONTEXT7_API_KEY`:** whether it reaches sandboxed Bash is exercised only in a project that sets the key. It's denied by name either way.
 - **Hooks and settings in a checkout of another branch** (the revise stages check out pull requests' branches): `disableAllHooks` and admin-required sandboxing cover hooks and sandbox loosening. A branch's project skills and `CLAUDE.md` are still agent instructions from that branch.
-- **Ephemeral runners for the strict and planning tiers.** The CI tier's are just-in-time; these tiers' runners keep a workspace between jobs, which every job cleans first.
+- **Ephemeral runners for the strict, planning and general tiers.** The CI tier's are just-in-time; these tiers' runners keep a workspace between jobs, which every job cleans first.
 - **Gaps in the static workflow check** (rule 6). Each needs a workflow edit CD reviews under CODEOWNERS:
   - `--json-schema` and `--mcp-config` values aren't shape-checked, and an `env.*` value written at runtime can carry extra flags;
   - lines a step writes to `$GITHUB_ENV` or `$GITHUB_PATH` aren't checked, and `FACTORY_TOOL_ARGS` can be set by a heredoc, extended after the `tr`, or read from a rewritten `.args` file;
@@ -218,7 +218,7 @@ Spec and plan stages make judgment calls that depend on how the system behaves i
      - revokes from PUBLIC `EXECUTE` on the large-object write functions (`lo_create`, `lo_creat`, `lo_from_bytea`, `lo_put`, `lowrite`, `lo_truncate`, `lo_truncate64`) and `TEMPORARY` on the database, granting back to the app's own roles what they use;
      - sets `temp_file_limit` on the role, which only a superuser can change.
    - **`planning-services.sh` checks this through the proxy before the agent starts.** It refuses a role that can write a table (a column-level grant included), a sequence or a large object, create a temporary table, a schema or an object in a schema, own anything, lift `temp_file_limit`, or that has superuser, role-creating or server-file powers. It names each problem.
-   - **The proxy's deadlines end the agent's wait, not the query.** A role's `statement_timeout` is only a default it can `SET` away. pgbouncer drops a client whose query runs past 60 seconds, and a transaction left idle, or a client left waiting for a connection, after 30. But it closes a running query's server connection without a cancel request, so the query runs on in Postgres (a project's test on pgbouncer 1.24.1, 2026-12-11). Only the database side ends it, through `client_connection_check_interval`, which the role can `SET` away too. So nothing the role can't lift bounds a query's time. What bounds its load is the role's connection limit, since a dropped query keeps its connection while it runs, and `temp_file_limit`.
+   - **The proxy's deadlines end the agent's wait, not the query.** A role's `statement_timeout` is only a default it can `SET` away. pgbouncer drops a client whose query runs past 60 seconds, and a transaction left idle, or a client left waiting for a connection, after 30. But it closes a running query's server connection without a cancel request, so the query runs on in Postgres (a project's test on pgbouncer 1.24.1, 2026-12-11). Only the database side ends it: `client_connection_check_interval`, which the role can `SET` away too, or a watchdog that ends the role's queries past a deadline. So nothing the role can't lift bounds a query's time. What bounds its load is the role's connection limit, since a dropped query keeps its connection while it runs, and `temp_file_limit`. A project that needs a hard deadline adds the watchdog itself (CD, 2026-12-12: not every project needs one, so the bundle doesn't ship it).
    - **The connection limit covers the proxy's pool,** 4 connections per planning job, times the planning runners.
    - **The same rules hold for a database read through a service** (`services.json`, an MCP server such as pgEdge): the role's privileges are the boundary, never the service's read-only mode.
 4. **Services come from a reviewed list.** `.github/factory/services.json` (CODEOWNERS) names each service: its domains, the GitHub secret with its credential, and how the credential attaches. The planning job turns the list into sandbox settings (`credentials.envVars` with `mode: mask`, `injectHosts` set to the service's domains, `network.tlsTerminate`), or into an MCP server entry with its credential in the Authorization header (after its `prefix`, a scheme word such as `Bearer ` or Sentry's `Sentry-Bearer `), its slot masked in the sandbox and its allowed tools (`tools`, or all of the server's) in the settings (D2 rules 9 and 10). Sandboxed commands see a placeholder; the proxy substitutes the real value only on requests to that service. Adding a service is one entry plus one secret, with no workflow edit.
@@ -341,7 +341,7 @@ The factory repeats mistakes nobody tells it about, while CD's corrections alrea
 1. **Report only.** The loop posts one report issue a week and changes nothing. Hygiene PRs wait for a dedicated `improve` guard stage (exact allowlist, its own schema, evidence validated). Skills, agents, process docs and anything code-owned stay CD-applied.
 2. **Metrics at the source.** Every agent job uploads an allowlisted record (stage, status, cost, turns, models, dispatch inputs, how a lost run ended) for at least 30 days. Never agent text. A missing value is unknown, not zero.
 3. **The harvest is code, not an agent.** It runs on a hosted runner with a read-only token, gives every signal a stable id, and caps quoted text, which stays untrusted data.
-4. **Trust.** CD is a person the repository lets push (a permission check), never `author_association`. Factory content counts only from the App's bot user, by ID, in the marker grammar. A failed permission check fails the harvest; it never silently drops CD's signals.
+4. **Trust.** CD is a person the repository lets push (a permission check), never `author_association`, which the workflow token reads as `CONTRIBUTOR` for a private organization member. `factory.json`'s optional `cd.user_id` narrows it to that one person, by numeric ID. `people.py` makes this check for every start and every stage: the label starts (`factory:triage`, `factory:ready-to-plan` and `factory:ready-for-dispatch`, in a job before anything else runs), revise, `factory:go`, `factory:gate-retry` and resume's restart; the `cd` flag on each comment in the issue context, revise's requests and the report-back after a CD gate (R3, CD, 2026-12-13). A start that isn't CD's is refused with a comment, and a label it came from is removed. Factory content counts only from the App's bot user, by ID, in the marker grammar. A failed permission check fails the step or the harvest; it never silently drops CD's signals.
 5. **The analysis holds no write credential and no shell.** It runs `sdlc-audit` improvement mode headless on the strict tier with Read, Grep and Glob only, and returns proposals in a schema: section, route, severity, target, change, why, effect, evidence ids, and the earlier proposal it matches.
 6. **The writer owns the report's structure.** It renders from the schema, escapes every agent string, builds links from the digest only, removes evidence ids the harvest didn't produce, and drops a proposal left with none, saying so. It never drops one silently.
 7. **Fingerprints are the writer's.** A new proposal's fingerprint is a hash of its section, target and title. The agent may only point at a fingerprint the ledger already holds. A renamed section keeps its fingerprints: the framework section is `z-sdlc` (formerly `cc-sdlc`), its fingerprints are still hashed under the old name, and readers accept both values.
@@ -638,7 +638,7 @@ How a code-writing stage proves and verifies a bug a user sees in a web app, whe
 
 ## Labels
 
-Every factory label. D1 rule 1: an issue carries at most one state label.
+Every factory label. D1 rule 1: an issue carries at most one state label. A label that starts work starts it only when CD adds it (D5 rule 4); anyone else's is removed, with a comment.
 
 The factory owns every label starting `factory:`. `bootstrap.py` creates these and reports one in that namespace it doesn't define, which it never removes (removing a label strips it from every issue that has it). A project with the github-provenance bundle keeps them out of its checkpoint label config, and its audit checks them against this table (`[sdlc-root]/process/github-checkpoints.md` § Labels). A new factory label goes in this table and in `bootstrap.py`'s `LABELS` together.
 
@@ -649,13 +649,13 @@ The factory owns every label starting `factory:`. `bootstrap.py` creates these a
 | `factory:ready-to-plan` | triage | Needs a plan. The triage comment names the tier (lite or full). The run stops at a plan or spec PR. |
 | `factory:needs-input` | any stage | Waiting on CD. The question comment carries `<!-- factory-stage: <stage> -->`. CD's reply comment restarts that stage. |
 | `factory:wait` | triage | Doesn't fit now. The comment says what would change that. |
-| `factory:review-capped` | implement or execute | The review cap was hit. A draft PR is parked with an open-findings table. |
+| `factory:review-capped` | implement or execute | The review cap was hit. A draft PR is parked with an open-findings table. A revision CD asks for that succeeds clears it (CD, 2026-12-13). |
 | `factory:advisor` | triage or CD | A property, not a state: planning gets an advisor. Triage sets it when the plan turns on judgment and clears it otherwise; a label CD added always stands. State sweeps leave it alone. |
 | `factory:follow-up` | follow-up filer | A property: filed from a merged plan's checklist. Triage runs, then holds; the App's provenance marker, not the label, decides the hold. |
-| `factory:go` | CD | Releases a held issue (a follow-up or a split part): starts its triaged stage once, then removes itself. Needs write access. |
+| `factory:go` | CD | Releases a held issue (a follow-up or a split part): starts its triaged stage once, then removes itself. Only CD's releases. |
 | `factory:needs-repro` | triage | A property: the code alone didn't confirm this web-app bug, so the reproduce step (D6 rule 8) runs before the plan, and `factory:go` starts it for a held issue. Set only where the project has that step. Triage clears it when it no longer flags the issue, and the step removes it once the bug reproduced or it was blocked; CD removes it to plan without reproducing. |
 | `factory:revise` | CD | On a factory PR: revise it from the review comments since the last revision. A Request-changes review does the same. |
-| `factory:escalated` | revise workflows | The PR had its revise runs (3 for code, 5 for a spec or plan) and CD requested changes again. No more automatic runs; CD decides. |
+| `factory:escalated` | revise workflows, on the PR | A revision reached the PR's revision limit (3 for code, 5 for a spec or plan). Revisions still run, since each is CD's request (CD, 2026-12-13); the label is the alert that CD decides how this PR ends. An install from before had it on the issue; the next revision removes it there. |
 | `factory:gate` | execute or revise | The execution is stopped before a production gate (D4). Its PR's gate run waits for CD's approval in the production environment. |
 | `factory:gate-retry` | CD | On an execution PR: build a fresh gate request and start its gate run, after a failed, rejected or refused gate or a stale request. |
 
@@ -963,7 +963,8 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    checkout's. Then, from a checkout of `main`, for each tier, write a runner
    registration token (`gh api -X POST orgs/<org>/actions/runners/registration-token --jq .token`) to
    `.github/factory/host/reg-token` (mode 600) and run `sudo bash .github/factory/host/setup.sh` (the
-   strict tier) or `sudo TIER=planning bash .github/factory/host/setup.sh` (the planning tier), and
+   strict tier), `sudo TIER=planning bash .github/factory/host/setup.sh` (the planning tier) or
+   `sudo TIER=general bash .github/factory/host/setup.sh` (the general tier, below), and
    `sudo TIER=ci bash .github/factory/host/setup.sh` for the CI tier if the project needs one (step
    10). It creates each tier's user, rootless Docker, firewall and runners, and registers no runner
    whose jobs can reach the host or the LAN. **Root never runs the checkout's files.** The checkout's
@@ -991,12 +992,34 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    first run for a tier is `sudo TIER=<tier> TIER_OWNER=<owner>/<repository> bash
    .github/factory/host/setup.sh`, from that repository's checkout.
 
-   **The shared host's own repository** (CD, 2026-11-06). The strict and planning tiers serve every
+   **The general tier** (CD, 2026-12-13): always-on runners for light jobs, apart from strict's, so they
+   never wait behind implement or revise. A light job has no Bash, takes 45 minutes at most, and needs no
+   environment or services.
+   - **It keeps what D2 asks of strict:** its own locked user (`factory-general`), rootless Docker and
+     capped slice, so no runner user's processes are shared; strict's firewall with no opening (DNS to the
+     resolver, and the public internet); the pinned job container, the job's read-only token, and a
+     workspace each job empties.
+   - **Its runners join `factory-pool`,** and the runner audit's expected state, like strict's.
+   - **Two kinds of runner,** each with a label of its own, so neither takes the other's jobs:
+     `GENERAL_REPLY_RUNNERS` (1 by default) carry `runners.general_replies` and take replies only, so a
+     reply waits only behind another reply; `GENERAL_RUNNERS` (2) carry `runners.general`, for the other
+     light jobs. Setup registers the replies runners first. It refuses either count at 0, a label the two
+     kinds share or another tier uses, and a run that would give a registered runner the other kind's
+     label (remove that runner's registration and run setup again instead).
+   - **To scale it,** raise `GENERAL_RUNNERS` in `host.conf`, which adds runners at the end, and the
+     slice's caps with it (`GENERAL_MEMORY_HIGH`, `GENERAL_MEMORY_MAX` and `GENERAL_CPU_QUOTA`: 4G, 5G and
+     300% by default). Then add the new runners to the audit's expected state.
+   - **Which jobs run there is each template's choice:** the workflow policy has no rule of its own for
+     the general labels, and its agent-job rules hold there as anywhere. Smoke's `general` and
+     `general-replies` jobs prove each kind's isolation, tool policy and credential scan.
+
+   **The shared host's own repository** (CD, 2026-11-06). The strict, planning and general tiers serve every
    project in the organization, so their setup and settings live in a repository of their own, never
    a project's, and that repository owns them. It holds:
    - `.github/factory/host/`;
    - a minimal `.github/factory/factory.json` with only the runner labels and groups setup reads
-     (`runners.strict`, `runners.planning`, `runners.ci` and `runners.groups`);
+     (`runners.strict`, `runners.planning`, `runners.ci` and `runners.groups`; the general tier's
+     labels are the bundle's `defaults.json`'s unless it names others);
    - the host's committed `host.conf`.
 
    A tier's owner is only the source of the host's settings. But setup runs the owner's own default
@@ -1007,8 +1030,8 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    - **has the organization's strongest protection on its default branch,** since whoever can merge
      there gets root on the runner host at the next setup run: a PR with code-owner review, updates
      restricted to admins in pull-request bypass mode, and no force push or deletion;
-   - **takes each z-sdlc release** by copying the bundle's `host/` files at the release's tag, never
-     `host.conf`. Its tiers' setup then runs again from a fresh clone of it.
+   - **takes each z-sdlc release** by copying the bundle's `host/` files and `defaults.json` at the
+     release's tag, never `host.conf`. Its tiers' setup then runs again from a fresh clone of it.
 
    A new project in an organization that already has a host needs nothing here. To move a tier to
    another owner, remove its record (`/etc/factory-runner/tiers/<unit>`), then claim it again with
@@ -1024,8 +1047,8 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    checksum it verifies. z-sdlc bumps it within 30 days of each actions/runner release, because GitHub
    stops sending jobs to older runners. After the release that brings a bump reaches each tier's owner
    (the host repository's copy of `host/` for the shared tiers, a migration for the CI tier's
-   project), run that tier's setup again from a fresh clone of the owner. On the strict and planning
-   tiers it upgrades each idle runner in place: it downloads and checks the new version once, before
+   project), run that tier's setup again from a fresh clone of the owner. On the strict, planning and
+   general tiers it upgrades each idle runner in place: it downloads and checks the new version once, before
    it stops any runner, so a failed download leaves every runner as it was, running. The CI tier's
    runner version is an input of its job image, which setup rebuilds.
 

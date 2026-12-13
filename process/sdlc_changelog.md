@@ -37,6 +37,83 @@ Each entry contains:
 
 ---
 
+## 2026-12-13: every start checks that it's CD's
+
+**Origin:** The design for v4.0.0, Part 1 (R3). F1 made `people.py` the one rule for who counts as CD, but only resume and the stage contexts used it: revise, `factory:go` and `factory:gate-retry` still asked for write access, and the label starts asked nothing beyond "a person".
+
+**What changed:**
+
+1. `process/factory.md` D5 rule 4: `people.py` checks every start: the label starts (in a job before anything else runs), revise, `factory:go`, `factory:gate-retry` and resume's restart. A start that isn't CD's is refused with a comment, and its label removed.
+2. `process/factory.md` § Labels: a label that starts work starts it only when CD adds it; `factory:go`'s row says only CD's releases.
+
+**Rationale:** Once `factory.json` names CD, write access was a second, wider answer to the same question at four of the starts.
+
+---
+
+## 2026-12-13: the revision limit never blocks a revision
+
+**Origin:** The design for v4.0.0, Part 1 (R5). Every revise run is CD's request (a review that requests changes, or the `factory:revise` label from a person), so refusing one past the limit only made CD push the change by hand. CD (2026-12-13): the count stays, a revision past the limit runs, and `factory:escalated` stays as "still important to alert to the review cap being hit".
+
+**What changed:**
+
+1. `skills/sdlc-revise/SKILL.md`: no "make this one count" line, and no "last revision" edge case; `factory:escalated` marks a PR whose revisions reached the limit.
+2. `process/factory.md`: D1 rule 5's revision count and § Labels' `factory:escalated` row: the label is on the PR, and revisions past the limit still run. § Labels' `factory:review-capped` row: a revision CD asks for that succeeds clears it.
+
+**Rationale:** A limit that refuses CD's own requests protects nothing; the label keeps the signal that a PR is taking more rounds than it should.
+
+---
+
+## 2026-12-13: the planning proxy's deadline names the watchdog a project may add
+
+**Origin:** The incubator's copy of `process/factory.md` took the 2026-12-12 entry's wording with one addition, made
+there and never brought back: what ends a query on the database side includes a watchdog a project runs itself.
+
+**Changes made:** `process/factory.md` D3 rule 3's deadline bullet: a watchdog that ends the role's queries past a
+deadline is the other way to end one, and a project that needs a hard deadline adds it itself (CD, 2026-12-12: not
+every project needs one, so the bundle doesn't ship it). The two copies are the same again.
+
+---
+
+## 2026-12-13: the general tier: always-on runners for light jobs
+
+**Origin:** The design for v4.0.0, Part 4. Every agent job ran on the strict tier's fixed runners, which also run implement and revise for up to four hours, so a light job (triage's agent, and the reply classifier to come) waited behind them. CD (2026-12-13): its own always-on, low-resource runners, never strict's and never GitHub-hosted, in every install.
+
+**What changed:**
+
+1. `process/factory.md` § Enablement step 8: a fourth runner-host tier, `TIER=general`. It keeps what D2 asks of strict (its own locked user, rootless Docker and capped slice; strict's firewall with no opening; the pinned container, the read-only token, an emptied workspace), joins `factory-pool` and the runner audit like strict, and has two kinds of runner with a label each: `runners.general_replies` for replies only, `runners.general` for the other light jobs. Setup refuses either count at 0, a label the kinds share or another tier uses, and a run that would relabel a registered runner. Which jobs run there is each template's choice; the workflow policy gains no rule for it. Smoke proves both kinds.
+2. The shared host's repository owns the general tier with strict and planning, and copies `defaults.json` with `host/` at each release, since the general tier's labels are the bundle's defaults.
+3. § Leaves open: ephemeral runners now name the general tier too.
+4. `bundles/factory/seed/host/host.conf`: the general tier's settings (`GENERAL_REPLY_RUNNERS`, `GENERAL_RUNNERS` and the slice's caps), commented out at their defaults.
+
+**Rationale:** Light jobs on runners of their own never wait behind long ones, and a replies runner no other job takes keeps a reply's wait to the replies before it. Keeping strict's isolation, group and audit means the tier adds runners, not a new boundary to review.
+
+---
+
+## 2026-12-13: CD's comments carry `cd: true`; never `author_association`
+
+**Origin:** The design for v4.0.0, foundation F1. On a project that installed the bundle, CD's change request on a plan
+PR was dropped ("no review comments since the last revision"). CD is an organization admin there but a private
+member, and the workflow token reads a private member's comments as `CONTRIBUTOR`. CD, 2026-12-13: check replies
+against CD's user ID, as an optional setting.
+
+**What happened:** the factory's code side (`people.py`, the issue context's `cd` flag, resume, revise's requests, the
+report-back after a CD gate, the improve harvest, and `defaults.json`'s `cd.user_id`) is built in the incubator and
+comes into `bundles/factory/tree/` with the next import. The skills and process doc change here, and the incubator's
+exact copies change with them.
+
+**Changes made:**
+
+1. **`skills/sdlc-triage`, `sdlc-implement`, `sdlc-reproduce`:** the context's comments are
+   `(id, author, cd, created_at, body)`, and CD's comments, the ones that win, are those with `cd: true`. Triage says
+   never to judge CD from a comment's author association. Interactive triage reads CD as the person it works with.
+2. **`skills/sdlc-revise`:** who is in `requests`: whoever the repository lets push, or only `cd.user_id`.
+3. **`process/factory.md`:** the trust rule names `people.py`, `cd.user_id` and every stage that uses the check.
+
+**Rationale:** one rule for who CD is, which holds for a private organization member and can be narrowed to one
+person, instead of a role list the workflow token misreads.
+
+---
+
 ## 2026-12-12: The factory imported from the incubator (d0fcca2..14576f0): this release's fixes handed back
 
 **Origin:** The incubator took z-sdlc's factory changes since its #156 in its PR #157, merged by CD.

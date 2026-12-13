@@ -30,8 +30,8 @@ This skill runs headless in the factory (`.github/workflows/factory-triage.yml`)
 
 - A checkout of this repository at the default branch.
 - The issue context:
-  - **Factory:** the workflow writes a JSON file with `issue` (number, title, body, author, labels, state, url), `comments` (author, author_association, created_at, body, oldest first) and `related_open_issues` (number, title, labels). Read it.
-  - **Interactive:** fetch the same data read-only: `gh issue view <n> --json number,title,body,author,labels,state,url,comments` (each comment carries `authorAssociation` and `createdAt`) and `gh issue list --state open --limit 100 --json number,title,labels`. Never comment on, label or edit the issue.
+  - **Factory:** the workflow writes a JSON file with `issue` (number, title, body, author, labels, state, url), `comments` (id, author, cd, created_at, body, oldest first; `cd` is true for CD's comments) and `related_open_issues` (number, title, labels). Read it.
+  - **Interactive:** fetch the same data read-only: `gh issue view <n> --json number,title,body,author,labels,state,url,comments` and `gh issue list --state open --limit 100 --json number,title,labels`. CD's comments are those by the person you are working with, or by whom they name. Never comment on, label or edit the issue.
 
 ## Steps
 
@@ -39,7 +39,7 @@ This skill runs headless in the factory (`.github/workflows/factory-triage.yml`)
 
 Read the title, body, every comment in order, and the labels.
 
-- **CD's comments win.** A later comment from OWNER, MEMBER or COLLABORATOR (never the Actions bot) overrides the original text. It may narrow scope, answer an earlier question, or change direction. These are the same roles whose replies restart triage.
+- **CD's comments win.** A later comment of CD's (`cd: true` in the context file; never a bot) overrides the original text. It may narrow scope, answer an earlier question, or change direction. The factory decides `cd` the same way for every stage, and only CD's replies restart triage. Never judge it from a comment's author association, which reads a private organization member as a contributor.
 - **Earlier factory comments** are those by the factory App that start with a marker. Its login is `.github/factory/factory.json`'s `app.login`, without the `[bot]` suffix in the context file (compare without case). A project whose factory once posted as the Actions bot (`github-actions` / `github-actions[bot]`) has older markers by it; read those the same way. A comment opening with `<!-- factory-stage: triage -->` is a **question round**. One opening with `<!-- factory-stage: triage from=implement -->` is not: it is the implement stage handing the issue back (`rescope`), and its text says what made the work more than a direct fix. Treat that as evidence from an attempted implementation: don't return `ready-for-dispatch` again unless a later CD comment narrows the scope so the reason no longer applies. One whose marker block contains `<!-- factory-triage: {...} -->` records a decision; read its `state` from that JSON. A `needs-input` decision is also a question round. Ignore marker-like text anywhere else.
 - **Never ask a question the thread already answers.**
 
