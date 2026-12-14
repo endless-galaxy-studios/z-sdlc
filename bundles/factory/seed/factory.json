@@ -109,7 +109,7 @@
     "self_hosted_exemptions": []
   },
   "ci": {
-    "_doc": "The CI tier's job image (process/factory.md, Enablement step 10, The CI tier): host/setup.sh (TIER=ci) builds the project's toolchain from dockerfile with context (paths inside the repository, links included, build_args static), then ci-runner.Dockerfile puts the runner on top. One container of it runs each job, so its toolchain is what every job on the tier gets: the base must be Debian or Ubuntu, pinned by digest, and a toolchain change takes a setup run on the host. Leave dockerfile empty for no CI tier.",
+    "_doc": "The CI tier's job image (process/factory.md, Enablement step 10, The CI tier). No factory code reads this block: the project's own image workflow builds dockerfile with context (paths inside the repository, build_args static) on a GitHub-hosted runner and pushes it to GHCR from the default branch, and each job on the tier runs in a fresh container of it (the job's container:). So its toolchain is what every job on the tier gets: pin its bases by digest. A change to it reaches the jobs once that workflow has run. Leave dockerfile empty for no CI tier.",
     "dockerfile": "",
     "context": "",
     "build_args": {}

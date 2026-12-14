@@ -173,7 +173,7 @@ Agent jobs run on self-hosted runners, and a runner host may also run production
 
 - **`CONTEXT7_API_KEY`:** whether it reaches sandboxed Bash is exercised only in a project that sets the key. It's denied by name either way.
 - **Hooks and settings in a checkout of another branch** (the revise stages check out pull requests' branches): `disableAllHooks` and admin-required sandboxing cover hooks and sandbox loosening. A branch's project skills and `CLAUDE.md` are still agent instructions from that branch.
-- **Ephemeral runners for the strict, planning and general tiers.** The CI tier's are just-in-time; these tiers' runners keep a workspace between jobs, which every job cleans first.
+- **Ephemeral runners.** Every tier's runners are registered and keep a workspace between jobs, which each job empties first (on the CI tier, a hook setup writes, before the job's container starts).
 
 ### Revisit when
 
@@ -904,14 +904,13 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    project), run that tier's setup again from a fresh clone of the owner. On the strict, planning and
    general tiers it upgrades each idle runner in place: it downloads and checks the new version once, before
    it stops any runner, so a failed download leaves every runner as it was, running. The CI tier's
-   runner version is an input of its job image, which setup rebuilds.
+   runners are upgraded the same way, from a fresh clone of the project that owns the tier.
 
    **Runner labels.** GitHub gives every self-hosted runner its own default labels (`self-hosted`,
    `linux`, `windows`, `macos`, `x64`, `x86`, `arm`, `arm64`): `self-hosted`, its OS and its
-   architecture. A just-in-time runner gets only the labels it's registered with. The factory treats
-   those as GitHub's: setup and the CI launcher refuse a tier with no label beyond them, the workflow
-   policy never takes one for a hosted label, and the runner audit (step 12) leaves them out of what
-   it compares. So a runner's other labels in GitHub's runner list are the factory's, its tier's label
+   architecture. The factory treats those as GitHub's: setup refuses a tier with no label beyond them,
+   the workflow policy never takes one for a hosted label, and the runner audit (step 12) leaves them
+   out of what it compares. So a runner's other labels in GitHub's runner list are the factory's, its tier's label
    from `factory.json`'s `runners` block. Each script keeps its own copy of the list, since each runs
    where no shared file reaches it, and the bundle's tests hold the copies to one set.
 
@@ -991,10 +990,7 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
     `python .github/factory/workflow_policy.py .github/workflows`, then
     `python -m unittest discover -s .github/factory/tests` when a change touches what the tests read
     (`.github/`, `CODEOWNERS`, `.claude/`, `ops/sdlc/`), and every time when there's nothing to compare
-    with (with PyYAML; with a CI tier, on a
-    GitHub-hosted runner, and `FACTORY_DOCKER_SMOKE=1`, so the tier's job flags are tried on a real
-    Docker daemon, which the tests' fakes can't stand in for; the test makes its own image and pulls
-    none). The policy reads every
+    with (with PyYAML). The policy reads every
     workflow, the project's own included, and scans the local composite actions they use: run it
     before making it required. A CI job on the organization's own GitHub-hosted (larger) runners
     needs its label in `factory.json`'s `policy.hosted_labels`. A job that must stay on a
@@ -1037,208 +1033,137 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
     environment.
 
     **The CI tier.** A project CI job that outgrows GitHub-hosted runners, such as an end-to-end
-    suite, runs on the CI tier: one disposable runner per job, on the runner host. The label is
-    `runners.ci` (`factory-ci`) and the runner group `runners.groups.ci` (`factory-ci`), as with
-    CD's decision (2026-10-13).
-    - **How it works.** Each of `CI_RUNNERS` systemd slots runs `host/ci_launcher.py`, one job per
-      cycle:
-      1. It mints a just-in-time runner registration with the runner-registration App, labelled
-         `self-hosted` and the tier's label: a just-in-time runner gets only the labels it's given,
-         never the ones `config.sh` adds.
-      2. It starts a fresh container from the tier's job image, as the runner user. The container
-         has that job's CPU, memory, process and log caps, `NET_RAW` and `MKNOD` dropped, and a
-         network of its own.
-      3. It watches the container until its one job ends. GitHub, never the container, says
-         whether the runner is online and busy. The container is killed when:
-         - its job has run `CI_JOB_HOURS` (the job's own `timeout-minutes` is the first limit);
-         - its runner has idled `CI_IDLE_HOURS` (recycled);
-         - GitHub has removed its runner (the job is over) while the container still runs;
-         - its runner went offline after being online, or never came online;
-         - it is older than `CI_IDLE_HOURS` + `CI_JOB_HOURS`, whatever GitHub says;
-         - free space under the runner's home falls below `CI_MIN_FREE_GB` (no cycle starts below
-           it either).
-      4. It removes the container and the runner's registration. A slot that stops mid-job
-         (a reboot, a trip) cleans up first, and a registration it couldn't remove is
-         removed by its next cycle: the slot keeps it in `/var/lib/factory-runner/<unit>`, which
-         outlives a reboot. The runner's name is kept there before GitHub is asked for it, so a
-         registration made while the slot stopped, whose ID the cycle never heard, is found by its
-         name and removed too; a name GitHub refused (a 4xx but 409) isn't kept. A 404 on a
-         registration left over, or during setup's `retire`, counts as gone only once the
-         organization's runner list has answered: GitHub answers 404 for an organization the App
-         can't see, too.
+    suite, runs on the CI tier: registered runners on the runner host, each job in a fresh container
+    of its own. The label is `runners.ci` (`factory-ci`) and the runner group `runners.groups.ci`
+    (`factory-ci`), as with CD's decision (2026-10-13).
+    - **How it works.** Setup (`TIER=ci`, step 8) installs `CI_RUNNERS` runners (2 by default) the way
+      it does the other tiers': systemd services `factory-ci@1`.., run by the unprivileged `factory-ci`
+      user with its own firewall, capped slice and rootless Docker, registered with an hour-long token
+      CD makes, and never updating themselves.
+      1. A runner refuses a job without a `container:`. Each job names its container: an image from a
+         registry (the project's job image, below) and the job's caps as its options.
+      2. The runner pulls the image with the job's own token (the job has `packages: read`), starts a
+         fresh container of it through the runner user's rootless Docker, runs the steps inside it as
+         the container's root (an unprivileged uid on the host), and removes it when the job ends.
+      3. Before the container starts, a job-started hook empties the job's workspace on the host, so
+         nothing the job before it left there reaches it. Setup writes the hook as root's file, and
+         only the CI tier's runners run it.
 
-      While GitHub can't be read (an outage, a revoked key), every limit that needs its answer
-      waits: the lifetime cap and the disk floor are what bound a container then. A token GitHub
-      refuses (401) is minted again at once; a 403, which is also its rate limit, isn't.
-
-      The job runs inside the container, runner and all, so whatever a pull request's code does
-      there, to the runner's own processes included, ends with the container.
-
-      Recycling an idle runner relies on GitHub refusing to remove a busy one (it answers 422): a
-      job assigned between the last poll and the removal then keeps its runner. To see that on a
-      new tier without risking a real job, dispatch a job on the label that only sleeps (no
-      checkout, no secret), and while it runs, `gh api -X DELETE orgs/<org>/actions/runners/<id>`
-      its runner: expect 422, then let it finish. If GitHub ever removed it instead, that one job
-      would lose its runner and fail, and the launcher's handling would hold the rest. Setup's
-      restart of an idle slot asks GitHub first and leaves a busy runner alone, so only that
-      window between a poll and the removal depends on the 422.
+      Setup also delegates the cpu, memory and pids controllers to the runner user, which the
+      container's caps need, and stops when they aren't delegated.
     - **The threat model.** A pull request's run executes the pull request's own workflow, and
       the group can't be restricted to workflows (next point). So the policy is a merge gate,
-      not an execution gate, and the boundary is what holds a hostile job:
-      - each job's disposable container;
-      - the runner user's own uid, firewall (no host, no LAN, no IPv6) and caps;
-      - root never running or parsing anything that comes out of a container, beyond its exit
-        status.
+      not an execution gate: a pull request's job runs in the container and with the options its
+      own workflow names. The boundary is what holds a hostile job:
+      - the runner user's own uid, firewall (no host, no LAN, no IPv6), slice caps and rootless
+        Docker;
+      - the job's read-only token, and no secret;
+      - a fresh container for each job, and a workspace emptied before it.
 
-      A container escape is a compromise of the runner user, held by that outer boundary as on
-      the strict tier, and it lasts until setup rebuilds the image.
+      The runner lives on the host between jobs, as the runner user, outside the job's container.
+      So a container escape is a compromise of the runner user, its runner's registration included,
+      held by that outer boundary as on the strict tier. Setup's isolation test checks the firewall
+      at each setup run.
     - **The group is restricted to repositories, not workflows.** A pull request's run comes from
       its merge ref, which a group's branch-pinned workflow list never matches. Its jobs would
-      wait forever.
-    - **The runner-registration App** is a second GitHub App. Create it with
-      `create_app.py <org> --runners` and install it on the organization (it needs no
-      repository). Its one permission is the organization's self-hosted runners (write), and
-      GitHub has no narrower credential that can register runners. That permission reaches every
-      runner group in the organization. A holder of the App's key can:
-      - register a runner into any group with any labels, and so take that group's jobs and
-        their secrets, the strict tier's agent jobs among them;
-      - move runners between groups;
-      - change a group's repository and workflow restrictions;
-      - delete runners.
+      wait forever. `bootstrap.py` reports a factory group whose visibility, public-repository or
+      workflow restrictions drifted, each time it runs, and the runner audit (step 12) compares
+      every group every hour, off the host.
+    - **The job image** is the project's own. It's the project's toolchain (`factory.json`'s `ci`
+      block: a Dockerfile, its context and static build arguments, with every base pinned by
+      digest), built by a workflow of the project's on a GitHub-hosted runner and pushed to the
+      organization's registry (GHCR) from the default branch only. No factory code reads the `ci`
+      block: the image workflow does. The pilot project's `e2e-image.yml` is the model:
+      - it runs on a push to `main` that changes the image's files, `factory.json` or itself, or by
+        hand, with `contents: read` and `packages: write`;
+      - it labels the image `org.opencontainers.image.source` with the repository's URL, which links
+        the package to the repository, so a job's own token can pull it;
+      - it tags `latest` and `sha-<commit>`.
 
-      The launcher narrows each token it mints to that permission, but nothing narrows the key.
-      Before the CI tier, no long-lived credential that can register runners lived on any host
-      (the other tiers register with an hour-long token CD makes), so the key is the most
-      sensitive thing on the runner host:
-      - It goes straight to `/etc/factory-runner/factory-ci/app.pem`, root-only, never into a
-        checkout: `sudo install -D -m 600 -o root -g root <key> /etc/factory-runner/factory-ci/app.pem`.
-        Setup refuses to run while a key sits in the checkout's `host/` directory.
-      - Root on the host already holds every local runner's credentials, so the key adds the
-        groups' settings and other hosts' groups to what root there can reach.
-      - Delete the copy `create_app.py` writes, and every other, once the key is installed. Keep
-        `/etc/factory-runner` out of the host's backups.
-      - On any doubt, revoke the key in the App's settings (Private keys) and install a new one.
-        Revoking it, or uninstalling the App, stops the CI tier and nothing else.
-      - `bootstrap.py` reports a factory group whose visibility, public-repository or workflow
-        restrictions drifted, each time it runs. The CI tier's check re-reads its own group's.
-        The runner audit (step 12) compares every group, every hour, off the host (exactly, but
-        the CI tier's by its runners' name pattern, most-at-once and labels): set
-        it up before the CI tier takes jobs.
-    - **The job image** is built on the runner host, as the runner user, from a root-owned copy of
-      the build context. The copy keeps links as links, and setup refuses a Dockerfile or context
-      that resolves outside the checkout. The image is the project's toolchain (`factory.json`'s
-      `ci` block: a Dockerfile, its context and static build arguments, on a Debian or Ubuntu base
-      pinned by digest) with `host/ci-runner.Dockerfile`'s runner on top, at `setup.sh`'s
-      `RUNNER_VERSION`. The image is chosen before a job is assigned, so a pull request can't
-      bring its own. Keep versions that pull requests bump (a browser for a test framework, say)
-      out of the image and install them in the job, or run setup again for each change.
+      Nothing persists between jobs, so bake in what every job needs: the toolchain, a browser, a
+      database. The tier's jobs name `latest`, so a change to the image reaches the next job once
+      the image workflow has run, with no step on the runner host. A pull request's own jobs run on
+      the default branch's image until it merges: one that bumps a version the image carries (a
+      test framework's browser, say) fails its own version check until then. Re-run the default
+      branch's jobs once the image workflow has finished after the merge, since they may have
+      started on the old image.
     - **Setup order:**
-      1. `create_app.py <org> --runners`, and install the App on the organization.
-      2. On the runner host: the key installed root-only (above), and `CI_APP_CLIENT_ID` in the
-         owning checkout's `host.conf`.
-      3. The `ci` block in `factory.json`, a workflow on the label, and a commit.
-      4. `bootstrap.py --apply`, which creates the group once a workflow uses the label.
-      5. From the owning checkout, the first time:
-         `sudo TIER=ci TIER_OWNER=<owner>/<repository> bash .github/factory/host/setup.sh` (step 8).
-      6. A job moved onto the tier from another runner leaves its earlier runs queued for the old
+      1. The `ci` block in `factory.json`, the image workflow, and the jobs on the label, committed
+         to the default branch. Then the image workflow's first run, so the image exists.
+      2. `bootstrap.py --apply`, which creates the group once a workflow uses the label.
+      3. From the owning checkout, with a registration token in `.github/factory/host/reg-token`
+         (step 8), the first time:
+         `sudo TIER=ci TIER_OWNER=<owner>/<repository> bash .github/factory/host/setup.sh`.
+      4. A job moved onto the tier from another runner leaves its earlier runs queued for the old
          label, for up to a day: cancel them.
 
-      Setup checks the settings and the key before it changes anything on the host, and the App's
-      installation and the group before it builds anything. Run it again after a toolchain
-      change or a launcher update. A slot whose runner isn't running a job restarts at once; one
-      that is keeps its job, and takes the new image and launcher at its next cycle. Setup keeps
-      the job image while its inputs are unchanged (the toolchain's Dockerfile and context, the
-      build arguments, the runner's version): a rebuild of the same inputs still makes a new
-      image. `sudo CI_REBUILD=1 TIER=ci bash .github/factory/host/setup.sh` rebuilds it anyway,
-      for the base image's and packages' updates. Earlier job images are removed only once the
-      check (below) has passed on the new one. Lowering `CI_RUNNERS` disables the slots above it:
-      one running a job keeps it, and stops when its job ends. At the start of each of its
-      cycles, slot 1 removes any registration such a slot left behind, except one GitHub calls busy,
-      and leaves the slot alone while its own process still runs.
-    - **The checks.** `ci_launcher.py check` runs before any slot starts (at boot too) and every
-      6 hours. It checks:
-      - the firewall table (loaded, and as setup loaded it, by fingerprint: flushing a chain or a
-        set leaves the table there, changed), the slice's caps and the delegated controllers that
-        make a container's caps hold;
-      - free space (logged, not tripped: below the floor no cycle starts, and a running job is
-        killed);
-      - the group's settings;
-      - a probe on the host, as the runner user with no Docker: the host, the LAN gateway and
-        IPv6 closed;
-      - a probe from a container of the job image with a job's own flags: the host and LAN
-        closed, the job's exact caps in force, and a listener on another network unreachable,
-        so concurrent jobs can't reach each other.
+      Setup checks the settings, and `CI_JOB_GPUS` against `CI_RUNNERS`, before it changes anything
+      on the host. Run it again, with no token, after a change to `host.conf` or a release that
+      changes `host/setup.sh`: the runners keep their registration, and an idle runner restarts with
+      the new settings. A toolchain change needs no setup run: the image workflow rebuilds the image.
+    - **Writing the job:** `runs-on: [self-hosted, factory-ci]` (the form bootstrap reads), and:
+      - a `container:` with an image, no `volumes:` and no `credentials:`, whose options are only
+        `--cpus`, `--memory` and `--pids-limit` (all three required), `--memory-swap`, `--shm-size`
+        and `--device nvidia.com/gpu=…`;
+      - no `services:` (a database starts in the job), no `docker://` step and no `docker` command;
+      - explicit read-only permissions (`packages: read` for a `ghcr.io` image);
+      - `persist-credentials: false`, and no secret or job token.
 
-      At boot the check waits up to ten minutes for the runner user's Docker daemon. A timer
-      checks the firewall table every minute, and looks again a few seconds on before it trips,
-      since `nftables.service`'s own restart flushes the table for a moment. A failure, or a check
-      that doesn't finish, writes a marker no slot starts past. It stops the slots, the timers and
-      the runner user's whole session, a job mid-run included, and disables the slots, the gate,
-      the timers and the runner user's linger, so a reboot brings none of it back. The tier stays
-      stopped until someone fixes the cause and runs setup again, which enables them all. The
-      internet or GitHub out of reach is liveness, not isolation, and is only logged.
-
-      The check fingerprints the table as `nft -j` lists it, and an `nftables` upgrade can list
-      the same table differently. That trips the tier like a changed table does: fail-safe, but it
-      looks like tampering. After upgrading `nftables`, check the table
-      (`sudo nft list table inet factory_ci`, or `factory_ci_<instance>` for a host's second
-      organization), then run setup again, which records the new
-      fingerprint.
-    - **Writing the job:** `runs-on: [self-hosted, factory-ci]` (the form bootstrap reads); no
-      `container:` and no `services:`, since the job runs in its runner's container and a database
-      starts in the job; no `docker://` step; explicit read-only permissions;
-      `persist-credentials: false`; no secret and no job token. The policy holds every job on the
-      label to all of that.
-    - **Capacity.** The `CI_JOB_*` settings cap each job. The slice caps them together:
-      `CI_MEMORY_HIGH` must cover `CI_RUNNERS` × `CI_JOB_MEMORY` + 2G, `CI_CPU_QUOTA` is what
-      leaves the host's own work its cores, and the slice's process cap is `CI_RUNNERS` ×
-      `CI_JOB_PIDS` + 4096 (the runner user's manager and daemon live there too). Every tier's
+      The policy holds every job on the label to all of that.
+    - **Capacity.** Each job's caps are its container's options, in the project's workflow: the one
+      place they're set, and reviewed there. Give `--memory-swap` equal to `--memory`, so a job past
+      its cap is OOM-killed rather than slowed. The slice caps the runner user's jobs together:
+      `CI_MEMORY_HIGH` should cover `CI_RUNNERS` × the jobs' `--memory` + 2G, `CI_MEMORY_MAX` at least
+      `CI_MEMORY_HIGH`, and `CI_CPU_QUOTA` is what leaves the host's own work its cores. Every tier's
       ceilings are limits, not reservations: together they can come to more than the host has.
-      Jobs don't swap (`--memory-swap` equals `--memory`), so memory pressure ends in OOM kills (exit
-      137 in a slot's journal). Compare the tiers' ceilings together with the host's memory and its
-      other tenants; `CI_RUNNERS=1` is the lever.
+      Compare the tiers' ceilings together with the host's memory and its other tenants;
+      `CI_RUNNERS=1` is the lever. Nothing caps a container's writable layer or the images the
+      runner pulls, so put `RUNNER_HOME_BASE` on a filesystem of its own: a full disk then stops
+      only the factory. Check the jobs' `timeout-minutes` against the first capped runs.
     - **Browser suites need more than their test count suggests.** Chromium in a container renders
       WebGL in software (SwiftShader), at about 7 CPUs a browser before it stops being latency-bound.
       The pilot project's 32 two-browser tests, which pass in 10 minutes uncapped, timed out at 8 and
-      16 CPUs and passed at 24 (2026-10-15). Size `CI_JOB_CPUS` from a measured run, and expect one
-      such job at a time (`CI_RUNNERS=1`).
+      16 CPUs and passed at 24 (2026-10-15). Size the job's `--cpus` from a measured run, and expect
+      one such job at a time (`CI_RUNNERS=1`).
       - **CPU:** a CPU quota a CPU-bound job outgrows stalls it, and pinning it to as many CPUs
         removes the stalls but not the shortage (the same run, pinned to 8, used 4), so measure
         rather than pin.
-      - **Shared memory:** give Chromium a real `/dev/shm` (`CI_JOB_SHM`, 4g for that suite) and turn
+      - **Shared memory:** give Chromium a real `/dev/shm` (`--shm-size`, 4g for that suite) and turn
         off Playwright's default `--disable-dev-shm-usage` (`ignoreDefaultArgs`). Otherwise
         Chromium's shared memory lands in the container's `/tmp`, inside its memory cap, and every
         round of a test slows tenfold.
       - **Fonts:** put the project's fonts in its toolchain image: a bare image's fallback font
-        changes layouts that tests hover over. No container's writable layer
-      has a size cap, so put `RUNNER_HOME_BASE` on a filesystem of its own: a full disk then stops
-      only the factory. Check the jobs' `timeout-minutes` against the first capped runs.
+        changes layouts that tests hover over.
     - **GPU (`CI_JOB_GPUS`, optional).** For a CI-only host with an NVIDIA card, whose browser suites
-      render WebGL: one CDI device name per slot (an index like `0`, or a UUID from `nvidia-smi -L`,
-      never `all`), at least as many as `CI_RUNNERS`. Empty, the default, changes nothing: no flag, no
-      layer, the same job image. Setup refuses without the NVIDIA driver, the container toolkit and its
-      CDI spec (`nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`, root's to write, which setup
-      never installs), and a slot's job sees exactly one GPU: setup's isolation test compares the
-      UUIDs the slots report. A layer on the job image adds the EGL/GL/Vulkan libraries Chromium
-      needs; without them it falls back to SwiftShader without a word. The project's Playwright
-      config still has to ask for the GPU (`--use-gl=angle --use-angle=gl-egl
-      --ignore-gpu-blocklist`). A pull request's code can use the GPU, so the host should do nothing
-      else. Measured on a mobile-class card: the GPU shortens a browser suite and needs fewer CPUs
-      per job, and it exposed test races software rendering hid; a second, integrated GPU gave no
-      gain from running more jobs at once.
-    - **Runner versions.** A just-in-time runner takes its settings from GitHub, so it may update
-      itself when GitHub asks, inside its throwaway container. Bumping `RUNNER_VERSION` (and
-      running setup) keeps that from costing every job a download.
+      render WebGL: the host's GPUs, by the UUIDs `nvidia-smi -L` lists. A job's container gets every
+      GPU the host has (`--device nvidia.com/gpu=all` in its options), so a GPU host runs one runner:
+      setup refuses `CI_JOB_GPUS` with `CI_RUNNERS` above 1. Empty, the default, means no GPU and no
+      check.
+      - Setup refuses without the NVIDIA driver, the container toolkit and its CDI spec
+        (`nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`, root's to write, which setup never
+        installs). It checks that a container given every GPU sees exactly the ones `CI_JOB_GPUS`
+        names.
+      - The image carries the user-space libraries Chromium needs to render on a GPU (glvnd's EGL
+        and GL, Vulkan's loader, the X client libraries). Without them it falls back to SwiftShader
+        without a word.
+      - The project's Playwright config still has to ask for the GPU (`--use-gl=angle
+        --use-angle=gl-egl --ignore-gpu-blocklist`).
+      - A pull request's code can use the GPU, so the host should do nothing else. A host without a
+        GPU drops the `--device` option, since a container that asks for one won't start there.
+
+      Measured on a mobile-class card: the GPU shortens a browser suite and needs fewer CPUs per
+      job, and it exposed test races software rendering hid.
 11. **Smoke.** Run `factory-smoke`; every job must pass before the first issue (D2 rule 5).
-12. **The runner audit,** required with a CI tier, from before its App's key goes on the runner host
-    (step 10), and worth having without one. That key can change any runner group. `runner_audit.py`
+12. **The runner audit,** worth having in every organization: a runner registered into a group takes
+    that group's jobs, and a group opened to another repository or workflow hands its runners that
+    repository's jobs. Either can happen by mistake, and nothing else would show it. `runner_audit.py`
     compares the organization's runner groups, every hour, with an expected state:
     - the set of groups, each by its name and ID (`<name>#<id>`: an enterprise's shared groups
       can have the same name as the organization's own, such as two `Default` groups), and each
       group's visibility, public-repository setting, whether it's the enterprise's
       (`inherited`), repositories, workflow restriction and workflows;
-    - each group's runners, with their IDs and labels. The CI tier's group is a name pattern, a
-      most-at-once and labels, since its runners come and go;
+    - each group's runners, with their IDs and labels. A group of just-in-time runners, which come and
+      go with their jobs, is a name pattern, a most-at-once and labels instead;
     - the factory's labels on any runner outside the groups that carry them.
 
     A renamed group is one drift, a rename (its ID is the same), with its settings compared with what
@@ -1254,8 +1179,7 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
       job and goes, or a group opened to another repository or workflow for one job and restored.
       The organization's audit log would see both: its REST API (`GET orgs/<org>/audit-log`, on
       GitHub Enterprise Cloud) records each runner's registration. The audit doesn't read it yet;
-    - a runner in the CI tier's group that fits its pattern and most-at-once (its jobs hold
-      read-only tokens);
+    - a runner in a just-in-time group that fits its pattern and most-at-once;
     - repository-level runners;
     - a run that never happens: silence isn't an all-clear, so look at the workflow's runs now and
       then.
@@ -1266,9 +1190,7 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
        `RUNNER_AUDIT_APP_KEY` and, optionally, `RUNNER_AUDIT_NOTIFY`; then delete the key file.
     3. From your own machine (it reads with your `gh` login, an organization owner's; never on a
        runner host): `runner_audit.py snapshot <org> > expected.json`, reviewed, so that every
-       group and runner in it is one the organization means to have. Turn the CI tier's group's
-       runners into `{"pattern": "^<prefix>-ci-[0-9]+-[0-9a-f]{6}$", "max": <CI_RUNNERS>,
-       "labels": ["factory-ci"]}`, with the host's runner name prefix.
+       group and runner in it is one the organization means to have.
     4. `runner_audit.py workflow expected.json > .github/workflows/factory-runner-audit.yml` in the
        audit's repository, committed; run it once by hand. After any intended change to the
        groups or their runners (a new runner, a re-registration, a new project's workflows),
@@ -1361,8 +1283,28 @@ project's previous version with the release's.
 - **The runner's version:** `host/setup.sh`'s `RUNNER_VERSION` changed → re-run each runner tier's setup within
   30 days: GitHub stops sending jobs to a runner more than 30 days behind its latest release. The shared host's
   own repository copies the bundle's `host/` at the release's tag first (Enablement step 8).
-- **The CI tier:** `host/ci_launcher.py`, `host/setup-ci.sh` or the CI tier's image changed → re-run the CI
-  tier's setup (`TIER=ci`).
+- **The CI tier:** `host/setup.sh` changed → re-run the CI tier's setup (`TIER=ci`) from a fresh clone of the
+  project that owns it. **The move to registered runners** happens once, in a project whose CI tier ran the
+  launcher (one just-in-time runner per job, through a runner-registration App; Enablement step 10 now):
+  1. *In the migration's PR, before it merges:* an image workflow (step 10, The job image), and for each job on
+     the tier a `container:` with `packages: read`. The container takes the image and, as its options, the caps
+     `host.conf`'s `CI_JOB_*` gave it: `--memory-swap` equal to `--memory`, and on a GPU host
+     `--device nvidia.com/gpu=all`. The workflow policy refuses the PR without them.
+  2. *In the same PR:* the project's Dockerfile takes the GPU's user-space libraries, which setup used to layer
+     on the image. `host.conf` drops `CI_APP_CLIENT_ID` and the `CI_JOB_*` settings except `CI_JOB_GPUS`, which
+     now takes only the host's GPU UUIDs, and only with `CI_RUNNERS=1`. The factory checks job's
+     `FACTORY_DOCKER_SMOKE` goes: the launcher's Docker test was its only reader.
+  3. *After the merge,* once the image workflow's run has passed and no job runs on the tier: a registration
+     token in a fresh clone's `.github/factory/host/reg-token`, then `sudo TIER=ci bash
+     .github/factory/host/setup.sh`. Setup removes the launcher's slots, checks, timers, settings and state, and
+     registers the runners. Until it runs, the tier's jobs fail: the launcher's runners have no Docker for a
+     job's container.
+  4. *One real job on the new runner proves it.* Then remove what the launcher left: the registration App's key
+     on the host (`sudo rm /etc/factory-runner/factory-ci/app.pem`), its job images (labelled `factory.keep`,
+     so the weekly prune keeps them), and the App itself in the organization's settings, which revokes its
+     keys. Until the key goes, reverting the PR and running the old setup rolls the tier back.
+  5. *The runner audit* named the tier's runners by a pattern its registered runners don't match: take the
+     snapshot again and regenerate its workflow (step 12).
 - **The Bash ceiling:** a project whose `limits.command_minutes` is 12 or more (or that sets it so) runs
   `factory-smoke` once the migration's PR merges, and its `implement-tools` job's `Ceiling probe` must pass before an
   implement or revise run relies on a call longer than 10 minutes (§ Stack Profiles).

@@ -37,6 +37,70 @@ Each entry contains:
 
 ---
 
+## 2026-12-14: The CI tier runs registered runners, each job in a container of its own
+
+**Origin:** CD approved replacing the CI tier's launcher (the second external review's S1, 2026-12-14). The CI tier's
+only workload is the pilot project's browser suites, which the incubator doesn't have, so the change was built and
+proven in the pilot project. Its PR moved the tier, and both end-to-end jobs then passed on the new runner on its CI
+host.
+
+**What happened:**
+- The launcher (`host/ci_launcher.py`, `host/setup-ci.sh`, `host/ci-runner.Dockerfile`) made a just-in-time runner
+  for every job through a runner-registration App, whose key lived on the runner host.
+  - It watched GitHub to tell a runner's state, and cleaned up registrations.
+  - A timer checked the firewall every minute and could shut the tier down.
+  - All of it was about 1,600 lines of host code and 1,500 of tests, for one project's tier.
+- The tier now runs registered runners as the other tiers do. Each job runs in a fresh container its workflow names,
+  and the jobs' image is built on GitHub and pulled from GHCR.
+- What it gives up: a fresh runner identity for every job, and the automatic shutdown when the isolation drifts.
+  Setup's isolation test still runs at every setup run.
+- What it keeps: the runner user's firewall and slice caps, each job's caps, the GPU, and a clean container and
+  workspace for every job. The registration App and its key go.
+
+**Changes made:**
+
+1. **`process/factory.md` Enablement step 10, The CI tier:**
+   - How a job runs: a registered runner, the job's `container:` with its caps as options, and a job-started hook that
+     empties the workspace.
+   - The threat model: a pull request's job names its own container and options, so the runner user's boundary is
+     what holds it.
+   - The job image is the project's own, built by its image workflow on a GitHub-hosted runner and pushed to GHCR
+     from the default branch.
+   - The setup order, with a registration token, and what a job on the tier must look like.
+   - Capacity and the GPU: `CI_JOB_GPUS` names the host's GPU UUIDs, and a GPU host runs one runner.
+   - The registration App, the launcher's checks and its runner-version note go.
+2. **The rest of `process/factory.md`:**
+   - Step 8: the CI tier's runners upgrade as the others' do.
+   - Runner labels: no launcher.
+   - Step 10's CI job: no `FACTORY_DOCKER_SMOKE`.
+   - Step 12: the runner audit is worth having in every organization. No App key requires it any more, and the CI
+     group's runners are listed by name.
+   - D2's Leaves open: every tier's runners are registered.
+3. **`process/factory.md` § After migrating, The CI tier:** the move, once.
+   - The migration's PR adds the image workflow and the jobs' containers, moves the GPU libraries into the Dockerfile
+     and drops `host.conf`'s launcher settings.
+   - After the merge, setup runs with a registration token.
+   - After one real job, the launcher's leftovers and the App go.
+   - The runner audit's snapshot is taken again.
+4. **`process/factory-runbook.md` § 3.6:** the CI tier's first setup, with its registration token, and a real job
+   to prove it.
+5. **Seeds** (§ After migrating lists them for CD; a migration doesn't apply them):
+   - `host/host.conf`'s CI section drops the App's client ID and the `CI_JOB_*` caps except `CI_JOB_GPUS`, which now
+     takes UUIDs only.
+   - `factory.json`'s `ci._doc` says the project's image workflow reads the block, and no factory code does.
+
+The bundle code comes with the next import from the incubator. The pilot's change, merged with the incubator's own
+since the last import, goes to the incubator first.
+
+**Project action:** a project with a CI tier makes the move in § After migrating before its migration's PR can pass
+the workflow policy.
+
+**Rationale:** The launcher's App key could change every runner group in the organization, and its code and checks
+outweighed what one tier gained from a fresh runner per job. Registered runners are what the other tiers already run,
+and a clean container and workspace for every job keep what mattered.
+
+---
+
 ## 2026-12-14: A pause and the time budget reach a working agent through a hook
 
 **Origin:** The incubator's trials. Twice, an implement agent paused mid-run never looked for the pause file and finished anyway. CD chose a factory-installed hook. The incubator's PR #214 built it, and a real run proved it: the agent stopped about 50 seconds after `factory:pause`, committed its work, returned `unfinished` with what was left, and the lift carried it on.

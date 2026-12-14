@@ -308,6 +308,17 @@ role, through the real route; an MCP token bound to the reader's connection fail
 
   With an SSH agent for git, add `--preserve-env=SSH_AUTH_SOCK` after `sudo`: setup fetches the default
   branch as you to compare. Look at every tier's state while there, the CI tier's included.
+- **The CI tier,** if the project has one (step 10): it's the project's own, set up from the project's
+  clone once its image workflow has published the image. The first run names the owner and registers
+  the runners with a token CD makes (step 8):
+
+  ```bash
+  gh api -X POST orgs/<organization>/actions/runners/registration-token --jq .token \
+    | (umask 077 && cat > .github/factory/host/reg-token)
+  sudo TIER=ci TIER_OWNER=<organization>/<repository> bash .github/factory/host/setup.sh
+  ```
+
+  Then one real job on the tier: both its image pull and the job-started hook show in its log.
 - **The production tier,** if § 1 C3 chose one (§ 4.3):
   - a host preflight: the SSH login name, `nft --version`, free disk, and any other tier's `check`
     before and after;
