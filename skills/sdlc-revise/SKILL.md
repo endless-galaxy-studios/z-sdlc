@@ -79,7 +79,7 @@ An inline comment on a line is a request about that line. A general "looks good"
 
 You are the orchestrator. **Never edit code yourself, including small fixes**: the manager rule (`[sdlc-root]/process/manager-rule.md`) applies without its economics exception. Pick agents with `[sdlc-root]/process/agent-selection.yaml`. Give each the request, the file and line, the relevant part of the diff, the off-limits paths, and "This run is headless: no person is present. Don't ask questions; report anything you can't decide." **Dispatch in the foreground and wait** (never `run_in_background`). New or changed behavior needs tests. **If a request reports a bug** (a regression or a wrong result CD found, not a change CD wants), dispatch it as a bug fix with `CLAUDE.md` § Bug-Fix Rule: the agent writes the smallest test that fails on the code as it is, runs it and sees it fail, then fixes it and sees the same test pass, and its report quotes the failing run with any token or personal data redacted. When a test isn't practical it runs the closest check and says why. A bug CD saw in the web app is reproduced in a browser, as the browser block above says, when this stage has the route, and the agent reports its outcome and the failed requests.
 
-SDLC hygiene is part of the work: if the revision makes a knowledge YAML, parking-lot entry, result doc or ADR wrong, correct it in the same revision. Append a `## Revision N` section to the result doc (when the PR has one) listing what changed and why.
+SDLC hygiene is part of the work: if the revision makes a knowledge YAML, parking-lot entry, result doc or ADR wrong, correct it in the same revision. Append a `## Revision N` section to the result doc (when the PR has one) listing what changed and why; an answer that changes nothing adds none.
 
 ### 4. Verify
 
@@ -118,7 +118,7 @@ Return JSON matching `.github/factory/revise.schema.json`:
 
 | Field | Rule |
 |---|---|
-| `status` | `done` (committed, every request answered), `escalated` (committed with a critical or major finding open, or a test that wouldn't pass), `awaiting-approval` (an execution PR stopped before its next production gate, below), or `failed` (nothing usable; say why) |
+| `status` | `done` (every request answered, and committed when anything changed: an answer alone needs no commit), `escalated` (committed with a critical or major finding open, or a test that wouldn't pass), `awaiting-approval` (an execution PR stopped before its next production gate, below), or `failed` (nothing usable; say why) |
 | `gate` | For `awaiting-approval`, the context's `gate`; empty otherwise |
 | `reason` | Why, for `escalated` and `failed` |
 | `summary` | What this revision changed, in two or three plain sentences for CD |
@@ -128,10 +128,11 @@ Return JSON matching `.github/factory/revise.schema.json`:
 | `follow_ups` | New work the review surfaced that doesn't belong here: `title`, `summary`. Listed for CD to file by hand |
 | `orchestrator` | `review_rounds`, `agents` |
 
-**An execution PR at a production gate.** When the context has `plan`, this PR executes that plan, and the plan may have production gates (`[sdlc-root]/process/production-gates.md`). The context's `gate` is the next one: the plan's first gate this PR hasn't passed, by the gate results the factory has verified. It's the only gate a revision may stop before, and the writer job refuses any other. Return `awaiting-approval` with it in `gate` only when all three hold:
+**An execution PR at a production gate.** When the context has `plan`, this PR executes that plan, and the plan may have production gates (`[sdlc-root]/process/production-gates.md`). The context's `gate` is the next one: the plan's first gate this PR hasn't passed, by the gate results the factory has verified. It's the only gate a revision may stop before, and the writer job refuses any other. Return `awaiting-approval` with it in `gate` only when all four hold:
 - the work the plan puts before that gate is done (execution reached the gate and stopped there);
 - no critical or major finding is open;
-- no response is `needs-your-call`.
+- no response is `needs-your-call`;
+- this revision committed something: the gate is asked for on the commit the factory pushes.
 
 The factory then asks CD for the gate, as it does when execution stops there. This is how an execution that stopped with a decision open for CD reaches its gate once CD has answered. Otherwise `gate` stays empty: `escalated` with findings open, and `done` when a request waits on CD's call, when the context has no `gate`, or when work before the gate is unfinished. A revision doesn't continue execution, so say in `summary` what's left. Never do a gate's steps.
 
@@ -142,7 +143,8 @@ The factory then asks CD for the gate, as it does when execution stops there. Th
 | The context file is missing or unreadable, or the tree is dirty at the start | `failed`, with the reason |
 | A request needs an off-limits file | `needs-your-call`, naming the file and the change; do the rest |
 | Requests conflict with each other | Do neither half; `needs-your-call` explaining the conflict |
-| The review has no actionable request | `failed`: "the review asks for no change" |
+| The review asks a question, or for something already true | `done` with no commit: each response's `note` gives the answer and its evidence (file and line) |
+| The review has nothing to answer or do | `failed`: "the review asks for no change" |
 | Baseline fails on `base` | `failed`, naming the test: the PR's branch was already broken |
 | An execution PR whose work before the next gate is done, nothing open | `awaiting-approval`, with the gate in `gate` (§ 7) |
 | An execution PR whose work before the next gate is unfinished | `done` or `escalated` as the review warrants; `summary` says what's left before the gate |

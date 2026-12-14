@@ -37,6 +37,88 @@ Each entry contains:
 
 ---
 
+## 2026-12-14: Test economy: a test earns its place by a failure no other test catches
+
+**Origin:** An external audit of the factory's test suite in the incubator, at CD's request. It proposed 15 cuts, each proven by breaking the behavior the test guarded and watching a remaining test fail, and six guidelines to stop such tests being written. CD agreed with them.
+
+**What changed:**
+1. `knowledge/testing/testing-paradigm.yaml` gains `suite_economy`, with six guidelines, each with its reason and an example:
+   - one fixture, one test;
+   - count once, against the fixture;
+   - trace embedded code to what ships;
+   - each input dimension once;
+   - justify deliberate tampering;
+   - drop stale bans.
+2. `process/review-lenses.md`'s Standard Lens gains a Test economy line that points to them.
+
+**Rationale:** The two-edit check judges one test at a time. Tests that each pass it can still cost twice: the same setup paid for again, a figure every unrelated change has to edit, or a copy of the code that looks like coverage. These guidelines judge a test against the rest of the suite.
+
+---
+
+## 2026-12-14: A headless plan run writes its Approval Brief before it escalates
+
+**Origin:** CD's decision. Since the incubator's PR #199, the factory publishes a plan or spec PR's description from the committed document's Approval Brief. A plan whose review hit its cap with critical or major findings open stopped before the brief was written, so its PR showed the findings and no brief. CD wants the brief written anyway.
+
+**What changed:**
+1. `skills/sdlc-plan/SKILL.md` (step 5) and `skills/sdlc-lite-plan/SKILL.md` (step 3):
+   - A new **Headless run:** line after the mirrored review block: an escalation in step 7 runs the brief step (5b, 4a) on the plan as it stands before it stops with `escalated`.
+   - The writing agent gets the open-findings table. The brief says under Review focus that review left critical or major findings open and names each in one line, and its Review line says so. The rest of the brief is as usual.
+   - The fresh reader gets the open-findings table with the plan's path, since the plan doesn't list them.
+   - A restart that carries the review on writes the brief again.
+   - The flow diagrams' escalation node says so.
+2. `process/headless-mode.md`: the bounded-loop row says a plan's review loop writes the brief first, and § Integration lists each skill's review cap as a gate site.
+3. `process/review-fix-loop.md` § Round Cap: a headless plan review saves the plan with its brief written.
+4. `process/writing-for-cd.md` § Approval Briefs: an escalated headless plan run writes its brief too.
+
+Interactive runs are unchanged: an escalation there is a question to CD, and the brief is written once review ends. A spec needs no change: `sdlc-plan` writes its brief at step 2a, right after the spec, with no review cap between them (CHECKER mode's audit cap is interactive).
+
+**Rationale:** The open findings alone don't tell CD what the plan proposes, and the plan is long. With the brief beside them, CD can decide whether to revise, change the approach or accept the risk without reading the whole plan.
+
+---
+
+## 2026-12-14: A revision that answers a question without a change posts the answer
+
+**Origin:** The incubator's trial of revise. CD's review asked whether an edge case was tested. The agent found it was, and returned `done` with no commit, and the factory refused the result as "no commit". The answer never reached CD. The incubator's PR #210 made the fix.
+
+**What changed:**
+1. `skills/sdlc-revise/SKILL.md`:
+   - A review that asks a question, or asks for something already true, returns `done` with no commit; each response's `note` gives the answer and its evidence.
+   - "Nothing to answer or do" stays `failed`.
+   - A revision stops at a production gate only when it committed something.
+2. `process/factory.md`:
+   - Such an answer carries no revision marker, so it doesn't count toward the revision limit.
+   - It doesn't clear `factory:review-capped`.
+   - Rule 17's gate stop needs a commit.
+
+**Rationale:** CD asks questions in reviews, and the answer is what they want back. Refusing a correct result because it changed nothing hid the answer and blamed the agent.
+
+---
+
+## 2026-12-14: The start listener reads the issue's events to tell whether a halt came before CD's label
+
+**Origin:** The incubator's trial of the start listener. CD added `factory:triage` and then `factory:stop` a second later, and the listener lifted the stop. The incubator's PR #205 made the fix.
+
+**What changed:** `process/factory.md` D1 rule 2: `factory-start.yml` lifts a halt only if the issue's label events show it was added before CD's start label. A halt added after the label stays, and the stage's start job holds the run.
+
+**Rationale:** The listener used to read the label event's own list of the issue's labels. GitHub fills that list in when it delivers the event, so it already holds a stop added a second later. The issue's event ids only grow, so they give the true order.
+
+---
+
+## 2026-12-14: A plan or spec PR publishes the committed Approval Brief, and an agent's output has one shape check
+
+**Origin:** The second external review (G4 and G6), which CD approved. The incubator's PR #199 made the code change.
+
+**What changed:**
+1. `process/factory.md` D1 rule 3: an agent's structured output is held to its schema as it is written (the action's `--json-schema`). The writer job checks only what a schema can't say (an add-on naming a changed path, a publishable result having commits, a gate belonging to the plan).
+2. A plan or spec PR's description is the document's committed Approval Brief, and a split PR's is the committed split record. The agent no longer returns a second copy, and the factory no longer rewrites one that's too long. `review.user_changes_heading` reaches code PRs only.
+3. `process/writing-for-cd.md`, `process/headless-mode.md`, and the `sdlc-plan` and `sdlc-lite-plan` skills: a headless planning run returns no copy of the brief.
+
+**Rationale:**
+- The PR said what the agent returned, which could differ from the plan CD approved by merging. Publishing the committed section makes them the same text.
+- The CLI the action bundles enforces every keyword these schemas use, so the local validator and the templates' type checks repeated it.
+
+---
+
 ## 2026-12-14: Implement stops unfinished with its own status, each stage has one writer job, and label starts go through one listener
 
 **Origin:** The second external review (W5, G5, W3, W2), which CD approved. The incubator's PR #194 makes the code change.

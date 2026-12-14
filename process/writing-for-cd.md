@@ -64,7 +64,7 @@ CD approves a spec or a plan from its **Approval Brief**, a section at the top o
 
 **CD sees the brief verbatim, then the document's path, in a message that ends the turn.** The manager never summarizes the document in its place. CD's reply is the approval or the change request. This is the one approval asked for without `AskUserQuestion`: a pending question can lose text shown in the same turn.
 
-When the approval happens through a pull request, the brief is the PR description. In a headless run, the caller's PR-description fields are filled from it.
+When the approval happens through a pull request, the brief is the PR description. A caller that opens the PR (the software factory) publishes the committed brief as it stands, so a headless run returns no copy of it. A headless plan run that stops at its review cap with critical or major findings open writes its brief too, naming those findings under Review focus, so CD reads what the plan proposes beside them.
 
 **A plan's brief in an interactive run is the post-planning report.** It is what CD reads when planning ends, shaped like the Completion Report CD reads when execution ends, and it adds these to the plan variant, in about 550 words:
 - **A title line** first, under the section heading: `**[deliverable ID] plan, for your approval:** [what it will build, in plain words]`.
@@ -73,7 +73,7 @@ When the approval happens through a pull request, the brief is the PR descriptio
 - **Review focus** also names the assumptions the plan rests on: each one, how execution will check it (or that nothing will), and what changes if it's wrong.
 - **Learn the change** keeps only its Concepts, and is left out when there are none. The files in reading order wait for the Completion Report, when they exist.
 
-A spec's brief, and a plan's in a headless run, are the plan variant alone, in about 450 words: a headless caller such as the software factory fills its PR-description fields from it.
+A spec's brief, and a plan's in a headless run, are the plan variant alone, in about 450 words: a headless caller such as the software factory publishes it as the PR description.
 
 <!-- MIRROR-SOURCE-START: approval-brief -->
 **Approval Brief procedure.** The document's writing agent writes the brief once the document is final (after review, for a plan). The manager never writes it, except a WORDING fix CD asked for during spec approval.

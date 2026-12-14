@@ -263,6 +263,40 @@ protection_mutants:
     from its absence.
 
 # ─────────────────────────────────────────────
+# Test Quality — What a Suite Shouldn't Pay For Twice
+# ─────────────────────────────────────────────
+
+suite_economy:
+  rule: >
+    A test earns its place by a failure no other test catches. Each guideline below is
+    checked on a diff, alongside two_edit_check, which judges one test at a time.
+  why: >
+    Tests that each pass the two-edit check can still cost twice: the same setup paid
+    for again, a figure every unrelated change has to edit, or a copy of the code that
+    looks like coverage. An audit of one project's factory suite found 15 such tests in
+    about 1,200, and proved each cut by breaking the behavior and watching a remaining
+    test fail.
+  guidelines:
+    - rule: "One fixture, one test: a new test that reaches the same state through the same entry point as an existing one names a failure only it catches, or its assertions move into the existing test."
+      why: "Two tests that build the same state pay for it twice; naming the extra assertion keeps it when they merge."
+      example: "A restart test and a carry-on test built the same prompt; the carry-on test caught a wrong command only once the restart test's assertion moved into it."
+    - rule: "Count once, against the fixture: an inventory's reported size is checked once, against the items the test's own fixture supplies; other scenarios assert what makes each of them different."
+      why: "A count pinned in many tests makes every unrelated addition a many-file edit, and a real counting bug hides among the edits."
+      example: "Seven policy tests each pinned the number of workflows; one test checking the total against its fixture's inventory caught an off-by-one, and adding a workflow no longer broke the rest."
+    - rule: "Trace embedded code to what ships: when a test runs a second language (shell, jq, SQL), confirm the code it runs is read from the shipped script or template, not copied into the test, before counting it as coverage."
+      why: "A copy run in a real interpreter looks like integration coverage while no production change can reach it."
+      example: "A routing test ran a copied jq query and stayed green with the deployed check inverted; running the rendered workflow steps caught it."
+    - rule: "Each input dimension once: in a matrix of inputs, exercise each independent dimension once, and cross two dimensions only for an interaction the code really has."
+      why: "When every field goes through one classifier, sending every sample through every field adds runs without testing more routing."
+      example: "Ten token spellings across three fields needed 12 cases, not 30, to catch both a missing spelling and an ignored field."
+    - rule: "Justify deliberate tampering: a test whose fixture needs someone to have changed state on purpose names the requirement or past incident that makes the check worth keeping."
+      why: "Without one, the test fixes a check in place that no rule asks for, and a reviewer can't tell whether it may go."
+      example: "A report test planted an unrelated link in data the report already trusted; no rule asked for that check, so the test had to say why it stays."
+    - rule: "Drop stale bans: when a consumer starts accepting a value it used to refuse, review the producer-side tests that still forbid it."
+      why: "A stale restriction rejects valid input and says nothing when the consumer regresses."
+      example: "A schema test still banned apostrophes after the writer learned to escape them, and it stayed green when the escaping broke."
+
+# ─────────────────────────────────────────────
 # When to Write Tests
 # ─────────────────────────────────────────────
 

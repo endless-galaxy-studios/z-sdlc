@@ -52,7 +52,7 @@ This skill produces:
 1. **Plan file** at `docs/current_work/sdlc-lite/dNN_{slug}_plan.md` — persists across context clears, uses a deliverable ID from the catalog
 2. **The Approval Brief message** (step 5): the plan's brief, the post-planning report, and its path. Interactive runs only: a headless run ends with status `awaiting-approval` and the plan path.
 
-**Approval by pull request.** When the plan goes to CD as a pull request (a factory plan stage, or CD asks for one), the PR description is the plan's Approval Brief (step 4a), in the plan variant of `[sdlc-root]/templates/pr_description_template.md`. In a headless run, fill the caller's PR-description schema fields from it. The rest of the plan stays the agent's contract.
+**Approval by pull request.** When the plan goes to CD as a pull request (a factory plan stage, or CD asks for one), the PR description is the plan's Approval Brief (step 4a), in the plan variant of `[sdlc-root]/templates/pr_description_template.md`. A caller that opens the PR (the factory) publishes that section as committed, so return no copy of it. The rest of the plan stays the agent's contract.
 
 The execution skill (`sdlc-lite-execute`) will additionally produce a **result doc** at `docs/current_work/sdlc-lite/dNN_{slug}_result.md` — capturing what was built, deviations, and acceptance criteria verification.
 
@@ -69,7 +69,7 @@ digraph sdlc_lite_planning {
     "Re-dispatch writer to revise\nAND overwrite the plan file" [shape=box];
     "Re-review trigger fired?\n(Scope change = yes, Files list changed,\nor phase/agent changed)" [shape=diamond];
     "Round 3 done?" [shape=diamond];
-    "ESCALATE to CD\n(AskUserQuestion +\nopen-findings table)" [shape=box, color=red];
+    "ESCALATE to CD\n(AskUserQuestion +\nopen-findings table;\nheadless: 4a brief first)" [shape=box, color=red];
     "4. Verify plan file exists\n+ append Worker Agent Reviews\n(+ Open Minor Findings)" [shape=box];
     "4a. Approval Brief\n(writer + fresh reader + word count)" [shape=box];
     "5. Present the Approval Brief\n(CD executes in a new session)" [shape=doublecircle];
@@ -82,7 +82,7 @@ digraph sdlc_lite_planning {
     "Re-review trigger fired?\n(Scope change = yes, Files list changed,\nor phase/agent changed)" -> "4. Verify plan file exists\n+ append Worker Agent Reviews\n(+ Open Minor Findings)" [label="no — exit bar met"];
     "Re-review trigger fired?\n(Scope change = yes, Files list changed,\nor phase/agent changed)" -> "Round 3 done?" [label="yes"];
     "Round 3 done?" -> "3. Review plan with the round-1 roster\n(fresh reviewers, round N of 3)" [label="no"];
-    "Round 3 done?" -> "ESCALATE to CD\n(AskUserQuestion +\nopen-findings table)" [label="yes"];
+    "Round 3 done?" -> "ESCALATE to CD\n(AskUserQuestion +\nopen-findings table;\nheadless: 4a brief first)" [label="yes"];
     "FIX findings to incorporate\nor DECIDE open?" -> "4. Verify plan file exists\n+ append Worker Agent Reviews\n(+ Open Minor Findings)" [label="no — exit bar met"];
     "4. Verify plan file exists\n+ append Worker Agent Reviews\n(+ Open Minor Findings)" -> "4a. Approval Brief\n(writer + fresh reader + word count)";
     "4a. Approval Brief\n(writer + fresh reader + word count)" -> "5. Present the Approval Brief\n(CD executes in a new session)";
@@ -332,6 +332,8 @@ Dispatch all review worker agents in parallel. Collect feedback.
 6. **Exit bar.** Review ends when no `critical` or `major` FIX finding remains unaddressed and no DECIDE finding is unresolved. Minor FIX findings the revision did not incorporate go in an **Open Minor Findings** table in the plan file. They are never silently closed; only CD closes them.
 7. **Three-round cap.** At most 3 review rounds: the first round plus up to 2 re-reviews, and every round counts. If any `critical` or `major` finding is open at the cap, or round 3's revision fires a re-review trigger: stop, escalate to CD via `AskUserQuestion` with the open-findings table and how many of the round's new critical and major findings lie in sections the last revision changed, offering to change the approach as well as to proceed or review once more, and never claim the review is clean. Stop and escalate the same way when, two rounds running, most of a round's new critical and major findings lie in sections the previous revision changed. A round CD grants past the cap is one more round: if it leaves a critical or major finding open, escalate again. At the cap with only minors open: exit with the Open Minor Findings table.
 <!-- MIRROR-END: review-fix-loop.md#plan-review-mechanics -->
+
+**Headless run:** an escalation in step 7 of the block above writes the plan's Approval Brief before it stops, so CD can read what the plan proposes beside the open findings. Run step 4a on the plan as it stands, passing the writing agent the open-findings table. The brief says plainly under Review focus that review left critical or major findings open, and names each in one line; its Review line says review stopped with them open; the rest is as usual. Give the fresh reader the open-findings table with the plan's path, since the plan doesn't list them. Then stop with `escalated` and the table. A restart that carries the review on writes the brief again at step 4a.
 
 If agents have findings, deduplicate and calibrate them, then classify per `[sdlc-root]/process/finding-classification.md`. Planning context uses FIX, DECIDE, and PRE-EXISTING only, and the Classification Table carries the `Scope change` column. Output the classification table, then:
 

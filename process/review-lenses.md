@@ -145,3 +145,4 @@ See `[sdlc-root]/process/adr-practice.md` for conventions and contradiction hand
 - Correctness (logic errors, off-by-one, missing edge cases)
 - Naming and consistency with codebase conventions
 - Test quality: each new or changed test passes the two-edit check (it fails when the behavior breaks and survives a change to the internals), and a bug-fix test has a recorded failing run on the unfixed code (`[sdlc-root]/knowledge/testing/testing-paradigm.yaml` § two_edit_check)
+- Test economy: a new test names a failure no existing test catches. It doesn't rebuild an existing test's state, pin a count every unrelated change must edit, run a copy of shipped code, cross input dimensions with no interaction, keep a tampering check no rule asks for, or ban a value its consumer now accepts (`[sdlc-root]/knowledge/testing/testing-paradigm.yaml` § suite_economy)
