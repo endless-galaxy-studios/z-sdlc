@@ -37,6 +37,108 @@ Each entry contains:
 
 ---
 
+## 2026-12-14: Implement stops unfinished with its own status, each stage has one writer job, and label starts go through one listener
+
+**Origin:** The second external review (W5, G5, W3, W2), which CD approved. The incubator's PR #194 makes the code change.
+
+**What changed:**
+1. **Implement's `unfinished` status (`process/factory.md` D1 rule 5, § Labels; `sdlc-implement`):** an execution or direct fix that stops before its time limit, or for `factory:pause`, returns `unfinished`, with what is left as its `reason`. It used to return `escalated` with a `major` finding whose summary had to start with a capitalized `Unfinished`. The unfinished-work record's `left` is that reason, and the writer job writes it. `sdlc-implement` names the status in its result table and commits on it.
+2. **Implement's advisor comparison mode is gone (D1 rule 5):** the record no longer carries a comparison run's `advisor`. One from before still reads as a record; a lift says it can't carry it on, and implement's continue refuses it.
+3. **One writer job per stage (D1 rule 4, D4 rule 17; `sdlc-implement`, `sdlc-revise`):** implement's, plan's, revise's and revise-doc's `publish` and `report` jobs are one `writer` job. It checks and pushes the agent's commits when there are any, then comments and labels. The contents token is minted only when there are commits to push. Re-running the job after its push keeps the branch and the PR and finishes the report. Revise's `stop-at-gate` stays its own job.
+4. **Label starts go through one listener (D1 rules 2 and 4, D1 Forbids 2, D5 rule 4, § Labels' `factory:stop`):** `factory-start.yml` takes CD's `factory:triage`, `factory:ready-to-plan` and `factory:ready-for-dispatch`. It removes anyone else's label with a comment, lifts a halt only when the label event shows it was already on, and dispatches the stage. Triage, plan and implement start only by dispatch. Their first job, `start`, reads the halt and holds the run under it, so CD's stop added right after the label holds the run.
+
+**Rationale:**
+- The status is what the agent already returns and the factory already reads. A convention inside a finding's wording was a second channel for the same fact, and a reworded summary turned resumable work into an ordinary escalation.
+- The comparison ran on three issues and settled that implement and execute use no advisor. Keeping its routing kept a second branch name, queue and report path that every change to implement had to carry.
+- The agent finishes before any writer job gets a token that writes. A second hosted job, checkout and hand-off between publishing and reporting bought only a separately re-runnable report.
+- Every label on an issue started a run of each of the three stages, and each run worked out which kind of start it was, in its title, branch, concurrency group, first job and failure report. One listener does it once, and an unrelated label starts one listener run, not three stage runs.
+
+---
+
+## 2026-12-14: A profile's verify runs the project's own commands, git_guard.sh tidies, and the publish guard refuses only the factory's own files
+
+**Origin:** The second external review (S3, S4, S6), which CD approved. The incubator's PR #193 made the code change.
+
+**What changed:**
+1. **`process/factory.md` § Stack Profiles:** each profile's `verify` runs pytest, `dotnet test`, ESLint, TypeScript, Vitest and Vite as the project's CI does, and each tool finds its own config. `python-node` runs `pytest -q` in `stack.python`, without `PYTHONSAFEPATH=1`. `python_names.py` and `node_configs.py` are gone, so `verify.conf` no longer records each Node tool's config file, `verify` no longer pins or checks them, the probes no longer load a recorded Vite or Vitest config, and the `sys.path` check paragraph goes. The profile table drops its "no new top-level module" and "no editable install" requirements, and the `record` rows keep their roots, packages and checks.
+2. **D2 rule 4:** `git_guard.sh` removes the empty placeholders the sandbox leaves in `.git` and requires `.git` to be a plain directory. The hook inventory, the `.git/config` key allowlist, and the refusals of a redirected repository, a placeholder with content and a staged submodule are gone.
+3. **The publish guard (D2 rule 6; the `factory-sandbox` mirror, copied into `sdlc-implement`, `sdlc-revise` and `sdlc-reproduce`; D4 rule 13):** it reads no CODEOWNERS. It refuses:
+   - the factory's own files and the agents' configuration (`.github/`, `CODEOWNERS`, `.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, `[sdlc-root]/process/factory*`, the eight knowledge files that govern agents), at any depth and in any case;
+   - a lockfile a profile installs from;
+   - while production deploys execution PRs (D4 rule 13's fallback), what `production/config.json`'s `deny_deploy_paths` lists.
+
+   Its own CODEOWNERS matcher (`codeowners_patterns`, `protected`, `owner_on_github`), the other agents' and editors' directories, and the per-profile build-file lists (`PROFILE_BUILD_FILES`, `profile_build_files`) are gone. A test, build or dependency change now reaches a draft. The release-branch bullet no longer says the guard keeps agents off what builds production.
+4. **§ Stack Profiles, "What CODEOWNERS must cover"** becomes a short paragraph, "CODEOWNERS and the project's build files": CODEOWNERS still owns what the project's CI and installs load, for GitHub's code-owner review. The per-profile lists go, since nothing reads them now.
+5. **Enablement step 9 and § After migrating:** the seeded `tests/test_codeowners.py` checks the project's paths against `implement_guard.refused`. A test seeded before calls functions the guard no longer has, so the migration lists its replacement for CD. Step 9's casing bullet says the guard refuses every casing of `CLAUDE.md` and `CLAUDE.local.md`; it no longer refuses `AGENTS.md`.
+6. **`process/factory-runbook.md`:** the pre-flight list's CODEOWNERS line, § 4.1 item 6 (a new profile adds the lockfiles it installs from to `implement_guard.LOCKFILES`; the names-check opt-in and `PYTHONSAFEPATH=1` go), and the case-insensitive-checkout pitfall.
+
+**Rationale:**
+- CI runs the same pytest, ESLint, TypeScript and Vite on every factory PR. Reproducing three tools' config search order and Python's import resolution took a record, a check and a pin per tool for a case CI already sees. `PYTHONSAFEPATH=1` also reached a test that starts a fresh interpreter, which then couldn't import the project, so a correct tree read as a red baseline.
+- The job's own git calls already run with hooks and fsmonitor off. The bundle step checks the commits sit on the run's base, and the publish guard refuses a submodule in any commit.
+- GitHub's required code-owner review already gates every owned path. The guard's second, stricter copy of CODEOWNERS refused build and dependency changes before CD could review them.
+- What stays refused is one of three things: the factory's own control; a lockfile, which no run can install or test, since no stage's sandbox reaches a package registry; or what a gate would deploy unreviewed on the fallback.
+
+---
+
+## 2026-12-14: A production gate's request is built once, in the gate run CD approves
+
+**Origin:** The second external review (W1), which CD approved. The incubator's PR #192 made the code change.
+
+**What changed:** `process/factory.md` D4:
+- **Rule 5:** a gate's run of `factory-gate.yml` builds the request in its first job, shows CD what will run, and hands the request's identity to the execute job that waits for approval. `factory-gate-request.yml`, its base64 dispatch, and the rebuild-and-compare before approval are gone, and the run's title no longer carries the digest.
+- **Rule 7:** the broker checks the digest the execute job names, and that the run is for this PR.
+- **Rule 13:** the gate run's first job pins a release gate's commit.
+
+**Rationale:** The request was built, sent in base64, then rebuilt from the same inputs moments later and compared. The check that matters, whether the approved request still matches the head, plan, operations and finished predecessors, is the broker's after approval, and it stays.
+
+---
+
+## 2026-12-14: The workflow policy checks a job's structure, and ci_audit is an inventory
+
+**Origin:** The second external review (S2), which CD approved. The incubator's PR #191 made the code change.
+
+**What changed:**
+1. `process/factory.md` D2 rule 6: the policy checks each job's structure: a write scope, secret or token reaching an agent job; the OAuth token and App key's places; one checkout without persisted credentials; the sandbox for any job with Bash; the runner tiers; the production and fixtures jobs' shapes; and the headless flags. It no longer reads a run step's shell spelling (the tools line, Claude's flags beyond the headless ones, a local action in an agent job). Leaves open drops the list of that reading's gaps.
+2. The planning probe's `open` verdict is pinned by a template test.
+3. Enablement step 10 and the runbook's § 2: `ci_audit.py` lists every secret a job references and whether it exists, unused secrets, missing environments and scheduled-run gaps. It no longer interprets `if:` expressions or models where agent-written code runs, so a person reads each CI job that builds a PR's code against an agent job's rules.
+
+**Rationale:**
+- A check of how a step is spelled breaks on every rewording, and a template change is reviewed under CODEOWNERS anyway.
+- What the policy keeps catches the mistakes that happen: a secret or write token added to the wrong job, or a flag dropped.
+- The audit's interpreter was a partial copy of GitHub's expression language, about 800 lines, kept to answer a question a person answers once per project by reading the CI file.
+
+---
+
+## 2026-12-14: Test services connect once, browser evidence is kept as recorded, and the factory's tests run when what they read changes
+
+**Origin:** The second external review (S5, S7, G2), which CD approved.
+
+**What changed:** `process/factory.md`:
+1. **D2 rule 2:** a job's test databases start with an empty environment on loopback, and the start script connects to each once. The stack profiles no longer try 19 Redis commands that should be refused, log in as `postgres`, or read the servers' process environments on every run. Those settings are fixed in the same script, and the servers go with the job.
+2. **D6 rule 7:** `evidence.py` checks each file's first bytes for its kind and keeps it as recorded. It no longer rewrites screenshots from their image data or traces entry by entry, and the three limits that needed that parsing go with it. The count, size and total caps stay.
+3. **Enablement step 10:** CI runs the factory's tests when a change touches what they read, and every time when there's nothing to compare with. Render and the workflow policy still run on every PR.
+
+**Rationale:**
+- A probe of settings the same script just made can only find that the script ran.
+- Rewriting media files byte by byte took a PNG and zip implementation to keep up, and the files came back as recorded anyway.
+- Twenty-two thousand lines of tests on a product-only change found nothing the change could break.
+
+---
+
+## 2026-12-14: `factory-advance` posts as the factory App and routes a merge once
+
+**Origin:** CD: "factory advance should just be posting as the factory bot, no?" Also the second review's W4 (CD approved): advance ran a job per route, five of which repeated the same halt lift, and passed a merged PR's whole body to the follow-up filer.
+
+**What changed:** `process/factory.md` D1 rules 4 and 5:
+- `factory-advance` no longer posts its "plan approved" comment and its halt lift as `github-actions[bot]`. It holds no environment: an environment's branch rule checks a `pull_request` job by the PR's merge ref (`refs/pull/<n>/merge`), even after the merge, as the incubator's first real merge showed when the writer environment refused it. So advance only works out the route and dispatches a workflow on the default branch, which posts as the App and starts the stage.
+- The one `github-actions[bot]` exception left is a failure report when the App token can't be made.
+
+In the incubator, advance works out a merge's route once, lifts a halt once, and passes the follow-up filer only the checklist. A body over about 45,000 bytes, which encoded past the old 60,000-character limit, used to make CD file its follow-ups by hand.
+
+**Rationale:** One identity means one reader for every marker. The old reason for the exception was true, but it called for a dispatch, not a second identity.
+
+---
+
 ## 2026-12-14: A factory install makes each decision once and records only what's particular to the project
 
 **Origin:** The second external review, of overengineering in the factory, which CD approved (its G7).
@@ -120,7 +222,7 @@ Each entry contains:
 
 **What changed:** `process/factory.md`:
 1. D2 rule 8 now says only what holds: a service key that can write or spend isn't supported, every `services.json` entry declares `read_only`, and `services.py` refuses one that doesn't. The opt-in procedure for such keys goes. It was designed on 2026-11-03 but never built, and no project could use it.
-2. D1 rule 4 no longer explains `factory-advance`'s `github-actions[bot]` comment as a `pull_request` event that can't use the `main`-only environment. A PR merged into `main` runs with `main`'s ref, and every plan PR merges into `main`.
+2. D1 rule 4's identity exceptions are reworded (a later entry today settles `factory-advance`'s).
 3. D1's costs no longer say adding a stage takes a `case` line in resume. Resume reads the stage's entry in `stages.json`.
 
 **Rationale:** A rule describing a mechanism that doesn't exist, or a reason that isn't true, costs every reader the time to find that out.

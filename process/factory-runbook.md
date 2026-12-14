@@ -119,8 +119,8 @@ One research agent, about 30 minutes. It answers § 1's B, C and D rows and find
 3. **The project's own guard tests,** for anything they'd refuse in factory files: the toolchain's name,
    another stack's Dockerfile.
 4. **A CI audit** (`python3 -I .github/factory/ci_audit.py --repo <owner>/<repo> --runs 20`):
-   every workflow's triggers, every secret it references and whether that secret exists (by name, at
-   each level), each checkout's `persist-credentials`, and its runners. A job that runs agent-written code holds to an agent job's rules (step 10). For each
+   every secret each workflow references and whether that secret exists (by name, at each level). Read
+   each job that runs agent-written code against an agent job's rules yourself (step 10). For each
    scheduled workflow, how often it actually ran (`gh run list --workflow <file> --event schedule`,
    the gaps against its cron): GitHub starts scheduled runs late or not at all, and an alarm designed
    on the nominal period won't hold.
@@ -186,9 +186,10 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
 - **`.gitignore`:** the env file, `.factory/`, `.github/factory/host/reg-token`.
 - **A self-sufficient test suite:** fixed non-secret test values in the project's test setup (§ 1 B3).
 - **`triage-policy.md`.**
-- **CODEOWNERS (step 9):** the standard ordering, every casing a tool accepts, the profile's list (§
-  Stack Profiles), plus every file that decides what deploys: the host's config-as-code, migrations'
-  environment files, infrastructure-as-code and `.sdlc-manifest.json`. The seeded CODEOWNERS tests pass.
+- **CODEOWNERS (step 9):** the standard ordering, every casing a tool accepts, the project's test and
+  build files (§ Stack Profiles), plus every file that decides what deploys: the host's config-as-code,
+  migrations' environment files, infrastructure-as-code and `.sdlc-manifest.json`. The seeded test of the
+  project's paths against the publish guard passes.
 - **CI (step 10):** the audit's findings fixed, the factory checks job added, one aggregate check
   required.
 
@@ -363,15 +364,10 @@ only the default branch.
    test role's `search_path` including it.
 5. **Prove it on the project's real setup and teardown sequence,** not only a probe. Note the
    production database's major version beside the profile's.
-6. Its CODEOWNERS list (§ Stack Profiles) and the tests for it.
-   - **A profile whose test runner puts the Python directory first on `sys.path`** (as `manage.py test` does, and
-     pytest-django when it loads) opts in to the names check: add the profile to `python_names.PROFILES`, which
-     the publish guard reads, and run `python_names.py check` in its `verify` before every area that starts that runner
-     (`django-node`'s and `python-node`'s do). `tests/test_python_names.py` requires both or neither. The question is
-     whether the directory is ahead of the installed packages on `sys.path` when the code under test imports, not only
-     at start: `python-node` runs `python -m pytest` with `PYTHONSAFEPATH=1`, which keeps the directory off at start,
-     but pytest-django puts `manage.py`'s directory first when it loads (its `django_find_project` default), before the
-     tests import the project, so it is opted in too.
+6. Its tests, and each lockfile it installs from in `implement_guard.LOCKFILES`, which the publish guard
+   refuses (factory.md § The stages' sandbox): no stage's sandbox reaches a package registry, so a run can't
+   install or test a lockfile it changed. Its `verify` runs the tools as the project's CI does, each finding
+   its own config.
 7. Release, migrate, publish its image to a package of its own, pin the digest, render, run smoke.
 
 ### 4.2 A new planning data route
@@ -465,7 +461,7 @@ organization's record (a page in its own docs; never a secret).
 | Bare tools don't match CI's options | Move paths and options into the config files | § 2 item 2 |
 | A superuser-only test extension, dropped by the tests' teardown | The extensions-schema recipe | § 4.1 |
 | Tests that only pass with CI's environment | Fixed values in test setup | § 1 B3 |
-| CODEOWNERS on a case-insensitive checkout | Every casing; the guard matches any case | factory.md step 9 |
+| CODEOWNERS on a case-insensitive checkout | Every casing a tool loads, since GitHub matches case-sensitively; the guard refuses the agent files in any case | factory.md step 9 |
 | A first image publish `denied` | Re-run once | factory.md step 3 |
 | A workflow naming a missing environment creates it unprotected | Environments first | § 3.3 |
 | Ruleset bypass mode "always" skips every rule | `pull_request` mode, proven on a scratch branch | § 3.3; `bootstrap.py` checks the default and release branches |
