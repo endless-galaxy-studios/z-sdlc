@@ -125,10 +125,11 @@ export FACTORY_BROWSER_ALLOW=$allow
 # The first allowed host's probe path (browser.allow's probe), which factory-smoke's probe fetches; empty for none.
 export FACTORY_BROWSER_PROBE=$probe
 # Whether this stage's reproducing and verifying runs record video (D6 rules 5 and 7): 1 for the stages, 0 for
-# smoke. The project's evidence helper, or a spec, turns on plain recordVideo when it's 1.
+# smoke. The project's evidence helper, or a spec, turns on recordVideo when it's 1.
 export FACTORY_EVIDENCE_VIDEO=$([ "$video" = 1 ] && echo 1 || echo 0)
-# The filmed pass: the module the project's evidence helper loads, and whether this run is that pass (--film, in a
-# stage that records video). Without the flag the run is a proof, which nothing paces or draws on.
+# The film module, which the project's evidence helper loads when the run records video, and whether this run is the
+# filmed pass (--film, in a stage that records video). Without the flag the run is a proof: the module draws the
+# pointer on its video, but nothing captions or paces it.
 export FACTORY_EVIDENCE_FILM="$(cd "$(dirname "$0")" && pwd)/evidence_film.mjs"
 export FACTORY_EVIDENCE_PACE=$([ "$film" = 1 ] && [ "$FACTORY_EVIDENCE_VIDEO" = 1 ] && echo 1 || echo 0)
 if [ "$FACTORY_EVIDENCE_PACE" = 1 ]; then

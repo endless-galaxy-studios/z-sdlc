@@ -1,7 +1,8 @@
 """evidence_film.mjs, the filmed pass's overlay and pacing (process/factory.md D6 rule 7), against a stand-in page.
 
-What it must never do is change the proof: outside the filmed pass and outside a gesture it waits for nothing, and a
-paced move sends the points Playwright's own interpolation would. factory-smoke's browser probe checks the overlay in
+What it must never do is change the proof's inputs: in the proof, which it draws on but never captions, it asks the
+page nothing and sends each input as given; outside a gesture in the filmed pass it waits for nothing; and a paced
+move sends the points Playwright's own interpolation would. factory-smoke's browser probe checks the overlay in
 a real browser on the browser host (browser_probe.mjs, film-*)."""
 
 import json
@@ -96,9 +97,11 @@ function context() {
 const env = (pace, video) => { process.env.FACTORY_EVIDENCE_PACE = pace; process.env.FACTORY_EVIDENCE_VIDEO = video; };
 const out = {};
 
-env("0", "1");
+env("0", "0");
 let film = await import(modulePath);
-out.filming = [["1", "1"], ["1", "0"], ["0", "1"], ["", ""]].map(([p, v]) => film.filming({ FACTORY_EVIDENCE_PACE: p, FACTORY_EVIDENCE_VIDEO: v }));
+const passes = [["1", "1"], ["1", "0"], ["0", "1"], ["", ""]];
+out.filming = passes.map(([p, v]) => film.filming({ FACTORY_EVIDENCE_PACE: p, FACTORY_EVIDENCE_VIDEO: v }));
+out.drawing = passes.map(([p, v]) => film.drawing({ FACTORY_EVIDENCE_PACE: p, FACTORY_EVIDENCE_VIDEO: v }));
 {
   const c = context();
   out.unfilmedContext = { filmed: await film.filmContext(c), scripts: c.scripts.length, listening: c.handler !== null };
@@ -107,6 +110,32 @@ out.filming = [["1", "1"], ["1", "0"], ["0", "1"], ["", ""]].map(([p, v]) => fil
   out.untrackedGesture = await film.gesture(page, "a gesture on a page nobody filmed", async () => { await page.mouse.move(10, 10, { steps: 12 }); return "ran"; });
   out.untrackedCalls = page.calls.map((c) => c.slice(0, 4));
   out.untrackedMs = now() - t0;
+}
+
+// The proof (video, no --film): the drawing script goes in, and nothing else. No page is tracked, so a caption or a
+// gesture asks the page nothing and waits for nothing: the inputs go as the spec sends them. A page already open gets
+// the script once, when the context is filmed.
+env("0", "1");
+{
+  const c = context();
+  const open = stand({ value: null });
+  c.pages = () => [open];
+  out.proofContext = { filmed: await film.filmContext(c), scripts: c.scripts.length, listening: c.handler !== null,
+    openPage: open.calls.map((x) => x.slice(0, -1)) };
+  open.calls.length = 0;
+  const t0 = now();
+  await film.caption(open, "Step 1: the board");
+  out.proofGesture = await film.gesture(open, "cross the button to the card", async () => {
+    await open.mouse.move(400, 290, { steps: 12 });
+    await open.mouse.click(400, 290);
+    await open.keyboard.press("Escape");
+    return "ran";
+  });
+  await film.caption(open, "Step 2: the popup open");
+  out.proofMs = now() - t0;
+  out.proofCalls = open.calls.map((x) => x.slice(0, -1));
+  out.proofCounts = { ...film.paceCounts(open) };
+  out.proofClaim = film.paceClaim(open);
 }
 
 env("1", "1");
@@ -379,10 +408,22 @@ class Film(unittest.TestCase):
         cls.r = json.loads(r.stdout)
         cls.step, cls.cap, cls.press = (cls.r["constants"][k] for k in ("STEP_MS", "MOVE_CAP_MS", "PRESS_MS"))
 
-    def test_only_the_filmed_pass_films(self):
+    def test_a_run_with_video_is_drawn_and_only_the_filmed_pass_is_paced(self):
         self.assertEqual(self.r["filming"], [True, False, False, False])
+        self.assertEqual(self.r["drawing"], [True, False, True, False])
         self.assertEqual(self.r["unfilmedContext"], {"filmed": False, "scripts": 0, "listening": False})
+        self.assertEqual(self.r["proofContext"], {"filmed": True, "scripts": 1, "listening": False,
+                                                  "openPage": [["evaluate", "script"]]})
         self.assertTrue(self.r["filmedContext"])
+
+    def test_the_proof_is_drawn_but_never_captioned_or_paced(self):
+        # No caption and no round trip to the page: only the spec's own inputs, as it sends them.
+        self.assertEqual(self.r["proofGesture"], "ran")
+        self.assertEqual(self.r["proofCalls"], [["move", 400, 290, {"steps": 12}], ["click", 400, 290],
+                                                ["press", "Escape"]])
+        self.assertLess(self.r["proofMs"], self.press - 100)  # a paced press alone waits PRESS_MS
+        self.assertEqual(self.r["proofCounts"], {"gestures": 0, "paced": 0, "unpaced": 0, "unchecked": 0})
+        self.assertEqual(self.r["proofClaim"], "")
 
     def test_a_gesture_on_a_page_nobody_filmed_just_runs(self):
         self.assertEqual(self.r["untrackedGesture"], "ran")

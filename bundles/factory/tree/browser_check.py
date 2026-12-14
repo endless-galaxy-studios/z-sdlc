@@ -17,9 +17,11 @@ both:    the probe connected to the browser host's front end through with-browse
          serves what specs fetch; without one, any answer to a HEAD of its root counts. With none allowed, the probe
          says so. The filmed pass's overlay (evidence_film.mjs): the same stepped move, filmed and not, hits the
          same elements and sends the same pointer coordinates, an observer of the body sees nothing, the pointer is
-         drawn, and each step of a filmed gesture is held. Its pace checks, by count and logged reason: what
-         page.mouse and page.keyboard send (a double-click and a bare down too) counts as paced, and a locator click
-         where the pointer already is, after a double-click too, as unpaced (film-claims); presses, keys and moves into
+         drawn, and each step of a filmed gesture is held. A proof's (video, no --film) pointer is drawn the same
+         way, with the same hits, path and body as the plain run, no caption, and a gesture that paces and counts
+         nothing (film-proof). Its pace checks, by count and logged reason: what page.mouse and page.keyboard send (a
+         double-click and a bare down too) counts as paced, and a locator click where the pointer already is, after a
+         double-click too, as unpaced (film-claims); presses, keys and moves into
          or across a frame, one inside an open shadow root too, as not checked or unpaced as the module's rules say
          (film-frames), and a move across or into a frame in a closed shadow root as unpaced, by the jump the page
          saw, with where a move ended inside it not checked, never read as a locator's move. The
@@ -58,6 +60,7 @@ BOTH = {
     "film-observed": "none",
     "film-drawn": "drawn",
     "film-paced": "paced",
+    "film-proof": "drawn",
     "film-claims": "checked",
     "film-frames": "checked",
     "film-caption": "cleared",
@@ -86,6 +89,8 @@ WHY = {
     "film-observed": "the filmed pass's overlay showed up for an observer of the page's body",
     "film-drawn": "the filmed pass drew no pointer",
     "film-paced": "a filmed gesture didn't hold each step for a person to see",
+    "film-proof": "the proof's video wasn't drawn as the filmed pass's is, or the drawing changed what the page "
+                  "received, or the proof showed a caption, or its gesture was paced or counted",
     "film-claims": "the filmed pass's pace checks didn't tell what page.mouse and page.keyboard sent from what went "
                    "around them, so a video's claim to be filmed at a person's pace can't be trusted",
     "film-frames": "the filmed pass's frame checks didn't tell a press, key or move into a frame from what the page "

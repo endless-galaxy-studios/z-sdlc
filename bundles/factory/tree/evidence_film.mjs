@@ -1,12 +1,16 @@
 // The factory's filmed pass (process/factory.md D6 rule 7): a run CD can follow by watching it.
 //
 // A stage proves a spec at full speed, as CI runs it, and then runs it once more, last, under
-// `with-browser --film`, which sets FACTORY_EVIDENCE_PACE=1 and points FACTORY_EVIDENCE_FILM at this file. In that
-// pass the project's evidence helper loads this module and:
+// `with-browser --film`, which sets FACTORY_EVIDENCE_PACE=1 and points FACTORY_EVIDENCE_FILM at this file. The
+// project's evidence helper loads this module in every run that records video (FACTORY_EVIDENCE_VIDEO=1), the proof
+// as well as the filmed pass, and calls:
 //   - filmContext(context) on the recorded context, before its first page opens: a pointer drawn from the page's own
-//     pointer events, a ring on each press, and a caption strip;
-//   - caption(page, text) when it records a step, so the video carries the step's words;
-//   - gesture(page, label, fn), which the spec wraps around the moves and presses that show the bug: inside it, each
+//     pointer events, a ring on each press, and, in the filmed pass, a caption strip. In the proof it draws only the
+//     pointer and the rings, from a script the context runs in each page: no page is wrapped, no caption is set and
+//     nothing waits, not even for a round trip to the page, so the proof's inputs and their timing are still CI's;
+//   - caption(page, text) when it records a step, so the video carries the step's words (the filmed pass only);
+//   - gesture(page, label, fn), which the spec wraps around the moves and presses that show the bug. In the proof it
+//     just runs fn. In the filmed pass, each
 //     step of a page.mouse move is held STEP_MS after the browser takes it, so the page sees the steps at least that
 //     far apart (the module adds at most MOVE_CAP_MS to a move; a slow browser's own time per step comes on top),
 //     a press, click or key waits PRESS_MS first, a typed string then goes STEP_MS a character (Playwright's own
@@ -17,8 +21,10 @@
 //     the proof. insertText puts its whole string in at once, as one action, like a paste;
 //   - paceClaim(page) when it saves the video: what the video's `shows` ends with, which says the gestures (the parts
 //     captioned "Watch") were filmed at a person's pace only when every input in them was paced and the pointer was
-//     drawn travelling (paceCounts(page) gives the counts).
-// Outside the filmed pass every function does nothing (gesture just runs fn), so the proof pass is unchanged.
+//     drawn travelling (paceCounts(page) gives the counts). In the proof nothing is paced, so it says nothing.
+// Only the filmed pass is paced or captioned: in the proof, caption, gesture and paceClaim act as on a page nobody
+// filmed. A page.setContent in the proof erases the drawing's listeners, and nothing puts them back (that would take a
+// round trip), so the pointer isn't drawn after it. In a run that records no video every function does nothing.
 // Text (a caption, a label) is measured as evidence.py measures a manifest's `shows`: in characters (code points), at
 // most MAX_TEXT, printable, with no space but the plain one.
 //
@@ -106,6 +112,11 @@ const MAX_TYPED = Math.floor(MOVE_CAP_MS / KEY_FLOOR_MS);
 /** True in the filmed pass: with-browser --film sets FACTORY_EVIDENCE_PACE=1 for a stage that records video. */
 export function filming(env = process.env) {
   return env.FACTORY_EVIDENCE_PACE === "1" && env.FACTORY_EVIDENCE_VIDEO === "1";
+}
+
+/** True in any run that records video, the proof and the filmed pass alike: the pointer and press rings are drawn. */
+export function drawing(env = process.env) {
+  return env.FACTORY_EVIDENCE_VIDEO === "1";
 }
 
 // The page's side, run in each document of the recorded context before its own scripts. The caption strip sits at
@@ -244,7 +255,7 @@ function overlay(captionAt) {
 
 const contexts = new WeakSet();
 // page -> { at: {x, y}, moved, pacing (gestures running), sentDowns and sentKeys (the most pointerdown and keydown
-// events this module's calls can cause), and the counts paceCounts gives }
+// events this module's calls can cause), and the counts paceCounts gives }. Filmed-pass pages only.
 const pages = new WeakMap();
 
 // Python's str.isprintable, which evidence.py applies to `shows`: no control, format, unassigned or private-use
@@ -483,28 +494,31 @@ async function pointerCheck(page, state, points = []) {
 }
 
 /**
- * Film the recorded context: call it before the context's first page opens (open pages are filmed too). Only in the
- * filmed pass; returns whether it filmed. options.captionAt: "bottom" (default) or "top", for a layout whose bottom
- * edge holds what CD needs to see.
+ * Film the recorded context: call it before the context's first page opens (open pages are filmed too). In any run
+ * that records video, the proof as well as the filmed pass; returns whether it filmed. In the proof only the drawing
+ * script goes in: its pages aren't tracked, so nothing captions, paces or asks them anything. options.captionAt:
+ * "bottom" (default) or "top", for a layout whose bottom edge holds what CD needs to see.
  */
 export async function filmContext(context, options = {}) {
-  if (!filming()) return false;
+  if (!drawing()) return false;
   if (contexts.has(context)) return true;
   const captionAt = options.captionAt === "top" ? "top" : "bottom";
   contexts.add(context);
+  const paced = filming();
   const script = `(${overlay.toString()})(${JSON.stringify(captionAt)});`;
   await context.addInitScript({ content: script });
   for (const page of context.pages()) {
-    track(page);
+    if (paced) track(page);
     await page.evaluate(script).catch((e) => log(`an open page wasn't filmed: ${e.message.split("\n")[0]}`));
   }
-  context.on("page", track);
+  if (paced) context.on("page", track);
   return true;
 }
 
 /**
- * Show text in the caption strip of a filmed page, at once: "Step 2: ...". Text past MAX_TEXT characters is cut, with
- * an ellipsis, so a step's full `shows` fits behind "Step n: ". Does nothing on any other page.
+ * Show text in the caption strip of a page filmed in the filmed pass, at once: "Step 2: ...". Text past MAX_TEXT
+ * characters is cut, with an ellipsis, so a step's full `shows` fits behind "Step n: ". Does nothing on any other
+ * page, the proof's included: it doesn't even ask the page.
  */
 export async function caption(page, text) {
   const shown = checkText("a caption", text, { shorten: true });
@@ -516,9 +530,9 @@ export async function caption(page, text) {
 }
 
 /**
- * Run fn, the moves and presses that show the bug, at a person's pace on a filmed page, with label in the caption
- * strip while it runs ("Watch: ..."). Elsewhere it just runs fn. A locator action inside it runs unpaced: use
- * page.mouse and page.keyboard for the gesture.
+ * Run fn, the moves and presses that show the bug, at a person's pace on a page filmed in the filmed pass, with label
+ * in the caption strip while it runs ("Watch: ..."). Elsewhere, the proof included, it just runs fn. A locator action
+ * inside it runs unpaced: use page.mouse and page.keyboard for the gesture.
  */
 export async function gesture(page, label, fn) {
   checkText("a gesture's label", label);
@@ -576,8 +590,8 @@ export function paceCounts(page) {
  * What the video's `shows` ends with, from paceCounts(page) on the recorded page. It speaks for the gestures only,
  * which the video captions "Watch: ...": '; filmed at a person's pace where captioned "Watch"' when they paced an input
  * and every check passed, '; filmed, but a move captioned "Watch" ran at full speed' when one ran unpaced, and "" when
- * a check couldn't be made or nothing was paced (no gesture, or a page nobody filmed). A helper appends it as it is,
- * shortening the rest of `shows` by its length.
+ * a check couldn't be made or nothing was paced (no gesture, the proof, or a page nobody filmed). A helper appends it
+ * as it is, shortening the rest of `shows` by its length.
  */
 export function paceClaim(page) {
   const { paced, unpaced, unchecked } = paceCounts(page);

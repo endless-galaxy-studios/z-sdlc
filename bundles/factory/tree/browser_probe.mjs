@@ -160,9 +160,11 @@ async function allowedHost() {
 }
 
 // The filmed pass's overlay (evidence_film.mjs, D6 rule 7), which the job copies beside this file: the same stepped
-// move on a page with a canvas under a DOM button, in a plain context and a filmed one. The overlay must change no hit
-// test, no pointer coordinate and nothing an observer of <body> sees; it must draw the pointer; and a gesture must
-// hold each step. Timing is checked only from below: the remote browser makes everything slower, never faster.
+// move on a page with a canvas under a DOM button, in a plain context, a proof's (video, no --film) and a filmed one.
+// The overlay must change no hit test, no pointer coordinate and nothing an observer of <body> sees; it must draw the
+// pointer, in the proof too; and a gesture must hold each step in the filmed pass, and pace and caption nothing in the
+// proof.
+// Timing is checked only from below: the remote browser makes everything slower, never faster.
 const FILM_PAGE = `<!doctype html><title>factory film probe</title><style>body{margin:0}canvas{position:absolute;left:0;top:0}
 #b{position:absolute;left:200px;top:200px;width:90px;height:32px}</style><canvas id=c width=640 height=480></canvas>
 <button id=b>Undo</button><script>
@@ -203,9 +205,14 @@ async function filmChecks(browser, appUrl) {
   } catch (e) {
     return out("film", "unchecked", `evidence_film.mjs didn't load beside the probe: ${e.message}`);
   }
-  const pass = async (filmed) => {
+  // pace and video: FACTORY_EVIDENCE_PACE and FACTORY_EVIDENCE_VIDEO, as with-browser sets them. In the proof (0 and
+  // 1) the caption strip's pixels are read during the gesture and after a step's caption, against the strip with the
+  // overlay hidden: no caption may show.
+  const strip = { x: 0, y: 440, width: 640, height: 40 };
+  const pass = async (pace, video) => {
+    const proofMode = pace === "0" && video === "1";
     const saved = [process.env.FACTORY_EVIDENCE_PACE, process.env.FACTORY_EVIDENCE_VIDEO];
-    [process.env.FACTORY_EVIDENCE_PACE, process.env.FACTORY_EVIDENCE_VIDEO] = filmed ? ["1", "1"] : ["0", "0"];
+    [process.env.FACTORY_EVIDENCE_PACE, process.env.FACTORY_EVIDENCE_VIDEO] = [pace, video];
     const context = await browser.newContext({ viewport: { width: 640, height: 480 } });
     try {
       const on = await film.filmContext(context);
@@ -213,25 +220,36 @@ async function filmChecks(browser, appUrl) {
       await page.goto(`${appUrl}film`, { timeout: 30000 });
       await page.mouse.move(100, 210);
       await page.evaluate(() => { window.__moves = []; window.__body = 0; });
-      await film.gesture(page, "the probe's stepped move", () => page.mouse.move(400, 240, { steps: 8 }));
+      let during = null;
+      await film.gesture(page, "the probe's stepped move", async () => {
+        if (proofMode) during = await page.screenshot({ clip: strip });
+        await page.mouse.move(400, 240, { steps: 8 });
+      });
       const hits = await page.evaluate((pts) => pts.map(([x, y]) => (document.elementFromPoint(x, y) || {}).id || "none"), FILM_POINTS);
       const r = await page.evaluate(() => ({ moves: window.__moves, body: window.__body,
         host: document.documentElement.querySelectorAll(":scope > factory-film").length }));
-      let drawn = null;
+      let drawn = null, captioned = null;
       if (on) {
         const clip = { x: 398, y: 238, width: 12, height: 14 };
+        if (proofMode) await film.caption(page, "Step 1: the probe's caption");
         const shot = await page.screenshot({ clip });
+        const after = proofMode ? await page.screenshot({ clip: strip }) : null;
         await page.evaluate(() => { document.querySelector("factory-film").style.display = "none"; });
         drawn = !shot.equals(await page.screenshot({ clip }));
+        if (proofMode) {
+          const bare = await page.screenshot({ clip: strip });
+          captioned = !during.equals(bare) || !after.equals(bare);
+        }
       }
-      return { on, hits, ...r, drawn };
+      return { on, hits, ...r, drawn, captioned, counts: Object.values(film.paceCounts(page)).join("/"),
+        claim: film.paceClaim(page) };
     } finally {
       await context.close().catch(() => {});
       [process.env.FACTORY_EVIDENCE_PACE, process.env.FACTORY_EVIDENCE_VIDEO] = saved;
     }
   };
   try {
-    const plain = await pass(false), filmed = await pass(true);
+    const plain = await pass("0", "0"), proof = await pass("0", "1"), filmed = await pass("1", "1");
     if (plain.on || !filmed.on) return out("film", "unchecked", `filmContext filmed ${plain.on}/${filmed.on}, expected false/true`);
     // Each step's own hit test, made in the page as the pointer arrived (the pointer drawn there in the filmed pass),
     // and the points above once the gesture's caption is showing.
@@ -250,6 +268,16 @@ async function filmChecks(browser, appUrl) {
     const floor = film.STEP_MS / 2;
     out("film-paced", gaps.length === 7 && least >= floor ? "paced" : "unpaced",
       `shortest gap between steps ${least} ms (want at least ${floor})`);
+    // The proof: its pointer drawn as the filmed pass's is, with the same hits, path and body as the plain run, no
+    // caption shown, and nothing paced or counted (gestures/paced/unpaced/not checked all 0), so its video claims no
+    // pace. Its gaps are only reported.
+    const proofGaps = proof.moves.slice(1).map((m, i) => m[3] - proof.moves[i][3]);
+    const proofVerdict = !proof.on || !proof.drawn ? "undrawn"
+      : targets(proof) !== targets(plain) || path(proof) !== path(plain) || proof.body !== 0 || proof.host !== 1 ? "changed"
+      : proof.captioned ? "captioned"
+      : proof.counts !== "0/0/0/0" || proof.claim !== "" ? "paced" : "drawn";
+    out("film-proof", proofVerdict, `counts ${proof.counts}; caption ${proof.captioned ? "shown" : "none"}; longest gap `
+      + `between steps ${proofGaps.length ? Math.round(Math.max(...proofGaps)) : 0} ms; hits ${targets(proof)}`);
   } catch (e) {
     out("film", "unchecked", e.message);
   }

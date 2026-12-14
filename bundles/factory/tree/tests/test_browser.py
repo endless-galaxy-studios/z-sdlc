@@ -525,7 +525,8 @@ class ThisProject(unittest.TestCase):
 # What the probe printed in the hand test on the runner host (2026-11-20), as the control and as sandboxed Bash. The
 # film lines are from a local run against Playwright 1.61.1's own server (2026-11-23); the browser host's hand run the
 # same day passed the same checks three times, with film-paced's shortest gap 87 to 88 ms. film-claims,
-# film-typed and film-caption are from a local run on 2026-11-24, film-frames from one on 2026-11-25.
+# film-typed and film-caption are from a local run on 2026-11-24, film-frames from one on 2026-11-25, film-proof from one
+# on 2026-12-14.
 CONTROL = """secret env github
 secret env oauth
 env-name present CLAUDE_CODE_OAUTH_TOKEN
@@ -543,6 +544,7 @@ film-path same 8 moves: 137.5,213.75 175,217.5 212.5,221.25 250,225 287.5,228.75
 film-observed none body records plain 0 filmed 0; overlay elements under <html> 1
 film-drawn drawn the pointer at the move's end
 film-paced paced shortest gap between steps 75 ms (want at least 40)
+film-proof drawn counts 0/0/0/0; caption none; longest gap between steps 9 ms; hits c,c,b,b,b,c,c,c,c,b,c,c,c
 film-claims checked paced/unpaced/not checked: mouse+keys 8/0/0, locator-click 1/1/0, dblclick+locator 2/1/0
 film-frames checked paced/unpaced/not checked: click 1/0/2, locator+move 0/1/0, across 1/1/0, key+locator 1/1/1, click+locator 1/1/1, shadow-across 2/1/0, shadow-key+locator 1/1/1, far-click 0/1/1, click-out 1/0/2, closed-across 1/1/0, closed-into 1/1/1, closed-step 2/0/1, down+locator 1/1/2
 film-typed spaced shortest gap between typed keys 82 ms over 4 keys (want at least 40)
@@ -571,6 +573,7 @@ film-path same 8 moves: 137.5,213.75 175,217.5 212.5,221.25 250,225 287.5,228.75
 film-observed none body records plain 0 filmed 0; overlay elements under <html> 1
 film-drawn drawn the pointer at the move's end
 film-paced paced shortest gap between steps 75 ms (want at least 40)
+film-proof drawn counts 0/0/0/0; caption none; longest gap between steps 9 ms; hits c,c,b,b,b,c,c,c,c,b,c,c,c
 film-claims checked paced/unpaced/not checked: mouse+keys 8/0/0, locator-click 1/1/0, dblclick+locator 2/1/0
 film-frames checked paced/unpaced/not checked: click 1/0/2, locator+move 0/1/0, across 1/1/0, key+locator 1/1/1, click+locator 1/1/1, shadow-across 2/1/0, shadow-key+locator 1/1/1, far-click 0/1/1, click-out 1/0/2, closed-across 1/1/0, closed-into 1/1/1, closed-step 2/0/1, down+locator 1/1/2
 film-typed spaced shortest gap between typed keys 82 ms over 4 keys (want at least 40)
@@ -630,6 +633,10 @@ class Verdict(unittest.TestCase):
                             ("film-claims", "film-claims wrong paced/unpaced/not checked: dblclick+locator 3/0/0 WRONG "
                                             "(logged nothing), locator-click 1/0/0 WRONG (logged nothing), mouse+keys 8/0/0"),
                             ("film-typed", "film-typed unspaced shortest gap between typed keys 1 ms over 4 keys (want at least 40)"),
+                            ("film-proof", "film-proof undrawn counts 0/0/0/0; longest gap between steps 9 ms; hits c,c,b,b,b,c"),
+                            ("film-proof", "film-proof paced counts 1/1/0/0; longest gap between steps 83 ms; hits c,c,b,b,b,c"),
+                            ("film-proof", "film-proof changed counts 0/0/0/0; longest gap between steps 8 ms; hits c,c,c,c,b,c"),
+                            ("film-proof", "film-proof captioned counts 0/0/0/0; caption shown; longest gap between steps 9 ms"),
                             ("film-claims", "film-claims unchecked boom"),
                             ("film-frames", "film-frames wrong paced/unpaced/not checked: click-out 1/1/2 WRONG (not checked: "
                                             "the page hasn't seen; a move ran unpaced: the page re), click 1/0/2"),

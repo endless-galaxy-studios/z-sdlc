@@ -37,6 +37,55 @@ Each entry contains:
 
 ---
 
+## 2026-12-14: A pause and the time budget reach a working agent through a hook
+
+**Origin:** The incubator's trials. Twice, an implement agent paused mid-run never looked for the pause file and finished anyway. CD chose a factory-installed hook. The incubator's PR #214 built it, and a real run proved it: the agent stopped about 50 seconds after `factory:pause`, committed its work, returned `unfinished` with what was left, and the lift carried it on.
+
+**What changed:**
+1. `process/factory.md` § Labels, `factory:pause`:
+   - Implement's job installs `pause_hook.py` as Claude Code's managed settings, with `allowManagedHooksOnly` so the project's own hooks stay off.
+   - While the pause file exists, the hook refuses the agent's next tool call, a subagent's included, until the agent commits and returns `unfinished`.
+   - The same hook refuses new work once the time budget has 20 minutes left.
+2. `process/headless-mode.md` § Stop before a time limit: a caller may enforce the margin by refusing new tool calls, and the run then commits and returns the named status.
+
+**Rationale:** An instruction in the prompt depends on the agent remembering it, and a long run that works through subagents doesn't. A refused tool call can't be missed, and the agent still makes its own commit and says what's left.
+
+---
+
+## 2026-12-14: The proof's video draws the factory's pointer, never a caption
+
+**Origin:** CD's decision, 2026-12-14: the proof run's video draws the pointer too, with no pacing and no captions. Built
+and measured in the pilot project, whose browser workload the incubator doesn't have, and copied here so a project
+migrating from the bundle passes the pilot's drift guard.
+
+**What happened:**
+- The proof's video is the one that usually ships, since the filmed pass rarely runs, and it showed no pointer.
+- `filmContext` refused unless `FACTORY_EVIDENCE_PACE=1`, so no helper could draw on the proof.
+- A caption is a round trip to the page, about 100 ms on the pilot's board with the trace on. Next to a gesture or before
+  a screenshot, that is a wait in the proof, so the proof gets none.
+- Measured on the pilot's bug: drawn and undrawn proofs, run interleaved, had the same hit targets, event order and step
+  timing, and failed the same assertion. A drawn proof of the fixed code passed.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/evidence_film.mjs`:** `drawing()` (`FACTORY_EVIDENCE_VIDEO=1`). `filmContext` draws in any
+   run that records video. In the proof it adds only the drawing script, the pointer and press rings, and tracks no
+   page, so `caption`, `gesture` and `paceClaim` act as on a page nobody filmed and never ask the page anything. The
+   filmed pass is unchanged.
+2. **`bundles/factory/tree/browser_probe.mjs`, `browser_check.py`:** factory-smoke's `film-proof`, now required: the
+   proof's pointer is drawn, with the same hits, path and body as a plain run, no caption, and nothing paced or counted.
+3. **`bundles/factory/tree/tests/test_evidence_film.py`, `tests/test_browser.py`:** the proof's cases, and the new
+   probe line and its failures.
+4. **`bundles/factory/tree/with-browser`:** its comments say the proof is drawn, never captioned or paced.
+5. **`process/factory.md` D6 rule 7, and rule 5 in the `factory-browser` mirror and its copies in `sdlc-implement`, `sdlc-revise` and `sdlc-reproduce`:** the proof is never paced, captioned or annotated with Playwright's `showActions`, and the film module draws only the pointer and press rings on it. Without a filmed pass, a full-speed gesture still can't be followed, even with the pointer drawn.
+
+**Project action:** None. A project's evidence helper that loads the module only in the filmed pass keeps an undrawn
+proof until it loads it whenever the run records video.
+
+**Rationale:** Minor: new behavior and a new required smoke check, no `[contract-change]`.
+
+---
+
 ## 2026-12-14: Test economy: a test earns its place by a failure no other test catches
 
 **Origin:** An external audit of the factory's test suite in the incubator, at CD's request. It proposed 15 cuts, each proven by breaking the behavior the test guarded and watching a remaining test fail, and six guidelines to stop such tests being written. CD agreed with them.
