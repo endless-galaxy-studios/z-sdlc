@@ -1,5 +1,5 @@
 {
-  "_doc": "This repository's factory settings. render.py renders .github/workflows/factory-*.yml from templates/ with them (and planning.json's database); the factory's scripts and workflow_policy.py read them at run time. The app, image and smoke.echo_host values are placeholders: Enablement fills them with your organization's factory App, job image and echo service, and bootstrap.py adds the runner-group entries only once it has (it creates the labels and environments before). The runner labels and environment names are defaults every project in the organization shares (runners.ci is the CI tier's, for a project's own self-hosted CI jobs; host/setup.sh's TIER=ci); set the stack block for this project (process/factory.md, Enablement). Edit this or a template, then run render.py; CI's render check refuses a workflow edited by hand.",
+  "_doc": "This repository's factory settings. render.py renders .github/workflows/factory-*.yml from templates/ with them (and planning.json's database); the factory's scripts and workflow_policy.py read them at run time. They are merged over defaults.json, key by key at any depth: the bundle's defaults for the runner labels and groups, the environments, the models, the limits and the improve schedule, which every project in the organization shares and every migration refreshes. Set one of those here only to change it. The app, image and smoke.echo_host values are placeholders: Enablement fills them with your organization's factory App, job image and echo service, and bootstrap.py adds the runner-group entries only once it has (it creates the labels and environments before). runners.ci is the CI tier's label, for a project's own self-hosted CI jobs (host/setup.sh's TIER=ci); set the stack block for this project (process/factory.md, Enablement). Edit this or a template, then run render.py; CI's render check refuses a workflow edited by hand.",
   "app": {
     "user_id": 0,
     "login": "your-factory-app[bot]"
@@ -9,64 +9,14 @@
     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   },
   "runners": {
-    "strict": "factory",
-    "planning": "factory-plan",
-    "production": "factory-prod",
     "ci": "factory-ci"
-  },
-  "environments": {
-    "writer": "factory-writer",
-    "planning": "factory-planning",
-    "production": "factory-production"
   },
   "release": {
     "_doc": "How production gets this project's code (process/factory.md, D4 rule 13). The default, a release branch: every host that serves production deploys it, and CD's merge of a PR into it is the deploy. A release gate deploys partway through a plan, and a plan's Release section gets a release PR into it when CD merges the plan's execution PR (factory-release-pr.yml). Create it at main's tip, with its two rulesets, before the first plan that releases (Enablement steps 2 and 9). Empty is the fallback, for a production host that can't follow a branch yet: the broker deploys an execution PR's head in a gate, before CD merges it.",
     "branch": "release/production"
   },
-  "models": {
-    "triage": {
-      "default": "claude-sonnet-5-5",
-      "options": [
-        "claude-sonnet-5-5",
-        "claude-opus-5-5",
-        "claude-haiku-5-5"
-      ]
-    },
-    "implement": {
-      "default": "claude-sonnet-5-5",
-      "options": [
-        "claude-sonnet-5-5",
-        "claude-opus-5-5"
-      ]
-    },
-    "plan": {
-      "default": "claude-opus-5-5",
-      "options": [
-        "claude-opus-5-5",
-        "claude-sonnet-5-5"
-      ]
-    },
-    "revise": "claude-sonnet-5-5",
-    "revise_doc": "claude-opus-5-5",
-    "improve": "claude-opus-5-5",
-    "smoke": {
-      "default": "claude-sonnet-5-5",
-      "options": [
-        "claude-sonnet-5-5",
-        "claude-opus-5-5",
-        "claude-haiku-5-5"
-      ]
-    },
-    "probe": "claude-haiku-5-5"
-  },
   "limits": {
-    "agent_minutes": 240,
-    "command_minutes": 10,
-    "code_revisions": 3,
-    "doc_revisions": 5
-  },
-  "improve": {
-    "cron": "23 22 * * 0"
+    "command_minutes": 10
   },
   "smoke": {
     "_doc": "factory-smoke's stand-in service: a host that echoes each request's headers back as indented JSON (httpbin's /headers), so the services probes can see what the sandbox proxy injected. echo/ holds its source: a Cloudflare Worker, or a small server for any container host behind HTTPS. host_probes: the runner host's own addresses (LAN, VPN, compose network gateways), space-separated, which smoke's isolation probe must find unreachable from a job; the default Docker bridge and rootless gateways are always probed.",

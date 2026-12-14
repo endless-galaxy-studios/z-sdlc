@@ -1,13 +1,16 @@
 """File a merged execute PR's checked follow-ups as issues, then start triage on each (factory-follow-ups.yml).
 
-Usage: python3 -I follow_ups.py   (inputs in the environment: REPO, PR, BODY_B64, DEFAULT_BRANCH, RUN_URL;
+Usage: python3 -I follow_ups.py   (inputs in the environment: REPO, PR, CHECKLIST_B64, DEFAULT_BRANCH, RUN_URL;
        GH_TOKEN reads and dispatches, APP_TOKEN writes issues and comments as the factory App)
+       python3 -I follow_ups.py excerpt < body   (factory-advance: the checklist to pass, base64, or nothing)
 
 Policy (CD, 2026-10-09; design: README § Follow-ups):
 - Only a merged, factory-opened execute PR files follow-ups (an executed plan; never a direct fix). Its
   writer marker `<!-- factory-pr: v1 execute -->` and the App as author prove which stage opened it.
 - The checklist between the guard's markers is the source: checked items are filed, unchecked ones are
-  dropped. The body is the snapshot taken at merge (BODY_B64), so later edits change nothing.
+  dropped. factory-advance passes the checklist as it was at merge (`excerpt`: the body's leading execute marker and
+  the block between the markers, never the whole body, which can be larger than a dispatch's inputs hold), so later
+  edits change nothing.
 - A follow-up's own follow-ups are never filed (depth 1): the source issue's App-written provenance
   marker says it was a follow-up, and the items are listed on it for CD instead.
 - Each filed issue is triaged, then held: triage starts no stage for it until CD adds `factory:go`.
@@ -27,7 +30,10 @@ import subprocess
 import sys
 
 # The factory App's bot user, from this repository's factory.json (beside this file).
-APP = json.loads((pathlib.Path(__file__).resolve().parent / "factory.json").read_text())["app"]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import settings as factory_settings  # noqa: E402
+
+APP = factory_settings.load()["app"]
 APP_USER_ID = APP["user_id"]
 MAX_PER_MERGE = 10
 OPEN, CLOSE = "<!-- factory-follow-ups v1 -->", "<!-- /factory-follow-ups -->"
@@ -37,8 +43,7 @@ PROVENANCE = re.compile(r"<!-- factory-follow-up: (\{[^<>]*\}) -->")
 HEAD = re.compile(r"^factory/(\d+)-impl$")
 UNESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
 # What the guard refuses in agent text, re-checked because the body is editable until merge.
-UNSAFE = re.compile(r"<!--|sk-ant-|gh[pousr]_[A-Za-z0-9_]{20}|github_pat_|ctx7sk|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-                    r"|!\[|<\s*(img|picture|source|video|audio|svg|iframe|object|embed)\b", re.I)
+UNSAFE = re.compile(r"<!--|sk-ant-|gh[pousr]_[A-Za-z0-9_]{20}|github_pat_|ctx7sk|-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)
 STATE_LABELS = {"factory:ready-for-dispatch", "factory:ready-to-plan", "factory:needs-input", "factory:wait"}
 
 
@@ -77,6 +82,16 @@ def provenance(issue):
     return data if isinstance(data, dict) else None
 
 
+def excerpt(body):
+    """What factory-advance passes for a merged PR's body: its leading execute marker, if it has one, and the
+    checklist block, markers included; '' when there's no checklist. parse() and main()'s checks read it as they
+    would the whole body."""
+    if OPEN not in body or CLOSE not in body:
+        return ""
+    lead = EXECUTE_MARKER + "\n" if body.lstrip().startswith(EXECUTE_MARKER) else ""
+    return lead + body[body.index(OPEN):body.index(CLOSE) + len(CLOSE)] + "\n"
+
+
 def plan_filing(items, pr, existing):
     """Decide each item's fate. `existing` maps (pr, item id) to an issue number already filed.
     Returns (keep, create, overflow, skipped): keep = [(item, number)], create = [item], overflow =
@@ -86,7 +101,7 @@ def plan_filing(items, pr, existing):
         if not item["checked"]:
             skipped.append((item, "unchecked"))
         elif UNSAFE.search(item["title"] + " " + item["text"]):
-            skipped.append((item, "refused: a marker, credential-like string or embed"))
+            skipped.append((item, "refused: a marker or credential-like string"))
         elif (pr, item["id"]) in existing:
             keep.append((item, existing[(pr, item["id"])]))
         elif len(create) >= MAX_PER_MERGE:
@@ -97,7 +112,9 @@ def plan_filing(items, pr, existing):
 
 
 def issue_body(item, pr, source):
-    marker = json.dumps({"pr": pr, "issue": source, "item": item["id"], "depth": 1}, separators=(",", ":"))
+    # What a re-run matches on: the PR and the item. The source issue is in the text; a follow-up's own are never
+    # filed, which the marker's presence says.
+    marker = json.dumps({"pr": pr, "item": item["id"]}, separators=(",", ":"))
     return (f"{item['text']}\n\n"
             f"Follow-up {item['id']} from PR #{pr} (issue #{source}), proposed by the factory when the plan was "
             f"executed and kept by CD at merge. It is triaged, then held: add `factory:go` to start the next stage.\n\n"
@@ -124,7 +141,7 @@ def api_list(token, path):
 def main():
     repo, pr, default = os.environ["REPO"], int(os.environ["PR"]), os.environ["DEFAULT_BRANCH"]
     read, write, run_url = os.environ["GH_TOKEN"], os.environ["APP_TOKEN"], os.environ["RUN_URL"]
-    body = base64.b64decode(os.environ["BODY_B64"]).decode("utf-8", errors="replace")
+    body = base64.b64decode(os.environ["CHECKLIST_B64"]).decode("utf-8", errors="replace")
 
     pull = api(read, f"repos/{repo}/pulls/{pr}")
     head = HEAD.match(pull["head"]["ref"])
@@ -202,4 +219,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["excerpt"]:
+        text = excerpt(sys.stdin.read())
+        print(base64.b64encode(text.encode()).decode() if text else "")
+        sys.exit(0)
     sys.exit(main())

@@ -24,7 +24,7 @@ A run that stops for CD (a question, the discovery check-in, its time budget) us
 but not its working tree, and a run killed at its time limit kept nothing it could resume (handoff § work
 survives no stop). What it restores is checked the way the publish guard checks a planning stage's
 commits: a straight line on the base, only the paths the stage may write (docs/ and the SDLC hygiene
-files), nothing CODEOWNERS owns and no agent configuration, no symlinks or submodules. The resumed job
+files), nothing the guard refuses (implement_guard.refused), no symlinks or submodules. The resumed job
 loads the project's settings from this tree, so a path it can't vouch for means nothing is restored.
 """
 
@@ -89,14 +89,15 @@ def save(out, base):
         raise Refused(f"uncommitted changes are {len(patch)} bytes (cap {MAX_PATCH_BYTES})")
     if patch:
         (out / "work.patch").write_bytes(patch)
-    (out / "work.json").write_text(json.dumps({"base": base, "head": head, "commits": commits, "patch": bool(patch)}))
+    # Commits there are when the head isn't the base: the bundle holds them.
+    (out / "work.json").write_text(json.dumps({"base": base, "head": head, "patch": bool(patch)}))
     return bool(commits or patch)
 
 
-def allowed(path, stage, patterns):
+def allowed(path, stage, infrastructure):
     if not path or path.startswith("/") or {".", ".."} & set(path.split("/")):
         return False
-    if guard.agent_config(path) or guard.protected(path, patterns):
+    if guard.refused(path, infrastructure):
         return False
     if stage in guard.DOC_STAGES:
         return path.startswith(guard.DOC_STAGE_PATHS)
@@ -120,7 +121,7 @@ def patch_paths(patch_file):
     return names, bool(special)
 
 
-def check(state, stage, main, patterns):
+def check(state, stage, main, infrastructure):
     """The saved work's base, head and patch file, if the stage may have all of it."""
     meta = json.loads((state / "work.json").read_text())
     base, head = meta.get("base", ""), meta.get("head", "")
@@ -131,7 +132,7 @@ def check(state, stage, main, patterns):
     if subprocess.run(["git", "merge-base", "--is-ancestor", base, main]).returncode:
         raise Refused("the saved base isn't on main")
     bundle = state / "work.bundle"
-    if meta.get("commits"):
+    if base != head:
         if not bundle.is_file():
             raise Refused("the saved commits are missing")
         git("bundle", "verify", "-q", str(bundle))
@@ -148,11 +149,9 @@ def check(state, stage, main, patterns):
         modes = git("diff", "--raw", "--no-renames", base, head)
         if re.search(r"^:\d{6} 1[26]0000 ", modes, re.M):
             raise Refused("the saved commits add a symlink or submodule")
-        bad = [p for p in changed if p and not allowed(p, stage, patterns)]
+        bad = [p for p in changed if p and not allowed(p, stage, infrastructure)]
         if bad:
             raise Refused(f"the saved commits change {bad[0]}, which the {stage} stage may not")
-    elif base != head:
-        raise Refused("the saved state has no commits but a different head")
     patch = state / "work.patch"
     if meta.get("patch"):
         if not patch.is_file() or patch.stat().st_size > MAX_PATCH_BYTES:
@@ -160,7 +159,7 @@ def check(state, stage, main, patterns):
         paths, special = patch_paths(patch)
         if special:
             raise Refused("the saved changes add a symlink or submodule")
-        bad = [p for p in paths if not allowed(p, stage, patterns)]
+        bad = [p for p in paths if not allowed(p, stage, infrastructure)]
         if bad:
             raise Refused(f"the saved changes touch {bad[0]}, which the {stage} stage may not")
     return base, head, patch if meta.get("patch") else None
@@ -184,10 +183,9 @@ def restore(state, stage, main):
     state = pathlib.Path(state)
     if not (state / "work.json").is_file():
         return {"restored": "no", "base": main, "why": "no saved work"}
-    patterns = guard.codeowners_patterns(pathlib.Path(".github/CODEOWNERS").read_text())
     try:
-        base, head, patch = check(state, stage, main, patterns)
-    except (Refused, ValueError, OSError) as e:
+        base, head, patch = check(state, stage, main, guard.fallback_paths())
+    except (Refused, guard.Refused, ValueError, OSError) as e:
         return {"restored": "no", "base": main, "why": str(e)}
     git("checkout", "-q", "--detach", head)
     if patch:

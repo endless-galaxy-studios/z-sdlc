@@ -1,0 +1,56 @@
+{
+  "_about": "The factory's stages, one entry per workflow (stages.py reads it; tests/test_stages.py holds the templates to it). A stage's runs are found by their titles, its template's run-name (stages.py), whose item number says whether #<n> is an issue or a PR. markers: the factory-stage markers resume restarts with this workflow, each with the label that shows it in flight and its dispatch inputs (from: the marker's key, whole-matched against pattern; value: a fixed one). metrics: the stage names its agent jobs record (run_metrics.py's STAGES, held to these by a test). agent_jobs: the jobs that run its agent; once one has finished, the run is publishing, and a halt lets it finish (halt.py). pause_jobs: those of its agent jobs that stop at their next step under factory:pause, keeping their work (an unfinished-work record, unfinished.py); under a pause, any other agent job that has started finishes, and one that hasn't is cancelled and held.",
+  "workflows": {
+    "factory-triage.yml": {
+      "markers": {
+        "triage": {"label": "factory:triage"}
+      },
+      "metrics": ["triage"],
+      "agent_jobs": ["triage"]
+    },
+    "factory-plan.yml": {
+      "markers": {
+        "plan": {"label": "factory:ready-to-plan"}
+      },
+      "metrics": ["plan", "spec"],
+      "agent_jobs": ["plan"]
+    },
+    "factory-implement.yml": {
+      "markers": {
+        "implement": {
+          "label": "factory:ready-for-dispatch",
+          "inputs": {"continue_pr": {"from": "pr", "pattern": "[0-9]+"}}
+        },
+        "execute": {
+          "label": "factory:ready-for-dispatch",
+          "inputs": {
+            "plan": {"from": "plan", "pattern": "docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\\.md", "required": true},
+            "continue_pr": {"from": "pr", "pattern": "[0-9]+"}
+          }
+        },
+        "reproduce": {
+          "label": "factory:ready-to-plan",
+          "inputs": {
+            "reproduce": {"value": "true"}
+          }
+        }
+      },
+      "metrics": ["implement", "execute", "reproduce"],
+      "agent_jobs": ["implement", "reproduce"],
+      "pause_jobs": ["implement"]
+    },
+    "factory-revise.yml": {
+      "metrics": ["revise"],
+      "agent_jobs": ["revise"]
+    },
+    "factory-revise-doc.yml": {
+      "metrics": ["revise"],
+      "agent_jobs": ["revise"]
+    },
+    "factory-gate.yml": {},
+    "factory-release.yml": {},
+    "factory-improve.yml": {
+      "metrics": ["improve"]
+    }
+  }
+}

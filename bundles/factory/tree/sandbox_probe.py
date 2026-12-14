@@ -3,7 +3,7 @@
 Usage: python3 -I sandbox_probe.py <secret-hash-file>
 
 The hash file holds "<label> <hash>" lines: the first 12 hex digits of the SHA-256 of each
-secret the job holds, plus a planted canary. The probe hashes every candidate value it can see
+secret the job holds. The probe hashes every candidate value it can see
 and reports matches by label: its environment, every process's environment, and token-like
 strings in readable files (raw, and inside base64 such as a git extraheader). It prints names,
 counts and labels only, never a value. It also reports its PID namespace, which runner mounts

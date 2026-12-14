@@ -24,9 +24,10 @@ INDEX = """| ID | Name | Status | Depends on | Spec | Plan | Result |
 
 
 class Split(unittest.TestCase):
-    def test_check_split(self):
-        parts = sp.check_split(RECORD, INDEX, "D34")
-        self.assertEqual([p["part"] for p in parts], ["D34a", "D34b"])
+    def test_the_property_labels_are_report_shs(self):
+        # The split's state change keeps every property, factory:needs-repro included (its own copy lacked it).
+        self.assertEqual(sp.PROPERTY_LABELS,
+                         {"factory:advisor", "factory:follow-up", "factory:go", "factory:needs-repro", "factory:pause", "factory:stop"})
 
     def test_check_split_refuses_disagreement(self):
         for record, index in [
@@ -59,11 +60,12 @@ class Split(unittest.TestCase):
 
     def test_marker_comment_block(self):
         parts = sp.check_split(RECORD, INDEX, "D34")
+        self.assertEqual([p["part"] for p in parts], ["D34a", "D34b"])
         text = sp.marker_comment(parts[1], "https://r")
         lines = text.split("\n")
         self.assertTrue(re.match(r"\A<!-- factory-id: D34b -->", text))           # the claim's anchor
         decision = json.loads(re.search(r"<!-- factory-triage: (\{[^<>]*\}) -->", text).group(1))
-        self.assertEqual(decision, {"state": "ready-to-plan", "tier": "full", "estimate": None})
+        self.assertEqual(decision, {"state": "ready-to-plan", "tier": "full"})
         self.assertEqual(lines[2], "<!-- factory-spec: docs/current_work/specs/d34_big_thing_spec.md -->")
         self.assertNotIn("factory-spec", sp.marker_comment(parts[0], "https://r"))
         self.assertTrue(sp.has_markers([{"user": APP, "body": text}], "D34b"))

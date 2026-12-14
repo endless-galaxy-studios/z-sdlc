@@ -5,9 +5,6 @@
   "release_branch": "release/production",
   "release_head_start": "0000000",
   "app_bot_id": 1,
-  "approvers": [
-    1
-  ],
   "instance": "",
   "operator_user": "factory-prod-op",
   "lib_dir": "/usr/local/lib/factory-prod",

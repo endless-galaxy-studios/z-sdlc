@@ -868,7 +868,7 @@ class Staging(unittest.TestCase):
 
     FILES = {"production/factory_op.py": "REAL broker\n", "production/ops.json": "{}\n", "production/config.json": "{}\n",
              "production/factory_op_host.py": "host\n",
-             "gates.py": "gates\n", "ed25519.py": "ed\n", "host/setup-production.sh": "real setup\n",
+             "gates.py": "gates\n", "host/setup-production.sh": "real setup\n",
              "host/production.conf": "PROD_INSTANCE=\n", "host/factory-op-request": "client\n", "host/setup.sh": "runner\n",
              "factory.json": "{}\n"}
 
@@ -919,12 +919,12 @@ class Staging(unittest.TestCase):
         self.assertEqual((self.root / "out/.github/factory/production/factory_op.py").read_text(), "REAL broker\n")
 
     def test_every_file_is_staged_and_only_scripts_from_ops(self):
-        self.make({"production/receipt.pub": "pub\n", "production/ops/health.sh": "h\n",
-                   "production/ops/notes.txt": "not a script\n", "production/stray.py": "not staged\n",
-                   "production/tests/test_x.py": "not staged\n"})
-        self.assertEqual(self.staged(), sorted(list(self.FILES) + ["production/receipt.pub", "production/ops/health.sh"]))
+        self.make({"production/receipt.pub": "a signing broker's public key, which nothing reads now\n",
+                   "production/ops/health.sh": "h\n", "production/ops/notes.txt": "not a script\n",
+                   "production/stray.py": "not staged\n", "production/tests/test_x.py": "not staged\n"})
+        self.assertEqual(self.staged(), sorted(list(self.FILES) + ["production/ops/health.sh"]))
 
-    def test_the_receipt_and_scripts_are_optional(self):
+    def test_the_scripts_are_optional(self):
         self.make()
         self.assertEqual(self.staged(), sorted(self.FILES))
 
@@ -984,17 +984,20 @@ class InstalledFiles(unittest.TestCase):
             repo, lib = tmp / "repo", tmp / "lib"
             (repo / "production" / "ops").mkdir(parents=True)
             (lib / "ops").mkdir(parents=True)
-            for rel, data in {"gates.py": "g\n", "ed25519.py": "e\n", "production/factory_op.py": "b\n",
+            for rel, data in {"gates.py": "g\n", "production/factory_op.py": "b\n",
                               "production/ops.json": "{}\n", "production/factory_op_host.py": "h\n",
                               "production/config.json": "{}\n", "production/ops/a.sh": "a\n"}.items():
                 (repo / rel).write_text(data)
             (lib / "ops" / "stale.sh").write_text("old\n")
             (lib / "stray.py").write_text("not in the digest\n")
+            for name in ("ed25519.py", "receipt.pub"):  # what an install that signed receipts left
+                (lib / name).write_text("left over\n")
             run = lambda: bash(INSTALL_STUB + function("install_broker_files")  # noqa: E731
                                + f"install_broker_files {repo / 'production'} {repo} {lib}\n")
             r = run()
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertFalse((lib / "ops" / "stale.sh").exists())
+            self.assertFalse((lib / "ed25519.py").exists() or (lib / "receipt.pub").exists())
             self.assertEqual(g.installed_ops_files(lib), g.repo_ops_files(repo))
             self.assertIn("factory_op_host.py", g.installed_ops_files(lib))
             # The config the broker reads is the one in the library, and with a host module it is in the digest.
@@ -1079,7 +1082,7 @@ class BlockRead(unittest.TestCase):
 
     def test_secrets_are_made_or_named_never_read(self):
         main = code()[code().index("WORK=$FACTORY_SETUP_STAGED"):]
-        loop = main[main.index('for i in ${SECRET_LABELS[@]+'):main.index('pub=$("$BROKER_CMD" pubkey)')]
+        loop = main[main.index('for i in ${SECRET_LABELS[@]+'):main.index('chown -R "root:$OP_USER" "$CLONE"')]
         self.assertIn('ensure_hex_secret "$f"', loop)
         self.assertIn("stat -c '%a %U:%G' \"$f\"", loop)
         self.assertIn('chmod 600 "$f"; chown root:root "$f"', loop)
@@ -1276,12 +1279,9 @@ class TokenFile(unittest.TestCase):
 
 
 class Preflight(unittest.TestCase):
-    """check_settings with every required command stubbed and stand-ins for the openssl programs; check_python with a
-    stand-in for /usr/bin/python3."""
+    """check_settings with every required command stubbed; check_python with a stand-in for /usr/bin/python3."""
 
-    GOOD_SSL = "OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)"
-
-    def run_check(self, ssl_version=GOOD_SSL, ssl_on_path=False, runner_name="host1-production", agent="agent"):
+    def run_check(self, runner_name="host1-production", agent="agent"):
         text = function("check_settings")
         tools = [t for t in re.search(r"for c in (.*?); do", text, re.S).group(1).split() if t != "\\"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -1290,32 +1290,11 @@ class Preflight(unittest.TestCase):
             for t in tools:
                 (tmp / "bin" / t).write_text("#!/bin/sh\nexit 0\n")
                 (tmp / "bin" / t).chmod(0o755)
-            ssl = tmp / "found" / "openssl" if ssl_on_path else tmp / "openssl"
-            ssl.parent.mkdir(exist_ok=True)
-            if ssl_version is not None:
-                ssl.write_text(f"#!/bin/sh\necho '{ssl_version}'\n")
-                ssl.chmod(0o755)
-            candidates = "/usr/bin/openssl /usr/local/bin/openssl /opt/homebrew/bin/openssl"
-            self.assertIn(candidates, text)
-            script = (f"RUNNER_NAME={runner_name} AGENT_USER={agent}\n"
-                      f"BROKER_PATH={tmp / 'found' if ssl_on_path else tmp / 'empty'}\n"
-                      + text.replace(candidates, str(tmp / "absent" if ssl_on_path else ssl)) + "check_settings\n")
+            script = f"RUNNER_NAME={runner_name} AGENT_USER={agent}\n" + text + "check_settings\n"
             return bash(script, path=f"{tmp / 'bin'}:{os.environ['PATH']}")
 
-    def test_a_host_without_openssl_3_is_refused(self):
-        for version in ("LibreSSL 3.3.6", "OpenSSL 1.1.1w  11 Sep 2023", None):
-            with self.subTest(version=version):
-                r = self.run_check(ssl_version=version)
-                self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertIn("OpenSSL 3 or newer (not LibreSSL) is required", r.stderr)
-
-    def test_openssl_3_and_later_pass(self):
-        for version in ("OpenSSL 3.0.13 30 Jan 2024", "OpenSSL 4.0.3 29 Sep 2026"):
-            with self.subTest(version=version):
-                self.assertEqual(self.run_check(ssl_version=version).returncode, 0)
-        self.assertEqual(self.run_check(ssl_on_path=True).returncode, 0)
-
     def test_the_runner_name_and_agent_login_are_required(self):
+        self.assertEqual(self.run_check().returncode, 0)
         r = self.run_check(runner_name="")
         self.assertEqual(r.returncode, 1)
         self.assertIn("PROD_RUNNER_NAME is required", r.stderr)

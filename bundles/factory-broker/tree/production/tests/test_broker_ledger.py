@@ -1,7 +1,8 @@
-"""The ledger's records (z-sdlc process/factory.md D4 rules 8-9): signed baselines and gate states in either shape. A ledger
+"""The ledger's records (z-sdlc process/factory.md D4 rules 8-9): baselines and gate states in either shape. A ledger
 written before the generic broker records {fingerprints, fp_key_id, seen}; the reader maps it to {release_head, recorded}
 with no host code, so a project adopting the bundle keeps its release head and recorded state without a re-baseline. A
-record that doesn't match the block stops gates and drift, and still gives baseline its release head."""
+ledger written by a broker that signed its records keeps each one signed, under the field's old name: it reads the same.
+A record that doesn't match the block stops gates and drift, and still gives baseline its release head."""
 
 import json
 import unittest
@@ -41,20 +42,28 @@ class LegacyShapeTest(unittest.TestCase):
                 self.assertIsNone(fo.to_state(state))
 
 
+def signed(record):
+    """A record as a broker that signed its records kept it: the record, with a signature nothing reads now."""
+    return {"receipt": record, "sig": "ab" * 64}
+
+
 class LegacyLedgerTest(GateBase):
     def sign_baseline(self, state, at="2026-11-05T11:00:00Z"):
-        self.append_baseline(state, at=at)
+        """A baseline as a broker that signed its records wrote it."""
+        record = {"v": 1, "kind": "baseline", "run": "b", "deployed_state": state, "accepted": [], "note": "n", "by": "t",
+                  "at": at}
+        fo.ledger_append(self.cfg["ledger"], {"event": "baseline", "run": "b", "repo": self.cfg["repo"], "at": at,
+                                              "signed": signed(record)})
 
     def entries(self):
         return fo.ledger_entries(self.cfg["ledger"])
 
     def recorded(self):
-        return fo.recorded_state(self.entries(), gates, self.env.public)
+        return fo.recorded_state(self.entries())
 
     def run_gate(self, steps=None):
         return fo.execute(self.cfg, gates, self.env.cat, request(steps), "def", fakes.APPROVER, 55, self.entries(),
-                          lambda r: gates.sign_receipt(self.env.secret, r), fakes.TOKEN, self.services(), self.env.public,
-                          host_run="run1")
+                          fakes.TOKEN, self.services(), host_run="run1")
 
     def test_a_legacy_baseline_counts_and_matches_so_the_next_gate_needs_no_baseline(self):
         self.sign_baseline(legacy(self.state))
@@ -64,14 +73,13 @@ class LegacyLedgerTest(GateBase):
         self.assertEqual(receipt["status"], "done", receipt)
         self.assertEqual(self.recorded(), self.state)  # the gate's own state, in the new shape, is now the record
         finish = self.entries()[-1]
-        self.assertEqual(set(gates.verify_receipt(self.env.public, finish["state_signed"])["deployed_state"]),
-                         {"release_head", "recorded"})
+        self.assertEqual(set(finish["state"]["deployed_state"]), {"release_head", "recorded"})
 
     def test_a_legacy_gate_state_counts_only_on_its_own_run(self):
-        signed = gates.sign_receipt(self.env.secret, {"v": 1, "kind": "state", "run": "run-A", "deployed_state": legacy(self.state)})
-        fo.ledger_append(self.cfg["ledger"], {"event": "finish", "run": "run-B", "state_signed": signed})
+        state = signed({"v": 1, "kind": "state", "run": "run-A", "deployed_state": legacy(self.state)})
+        fo.ledger_append(self.cfg["ledger"], {"event": "finish", "run": "run-B", "state_signed": state})
         self.assertIsNone(self.recorded())
-        fo.ledger_append(self.cfg["ledger"], {"event": "finish", "run": "run-A", "state_signed": signed})
+        fo.ledger_append(self.cfg["ledger"], {"event": "finish", "run": "run-A", "state_signed": state})
         self.assertEqual(self.recorded(), self.state)
 
     def test_a_later_record_in_either_shape_wins(self):
@@ -93,8 +101,7 @@ class LegacyLedgerTest(GateBase):
         with self.assertRaises(fo.Refused) as cm:
             self.run_gate()
         self.assertIn("recorded outputs changed", str(cm.exception))
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret,
-                                      lambda c, t: self.services(), now_dt=self.clock.now())
+        issues, line = fo.drift_check(self.cfg, self.env.cat, lambda c, t: self.services(), now_dt=self.clock.now())
         self.assertIn("recorded outputs changed", line)
 
     def test_a_value_outside_its_pattern_doesnt_match(self):
@@ -108,7 +115,7 @@ class LegacyLedgerTest(GateBase):
         del old["fingerprints"]["cache"]  # the catalog changed since: it doesn't match, but it still counts
         self.sign_baseline(old)
         console = fakes.Console()
-        self.assertEqual(fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "catalog changed", False,
+        self.assertEqual(fo.cmd_baseline(self.cfg, self.env.cat, "catalog changed", False,
                                          lambda c, t: self.services(), console), 0)
         self.assertEqual(self.recorded()["release_head"], later)  # not release_head_start: accepted hotfixes stay accepted
         self.assertIsNone(fo.state_problem(self.recorded(), self.env.cat))
@@ -117,27 +124,49 @@ class LegacyLedgerTest(GateBase):
     def test_drift_counts_a_legacy_baselines_time(self):
         self.sign_baseline(legacy(self.state), at="2026-11-05T12:30:00Z")
         self.w.add("cache", "SUCCESS", None, age=300)
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret,
-                                      lambda c, t: self.services(), now_dt=self.clock.now())
+        issues, line = fo.drift_check(self.cfg, self.env.cat, lambda c, t: self.services(), now_dt=self.clock.now())
         self.assertEqual(issues, [], line)
 
-    def test_unverified_records_are_listed_in_either_shape(self):
-        self.sign_baseline(legacy(self.state))
-        entries = self.entries()
-        entries[0]["signed"]["receipt"]["deployed_state"]["seen"]["release_head"] = "9" * 40
-        self.assertEqual(fo.unverified_records(entries, gates, self.env.public), [("baseline", "b")])
-        self.assertIsNone(fo.recorded_state(entries, gates, self.env.public))
-
-    def test_the_line_shapes_other_readers_use_are_unchanged(self):
-        self.sign_baseline(self.state)
+    def test_the_line_shapes_other_readers_use(self):
+        self.append_baseline(self.state)
         self.run_gate()
         start, finish = [e for e in self.entries() if e["event"] in ("start", "finish")]
         base = {"repo", "pr", "issue", "gate", "kind", "attempt", "digest", "head", "run", "github_run"}
         self.assertEqual(set(start), base | {"event", "at", "approver"})
-        self.assertEqual(set(finish), base | {"event", "at", "status", "outputs", "state_signed", "plan_blob", "gate_def", "signed"})
+        self.assertEqual(set(finish), base | {"event", "at", "status", "outputs", "state", "plan_blob", "gate_def", "receipt"})
         self.assertEqual(fo.done_outputs(self.entries(), self.cfg["repo"], 7), {"G1": finish["outputs"]})
-        self.assertEqual(fo.stored_receipt(self.entries(), "d" * 64), finish["signed"])
+        self.assertEqual(fo.stored_receipt(self.entries(), "d" * 64), {"receipt": finish["receipt"]})
         json.dumps(self.entries())
+
+    def test_a_ledger_a_signing_broker_wrote_reads_the_same(self):
+        """Its baseline, an ops gate's finish with its state and its receipt, and a release gate's finish, each signed under
+        the field's old name: the next gate needs no baseline, a finished digest gets its receipt again, earlier outputs and
+        the release gate's merge still count, and the drift check counts the baseline's time."""
+        at, later = "2026-11-05T11:00:00Z", "2026-11-05T11:30:00Z"
+        self.sign_baseline(self.state, at=at)
+        base = {"repo": self.cfg["repo"], "pr": 7, "issue": 3, "gate": "G1", "kind": "ops", "attempt": 1, "digest": "e" * 64,
+                "head": "a" * 40, "run": "run0", "github_run": 50}
+        outputs = {"h": {"healthy": "yes"}}
+        receipt = {**base, "v": 1, "status": "done", "steps": [{"id": "h", "op": "health", "status": "done",
+                                                               "outputs": outputs["h"], "why": None}],
+                   "rollback": [], "release_head": self.repo.base, "at": later}
+        state = {"v": 1, "kind": "state", "run": "run0", "deployed_state": self.state}
+        merge = "c" * 40
+        release = {**base, "gate": "G2", "kind": "release", "digest": "f" * 64, "run": "run1", "github_run": 51}
+        release_receipt = {**release, "v": 1, "status": "done", "steps": [], "rollback": [], "at": later,
+                           "release_gate": {"release_pr": 41, "merge": merge, "wait": {}}}
+        for b, r, extra in ((base, receipt, {"outputs": outputs, "state_signed": signed(state)}),
+                            (release, release_receipt, {"outputs": {}, "state_signed": None})):
+            fo.ledger_append(self.cfg["ledger"], {**b, "event": "start", "at": later, "approver": fakes.APPROVER})
+            fo.ledger_append(self.cfg["ledger"], {**b, "event": "finish", "at": later, "status": "done", "plan_blob": "b" * 40,
+                                                  "gate_def": "def", "signed": signed(r), **extra})
+        entries = self.entries()
+        self.assertEqual(fo.recorded_state(entries), self.state)
+        self.assertEqual(fo.stored_receipt(entries, "e" * 64), {"receipt": receipt})
+        self.assertEqual(fo.done_outputs(entries, self.cfg["repo"], 7), {"G1": outputs, "G2": {}})
+        self.assertEqual(fo.gate_merges(entries), {merge: fo.parse_ts(later)})
+        self.assertEqual(fo.baseline_times(entries), [fo.parse_ts(at)])
+        self.assertEqual(self.run_gate()["receipt"]["status"], "done")
 
 
 if __name__ == "__main__":

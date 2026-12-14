@@ -16,14 +16,19 @@
 #                  need and, if host.conf names one, a database port: on this host's own addresses, or on
 #                  the one address PLANNING_DB_HOST names.
 #   TIER=ci        factory-ci: a project's own CI jobs that must run self-hosted (end-to-end suites that
-#                  outgrow GitHub-hosted runners), pull requests included, one disposable runner per job.
-#                  Steps 1-6 as for strict (its user, firewall, caps, rootless Docker, the isolation test),
-#                  then setup-ci.sh: the job image (the project's toolchain with the runner on top, built
-#                  here), the isolation checks, and one systemd slot per concurrent job running
-#                  ci_launcher.py. A slot starts a fresh container per job from a just-in-time runner
-#                  registration and removes it after, so whatever a pull request's job does, to the runner's
-#                  own processes included, ends with its container. The runner-registration App's key must
-#                  already be at /etc/factory-runner/factory-ci/app.pem, root-only (never in a checkout).
+#                  outgrow GitHub-hosted runners), pull requests included. Registered runners like the other
+#                  tiers', each job in a fresh container its workflow names (`container:`, an image from a
+#                  registry, with the job's CPU, memory, process and shared-memory caps as options). Besides
+#                  strict's steps: the cpu, memory and pids controllers delegated to the user (so those caps
+#                  hold), the host's GPUs checked when host.conf names them (CI_JOB_GPUS), and a job-started
+#                  hook that empties the job's workspace, so each job starts clean.
+#   TIER=general   factory-general: light jobs that mustn't wait behind long ones (no Bash, 45 minutes at most, no
+#                  environment or services: replies and triage's agent). Strict's firewall with no opening, its own
+#                  user, slice and rootless Docker, so its jobs never wait on strict's. Two kinds of runner, each with
+#                  a label of its own so neither takes the other's jobs: GENERAL_REPLY_RUNNERS for replies
+#                  (runners.general_replies), registered first, then GENERAL_RUNNERS for the rest (runners.general).
+#                  Raising GENERAL_RUNNERS adds runners at the end; changing GENERAL_REPLY_RUNNERS would give a
+#                  registered runner the other kind's label, which setup refuses (re-register that runner instead).
 #
 # One host can run several organizations' runners. The first keeps the plain names above; each other
 # organization sets RUNNER_INSTANCE in its own host.conf (for example `acme`), and gets its own users
@@ -35,9 +40,10 @@
 #   sudo bash setup.sh                          (strict tier)
 #   sudo TIER=planning bash setup.sh            (planning tier)
 #   sudo TIER=ci bash setup.sh                  (CI tier)
-#   bash setup.sh --print-settings              (show the resolved settings and stop; never as root)
+#   sudo TIER=general bash setup.sh             (general tier)
+#   bash setup.sh --print-settings              (show the resolved settings and stop)
 # The first run for a tier (every tier, strict too) names it and the repository whose default branch sets it up:
-#   sudo TIER=<strict|planning|ci> TIER_OWNER=<owner>/<repository> bash setup.sh
+#   sudo TIER=<strict|planning|ci|general> TIER_OWNER=<owner>/<repository> bash setup.sh
 # The shared tiers (strict, planning) belong to a repository of their own that holds only the host's setup and
 # settings, never to a project; the CI tier belongs to the project whose CI it runs (process/factory.md, Enablement
 # step 8).
@@ -45,21 +51,11 @@
 # (default: <this dir>/reg-token, mode 600). One token registers every new instance (it stays valid for
 # an hour); the file is deleted after use.
 #
-# WHAT ROOT RUNS. Nothing in the checkout is trusted for content: its owner, and any agent session running as that
-# login, can change its files, its git metadata and its config (a replace ref makes `git show` return other bytes
-# than the commit holds while every check of the same copy stays clean). So setup runs in two stages:
-#   BOOTSTRAP (from the checkout; as short as it can be, and it ends in exec or die): reads the tier's repository from
-#     its root-owned record (/etc/factory-runner/tiers/<unit>), or from TIER_OWNER on its first run, never from the
-#     checkout's remote; fetches that repository's default branch into a root-owned clone with root's own read-only
-#     deploy key and a git that reads no config and no replace refs (the first run prints the key to add, and stops);
-#     stages every file setup reads from that clone, each checked against the blob id its tree names; refuses a
-#     checkout whose setup.sh or host.conf isn't the default branch's; then re-executes the staged copy, with a clean
-#     environment.
-#   STAGED COPY (everything with an effect): reads only the staged files and root's clone, and nothing from the
-#     checkout but the registration token, which the bootstrap checked and copied.
-# RESIDUAL. The bootstrap itself is the checkout's script: whoever can change that file before you run it gets root.
-# Run setup from a checkout no agent session can write, such as a fresh clone made just before by a login no agent
-# session uses.
+# BEFORE IT CHANGES ANYTHING, setup checks the checkout it runs from: its repository (its origin) is the one that owns
+# the tier (/etc/factory-runner/tiers/<unit>), and its setup files (.github/factory/host/, factory.json, defaults.json)
+# are its default branch's, fetched with the checkout's own remote just then, so a checkout that is behind or holds a
+# local edit can't set the host up with settings other than the committed ones. git runs as the person who ran sudo,
+# with their own access to the repository. One setup runs at a time on a host.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -67,313 +63,51 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-# ---- what root trusts: its own fetch of the default branch (WHAT ROOT RUNS, above) --------------------------------
-SETUP_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 TIERS_DIR=/etc/factory-runner/tiers
-KEYS_DIR=/etc/factory-runner/deploy-keys
-KNOWN_HOSTS=/etc/factory-runner/github-known-hosts
-CLONES_DIR=/var/lib/factory-runner/setup
-SETUP_REF=refs/factory/setup-tip
-# What setup reads, staged from the tip ("?": the tip may lack it; the checks that need it say so later).
-STAGED=(.github/factory/host/setup.sh .github/factory/host/seccomp-bwrap.json .github/factory/factory.json
-        ?.github/factory/host/host.conf ?.github/factory/host/setup-ci.sh ?.github/factory/host/ci_launcher.py
-        ?.github/factory/host/ci-runner.Dockerfile)
 
-# git as root: no system or global config, no replace objects, literal paths, no prompts, the pinned ssh command,
-# nothing inherited.
-clean_git() {
-  env -i "PATH=$SETUP_PATH" HOME=/nonexistent LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    GIT_NO_REPLACE_OBJECTS=1 GIT_LITERAL_PATHSPECS=1 GIT_TERMINAL_PROMPT=0 "GIT_SSH_COMMAND=${SETUP_SSH:-false}" git "$@"
-}
-
-# Files of the tip ($3) in the root clone ($2), written under $4. Mode ($1) "files": each path after it (a "?" before
-# it if the tip may lack it) must be a regular file, written at its own path. Mode "dir": the one path after it is a
-# directory (or "." for all of it), and its files and links are written relative to it. Each file's bytes must hash
-# to the blob id its tree names, and nothing but files and links is staged.
-stage_tree() {
-  python3 -I - "$SETUP_PATH" "$@" <<'PY'
-import hashlib, os, subprocess, sys
-setup_path, mode, clone, tip, root, *paths = sys.argv[1:]
-env = {"PATH": setup_path, "HOME": "/nonexistent", "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1",
-       "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1",
-       "GIT_TERMINAL_PROMPT": "0"}
-def git(*args, data=None):
-    r = subprocess.run(["git", "-C", clone, *args], env=env, input=data, capture_output=True)
-    if r.returncode:
-        sys.exit(f"git {args[0]}: {r.stderr.decode(errors='replace').strip()}")
-    return r.stdout
-if mode not in ("files", "dir") or (mode == "dir" and len(paths) != 1):
-    sys.exit("stage_tree: files <path>... or dir <path>")
-entries = []  # (file mode, blob id, repository path, staged path)
-for spec in paths:
-    optional = spec.startswith("?")
-    path = spec[1:] if optional else spec
-    whole = mode == "dir" and path in (".", "")
-    listing = git("ls-tree", "-r", "-z", "--full-tree", tip, *([] if whole else ["--", path]))
-    found = []
-    for line in filter(None, listing.split(b"\0")):
-        meta, name = line.split(b"\t", 1)
-        fmode, kind, oid = meta.decode().split(" ")
-        name = name.decode("utf-8", "surrogateescape")
-        if not whole and name != path and not name.startswith(path + "/"):
-            continue
-        if kind == "commit":  # a submodule: another repository's content, never part of this one's
-            continue
-        parts = name.split("/")
-        if kind != "blob" or any(p in ("", ".", "..") for p in parts):
-            sys.exit(f"{name!r}: not a file setup stages")
-        if mode == "files":
-            if name != path or fmode not in ("100644", "100755"):
-                sys.exit(f"{path} isn't a file in the tip {tip[:7]}")
-            found.append((fmode, oid, name, name))
-        else:
-            if name == path:
-                sys.exit(f"{path} isn't a directory in the tip {tip[:7]}")
-            found.append((fmode, oid, name, name if whole else name[len(path) + 1:]))
-    if not found and not optional:
-        sys.exit(f"the tip {tip[:7]} has no {path}")
-    entries += found
-blobs = {}
-ids = sorted({oid for _, oid, _, _ in entries})
-if ids:
-    out, pos = git("cat-file", "--batch", data="".join(i + "\n" for i in ids).encode()), 0
-    for oid in ids:
-        end = out.index(b"\n", pos)
-        head = out[pos:end].decode().split(" ")
-        if len(head) != 3 or head[0] != oid or head[1] != "blob":
-            sys.exit(f"{oid}: the clone's object isn't that blob")
-        size = int(head[2])
-        content = out[end + 1:end + 1 + size]
-        pos = end + 1 + size + 1
-        # The bytes must be the ones the id names: whatever the clone holds, the tree's id is the commit's.
-        if hashlib.sha1(b"blob %d\0" % size + content).hexdigest() != oid:
-            sys.exit(f"{oid}: the bytes the clone holds don't hash to the blob id the tree names")
-        blobs[oid] = content
-for fmode, oid, name, rel in entries:
-    dest = os.path.join(root, rel)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    if fmode == "120000":
-        os.symlink(blobs[oid], dest)
-    elif fmode in ("100644", "100755"):
-        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(blobs[oid])
-            os.fchmod(f.fileno(), 0o755 if fmode == "100755" else 0o644)
-    else:
-        sys.exit(f"{name}: mode {fmode} isn't a file or a link")
-PY
-}
-
-# The default branch GitHub names for the repository at $1 (never the checkout's).
-default_branch() {
-  local line branch=
-  while IFS= read -r line; do
-    if [[ $line =~ ^ref:\ refs/heads/([^[:space:]]+)[[:space:]]+HEAD$ ]]; then branch=${BASH_REMATCH[1]}; fi
-  done < <(clean_git ls-remote --symref "$1" HEAD)
-  [[ $branch =~ ^[A-Za-z0-9._/-]+$ && $branch != *..* ]] || return 1
-  printf '%s\n' "$branch"
-}
-
-# The tip of branch $3 of the repository at $2, fetched into the root clone $1: sets TIP.
-fetch_tip() {
-  clean_git -C "$1" fetch --no-tags --quiet "$2" "+refs/heads/$3:$SETUP_REF" || return 1
-  TIP=$(clean_git -C "$1" rev-parse --verify "$SETUP_REF^{commit}") && [[ $TIP =~ ^[0-9a-f]{40}$ ]]
-}
-
-# The tier's unit name, for its tier ($1) and organization instance ($2).
-tier_unit() {
-  case $1 in
-    strict) echo "factory-runner${2:+-$2}" ;;
-    planning) echo "factory-planner${2:+-$2}" ;;
-    ci) echo "factory-ci${2:+-$2}" ;;
-    *) return 1 ;;
-  esac
-}
-
-# RUNNER_INSTANCE as the checkout's host.conf ($1) sets it, read as text and never run, else the command line's. It
-# only picks which tier's record to read: the staged copy runs the default branch's host.conf, and checks it sets the
-# same.
-conf_instance() {
-  python3 -I - "$1" "${RUNNER_INSTANCE:-}" <<'PY'
-import re, sys
-value = sys.argv[2]
-try:
-    lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-except FileNotFoundError:
-    lines = []
-for line in lines:
-    m = re.fullmatch(r"""\s*(?:export\s+)?RUNNER_INSTANCE=(['"]?)([a-z0-9]*)\1\s*(?:#.*)?""", line)
-    if m:
-        value = m.group(2)
-    elif re.search(r"\bRUNNER_INSTANCE\b", line.split("#", 1)[0]):
-        sys.exit(f"host.conf sets RUNNER_INSTANCE in a way setup can't read as text: write RUNNER_INSTANCE=<name> ({line.strip()!r})")
-if value and not re.fullmatch(r"[a-z][a-z0-9]{0,11}", value):
-    sys.exit("RUNNER_INSTANCE must be a lowercase letter then up to 11 lowercase letters or digits")
-print(value)
-PY
-}
-
-# The repository whose default branch sets up the tier: the one its record ($1) names, or, on the tier's first run,
-# the one the operator names (TIER_OWNER). Never the checkout's remote: that is the checkout owner's to change.
-tier_repo() {
-  local record=$1 repo
-  if [[ -f $record ]]; then
-    repo=$(<"$record")
-    [[ -z ${TIER_OWNER:-} || $TIER_OWNER == "$repo" ]] \
-      || die "the ${TIER:-strict} tier is set up from $repo: run setup without TIER_OWNER, or remove $record to hand the tier to $TIER_OWNER"
+# The checkout's git, as the person who ran sudo: root has no access of its own to the repository, and git run as root
+# would leave root-owned files in that person's checkout. Their SSH agent comes along when sudo kept it
+# (sudo --preserve-env=SSH_AUTH_SOCK). Without sudo (--print-settings, or a root login), plain git.
+checkout_git() {
+  if [[ $EUID -eq 0 && -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+    sudo -u "$SUDO_USER" -H env ${SSH_AUTH_SOCK:+"SSH_AUTH_SOCK=$SSH_AUTH_SOCK"} git -C "$SCRIPT_DIR" "$@"
   else
-    repo=${TIER_OWNER:-}
-    [[ -n $repo ]] \
-      || die "no repository owns the ${TIER:-strict} tier yet: run again with TIER=${TIER:-<tier>} TIER_OWNER=<owner>/<repository>, naming the repository whose default branch sets it up"
+    git -c safe.directory='*' -C "$SCRIPT_DIR" "$@"
   fi
-  [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && ${repo#*/} != . && ${repo#*/} != .. && $repo != *.git ]] \
-    || die "'$repo' isn't <owner>/<repository>"
-  printf '%s\n' "$repo"
 }
 
-# The registration token file ($1): a regular file root or the sudo user owns, readable by nobody else, holding only
-# a token. Opened once, without following a link; every check is made on the open file, and what was checked is
-# copied to $2 (root-only), so a swap of the path after the check changes nothing.
-copy_token_file() {
-  python3 -I - "$1" "$2" "${SUDO_UID:-0}" <<'PY'
-import os, re, stat, sys
-src, dest, sudo_uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
-try:
-    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-except OSError as e:
-    sys.exit(f"{src}: {e.strerror} (it must be a regular file, not a link)")
-st = os.fstat(fd)
-if not stat.S_ISREG(st.st_mode):
-    sys.exit(f"{src} must be a regular file")
-if st.st_uid not in (0, sudo_uid):
-    sys.exit(f"{src} is owned by uid {st.st_uid}, not root or the user running sudo")
-if st.st_mode & 0o077:
-    sys.exit(f"{src} has mode {st.st_mode & 0o777:o}: make it 0600")
-token = os.read(fd, 4096).decode("ascii", "replace").strip()
-os.close(fd)
-if not re.fullmatch(r"[A-Za-z0-9]{20,}", token):
-    sys.exit(f"{src} doesn't hold only a registration token")
-out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-os.write(out, token.encode())
-os.close(out)
-PY
+# The checkout's repository, <owner>/<repository>, from its origin's URL; empty when that isn't a GitHub repository.
+checkout_repo() {
+  { checkout_git remote get-url origin 2> /dev/null || true; } \
+    | sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)$#\2#p' \
+    | sed -E 's#\.git$##'
 }
 
-# GitHub's SSH host keys, from its API over TLS rather than a first connection, into $1.
-github_known_hosts() {
-  local tmp
-  tmp=$(mktemp)
-  if env -i "PATH=$SETUP_PATH" LANG=C.UTF-8 python3 -I -c 'import json, urllib.request
-for k in json.load(urllib.request.urlopen("https://api.github.com/meta", timeout=20))["ssh_keys"]:
-    print("github.com " + k)' > "$tmp" && [[ -s $tmp ]]; then
-    install -m 644 -o root -g root "$tmp" "$1"
-  elif [[ ! -s $1 ]]; then
-    rm -f "$tmp"
-    die "couldn't read GitHub's SSH host keys, so root's fetch can't check whom it reaches"
-  fi
-  rm -f "$tmp"
+# The checkout's setup files must be its default branch's, as the checkout's own remote has them now: a checkout that is
+# behind, or holds an uncommitted edit, would set the host up with settings nobody reviewed.
+check_current() {
+  local branch
+  branch=$({ checkout_git ls-remote --symref origin HEAD 2> /dev/null || true; } \
+    | sed -nE 's#^ref: refs/heads/([^[:space:]]+)[[:space:]]+HEAD$#\1#p')
+  [[ -n $branch ]] \
+    || die "couldn't read the default branch of this checkout's origin as ${SUDO_USER:-root} (git ls-remote origin HEAD): make git fetch work for ${SUDO_USER:-root} in this checkout (with an SSH agent, run sudo --preserve-env=SSH_AUTH_SOCK), then run setup again"
+  checkout_git fetch --quiet --no-tags origin "refs/heads/$branch" || die "couldn't fetch origin's $branch (above)"
+  SETUP_TIP=$(checkout_git rev-parse --verify 'FETCH_HEAD^{commit}') || die "couldn't read the $branch just fetched"
+  checkout_git diff --quiet "$SETUP_TIP" -- ':/.github/factory/host' ':/.github/factory/factory.json' \
+      ':/.github/factory/defaults.json' \
+    || die "this checkout's setup files aren't origin's $branch (${SETUP_TIP:0:7}): it's behind, or holds a local change (git diff origin/$branch -- .github/factory). Pull, or commit the change to $branch first, then run setup again"
 }
 
-# The bootstrap (WHAT ROOT RUNS, above). It runs from the checkout, so it reads nothing there but host.conf's
-# RUNNER_INSTANCE (as text) and the registration token, and ends in exec or die.
-bootstrap_and_exec() {
-  local c instance unit repo key clone url branch work stage token_copy='' v pass=()
-  PATH=$SETUP_PATH
-  unset BASH_ENV ENV CDPATH TMPDIR
-  umask 022
-  for c in git ssh ssh-keygen python3 flock install mktemp cmp env; do
-    command -v "$c" > /dev/null || die "$c is not installed"
-  done
-  [[ -z ${FACTORY_JSON:-}${HOST_CONF:-} ]] \
-    || die "FACTORY_JSON and HOST_CONF are for --print-settings: as root, setup reads the default branch's"
-  instance=$(conf_instance "$SCRIPT_DIR/host.conf") || exit 1
-  unit=$(tier_unit "${TIER:-strict}" "$instance") || die "TIER must be strict, planning or ci"
-  repo=$(tier_repo "$TIERS_DIR/$unit") || exit 1
-  # One setup at a time on a host, from before the fetch to the end of the staged copy, which inherits fd 9. The lock
-  # is in a directory only root can write, so no one can plant a link where root opens it.
-  install -d -m 711 -o root -g root /run/factory-runner
-  exec 9> /run/factory-runner/setup.lock
-  flock -n 9 || die "another setup is running on this host (it holds /run/factory-runner/setup.lock): let it finish first"
-  work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
-  TOKEN_FILE=${TOKEN_FILE:-$SCRIPT_DIR/reg-token}
-  if [[ -e $TOKEN_FILE || -L $TOKEN_FILE ]]; then
-    token_copy=$work/reg-token
-    copy_token_file "$TOKEN_FILE" "$token_copy" || die "the registration token file (above)"
-  fi
-  # Root's own read-only deploy key for the repository, and its own clone of it.
-  key=$KEYS_DIR/$repo
-  install -d -m 755 -o root -g root /etc/factory-runner "$KEYS_DIR" "$KEYS_DIR/${repo%%/*}"
-  [[ -s $key ]] || ssh-keygen -q -t ed25519 -N '' -C "factory runner setup on $(hostname -s) for $repo" -f "$key"
-  chown root:root "$key" "$key.pub" && chmod 600 "$key" && chmod 644 "$key.pub"
-  github_known_hosts "$KNOWN_HOSTS"
-  SETUP_SSH="ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_HOSTS -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=30"
-  install -d -m 711 -o root -g root /var/lib/factory-runner
-  install -d -m 700 -o root -g root "$CLONES_DIR" "$CLONES_DIR/${repo%%/*}"
-  clone=$CLONES_DIR/$repo.git
-  [[ -d $clone ]] || clean_git init -q --bare "$clone"
-  url=git@github.com:$repo.git
-  branch=$(default_branch "$url") || die "root couldn't read $repo from GitHub with its deploy key. If the key isn't on the repository yet, add this as a read-only deploy key (the repository's Settings, Deploy keys, Allow write access off), then run setup again:
-$(<"$key.pub")"
-  fetch_tip "$clone" "$url" "$branch" || die "root couldn't fetch $repo's $branch"
-  stage=$work/stage
-  stage_tree files "$clone" "$TIP" "$stage" "${STAGED[@]}" || die "staging $repo's $branch (${TIP:0:7}) failed (above)"
-  # Not a check of the checkout (it can't be one): a reminder that what runs is the default branch's.
-  cmp -s "$stage/.github/factory/host/setup.sh" "${BASH_SOURCE[0]}" \
-    || die "this setup.sh isn't $repo's $branch (${TIP:0:7}): the checkout is behind or changed. Update it, or run setup from a fresh clone"
-  if [[ -f $SCRIPT_DIR/host.conf || -f $stage/.github/factory/host/host.conf ]] \
-      && ! cmp -s "$SCRIPT_DIR/host.conf" "$stage/.github/factory/host/host.conf" 2> /dev/null; then
-    die "this checkout's host.conf isn't $branch's (${TIP:0:7}): setup uses the default branch's, so commit its settings there first"
-  fi
-  # The operator's own settings pass through, by name; nothing else of this environment does.
-  for v in $(compgen -e); do
-    if [[ $v =~ ^(TIER|TIER_OWNER|FACTORY_ORG|LAN_DNS|PROBE_PORTS|RUNNER_(COUNT|HOME_BASE|INSTANCE|NAME_PREFIX)|(STRICT|PLANNING|CI)_[A-Z0-9_]+|SUDO_(USER|UID|GID))$ ]]; then
-      pass+=("$v=${!v}")
-    fi
-  done
-  trap - EXIT
-  exec env -i "PATH=$SETUP_PATH" LANG=C.UTF-8 "FACTORY_SETUP_STAGED=$work" "FACTORY_SETUP_TIP=$TIP" \
-    "FACTORY_SETUP_REPO=$repo" "FACTORY_SETUP_INSTANCE=$instance" "FACTORY_SETUP_CHECKOUT=$SCRIPT_DIR" \
-    "FACTORY_SETUP_TOKEN_FILE=$TOKEN_FILE" "FACTORY_SETUP_TOKEN_COPY=$token_copy" ${pass[@]+"${pass[@]}"} \
-    /bin/bash "$stage/.github/factory/host/setup.sh" "$@"
-}
-
-# The staged copy's own checks: it runs only as the bootstrap left it.
-staged_checks() {
-  local work=$FACTORY_SETUP_STAGED
-  [[ $EUID -eq 0 ]] || die "the staged copy runs as root"
-  python3 -I -c 'import os, stat, sys
-st = os.lstat(sys.argv[1])
-sys.exit(0 if stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o700 else 1)' "$work" \
-    || die "FACTORY_SETUP_STAGED isn't a root-only directory the bootstrap made"
-  [[ ${BASH_SOURCE[0]} == "$work/stage/.github/factory/host/setup.sh" ]] || die "the staged copy runs only from $work/stage"
-  [[ ${FACTORY_SETUP_REPO:-} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && ${FACTORY_SETUP_TIP:-} =~ ^[0-9a-f]{40}$ ]] \
-    || die "the bootstrap named no repository or tip"
-  FACTORY_SETUP_CLONE=$CLONES_DIR/$FACTORY_SETUP_REPO.git
-  [[ $(clean_git -C "$FACTORY_SETUP_CLONE" rev-parse --verify "$SETUP_REF^{commit}") == "$FACTORY_SETUP_TIP" ]] \
-    || die "the staged tip isn't root's clone's $SETUP_REF"
-  flock -n 9 2> /dev/null || die "setup's lock isn't held: run setup as sudo bash setup.sh"
-}
-
-if [[ $EUID -eq 0 && -z ${FACTORY_SETUP_STAGED:-} ]]; then
-  [[ ${1:-} != --print-settings ]] || die "run --print-settings without sudo: as root it would run the checkout's host.conf"
-  bootstrap_and_exec "$@"   # ends in exec of the staged copy, or in die
-  exit 1
-fi
-if [[ -n ${FACTORY_SETUP_STAGED:-} ]]; then
-  staged_checks
-  # The staged copy, and the CI tier's image build directory once setup-ci.sh makes one (CI_BUILD): one trap, since
-  # setup-ci.sh is sourced and a trap of its own would replace this one.
-  trap 'rm -rf "$FACTORY_SETUP_STAGED" ${CI_BUILD:+"$CI_BUILD"}' EXIT
-  TOKEN_FILE=${FACTORY_SETUP_TOKEN_COPY:-}
-fi
+# Only --print-settings reads other settings files: as root, setup reads the checkout's, the ones it checks.
+overridden=${FACTORY_JSON:-}${DEFAULTS_JSON:-}${HOST_CONF:-}
 FACTORY_JSON=${FACTORY_JSON:-$SCRIPT_DIR/../factory.json}
+DEFAULTS_JSON=${DEFAULTS_JSON:-$SCRIPT_DIR/../defaults.json}
 HOST_CONF=${HOST_CONF:-$SCRIPT_DIR/host.conf}
 TOKEN_FILE=${TOKEN_FILE-$SCRIPT_DIR/reg-token}
 # The tier and its owner are the operator's, on the command line: a claim must name its tier, so whether it did is
 # taken before host.conf is read, and a host.conf that sets either is refused.
 tier_named=${TIER:+yes} env_tier=${TIER-} env_owner=${TIER_OWNER-}
-# host.conf is the default branch's (code-owned), like this script: as root, the staged copy's.
+# host.conf is the default branch's (code-owned), like this script: setup checks that before it changes anything.
 if [[ -f $HOST_CONF ]]; then
   # shellcheck source=/dev/null
   source "$HOST_CONF"
@@ -384,16 +118,29 @@ if { [[ -f $HOST_CONF ]] && grep -Eq '^[[:space:]]*(export[[:space:]]+|declare[[
   printf 'ERROR: %s sets TIER or TIER_OWNER: they belong on the command line (sudo TIER=... bash setup.sh)\n' "$HOST_CONF" >&2
   exit 1
 fi
-setting() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); [v := v[k] for k in sys.argv[2].split(".")]; print(v)' "$FACTORY_JSON" "$1"; }
-# The repository's owner: as root, the one the bootstrap fetched; for --print-settings, the checkout's remote's.
+# The settings: factory.json over the bundle's defaults.json, merged key by key as settings.py merges them. A host
+# repository copies defaults.json with host/; a tip from before it has none, and setup reads factory.json alone.
+SETTINGS_PY='import json, os, sys
+def merge(base, over):
+    if not isinstance(base, dict) or not isinstance(over, dict):
+        return over
+    return {**base, **{k: merge(base[k], v) if k in base else v for k, v in over.items()}}
+values = merge(json.load(open(sys.argv[2])) if os.path.isfile(sys.argv[2]) else {}, json.load(open(sys.argv[1])))'
+setting() { python3 -I -c "$SETTINGS_PY"'
+v = values
+for k in sys.argv[3].split("."):
+    v = v[k]
+print(v)' "$FACTORY_JSON" "$DEFAULTS_JSON" "$1"; }
+# The repository's owner: the checkout's origin's.
 origin_owner() {
-  if [[ -n ${FACTORY_SETUP_REPO:-} ]]; then echo "${FACTORY_SETUP_REPO%%/*}"; return; fi
-  { git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true; } | sed -E 's#^(https://github\.com/|git@github\.com:)##; s#/.*##'
+  checkout_repo | sed -E 's#/.*##'
 }
 
 FACTORY_ORG=${FACTORY_ORG:-$(origin_owner)}
 # A tier's runner group: factory.json's runners.groups.<shared|ci>, as bootstrap.py reads it.
-group_setting() { python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])).get("runners") or {}; print((r.get("groups") or {}).get(sys.argv[2]) or sys.argv[3])' "$FACTORY_JSON" "$1" "$2"; }
+group_setting() { python3 -I -c "$SETTINGS_PY"'
+r = values.get("runners") or {}
+print((r.get("groups") or {}).get(sys.argv[3]) or sys.argv[4])' "$FACTORY_JSON" "$DEFAULTS_JSON" "$1" "$2"; }
 RUNNER_HOME_BASE=${RUNNER_HOME_BASE:-/var/lib/factory}
 RUNNER_NAME_PREFIX=${RUNNER_NAME_PREFIX:-$(hostname -s)}
 LAN_DNS=${LAN_DNS:-}
@@ -403,10 +150,6 @@ PLANNING_DB_HOST=${PLANNING_DB_HOST:-}
 RUNNER_INSTANCE=${RUNNER_INSTANCE:-}
 if [[ -n $RUNNER_INSTANCE && ! $RUNNER_INSTANCE =~ ^[a-z][a-z0-9]{0,11}$ ]]; then
   printf 'ERROR: RUNNER_INSTANCE must be a lowercase letter then up to 11 lowercase letters or digits\n' >&2; exit 1
-fi
-# The bootstrap chose the tier's record by the checkout's host.conf, read as text: the default branch's must agree.
-if [[ -n ${FACTORY_SETUP_STAGED:-} && $RUNNER_INSTANCE != "${FACTORY_SETUP_INSTANCE-}" ]]; then
-  die "the default branch's host.conf sets RUNNER_INSTANCE=$RUNNER_INSTANCE, but the bootstrap read ${FACTORY_SETUP_INSTANCE:-none}"
 fi
 # Names for this organization's runners: plain for the host's first organization, suffixed for another.
 dash=${RUNNER_INSTANCE:+-$RUNNER_INSTANCE} under=${RUNNER_INSTANCE:+_$RUNNER_INSTANCE}
@@ -444,21 +187,43 @@ case $TIER in
     # A factory.json from before the CI tier has no runners.ci: refused below, with the reason.
     RUNNER_UNIT=factory-ci$dash; RUNNER_LABELS=$(setting runners.ci 2> /dev/null || true); NAME_PREFIX=$RUNNER_NAME_PREFIX-ci
     # End-to-end suites (a server, a browser or two, a database) are CPU-bound. Each job's container has its own
-    # caps (CI_JOB_*), and the slice caps every concurrent job together: its CPUQuota is what keeps the host's own
-    # work (production included) its cores, since a weight here would only rank the CI user against other users.
+    # caps, which its workflow sets (container.options), and the slice caps every concurrent job together: its
+    # CPUQuota is what keeps the host's own work its cores, since a weight here would only rank the CI user against
+    # other users.
     DEFAULT_COUNT=${CI_RUNNERS:-2}; MEM_HIGH=${CI_MEMORY_HIGH:-14G}; MEM_MAX=${CI_MEMORY_MAX:-16G}
     CPU_QUOTA=${CI_CPU_QUOTA:-800%}
     RUNNER_GROUP=$(group_setting ci factory-ci)
-    CI_APP_CLIENT_ID=${CI_APP_CLIENT_ID:-}
-    CI_JOB_CPUS=${CI_JOB_CPUS:-4}; CI_JOB_MEMORY=${CI_JOB_MEMORY:-6g}; CI_JOB_PIDS=${CI_JOB_PIDS:-8192}
-    CI_JOB_SHM=${CI_JOB_SHM:-1g}; CI_JOB_HOURS=${CI_JOB_HOURS:-6}; CI_IDLE_HOURS=${CI_IDLE_HOURS:-24}
-    CI_MIN_FREE_GB=${CI_MIN_FREE_GB:-20}
-    # One GPU per slot, each named as the NVIDIA container toolkit's CDI spec names it (the part after
-    # nvidia.com/gpu=: an index like 0, or a UUID like GPU-...), space or comma separated, slot 1 first. Empty, the
-    # default, gives jobs no GPU, and nothing below changes.
+    # The host's GPUs, by the UUIDs `nvidia-smi -L` lists, space or comma separated. A job's workflow gives its
+    # container all of them (--device nvidia.com/gpu=all), so a GPU host runs one runner, and setup checks that such a
+    # container sees exactly these. Empty, the default: no GPU, and no check.
     CI_JOB_GPUS=${CI_JOB_GPUS:-}
     DB_PORT= ;;
-  *) printf 'ERROR: TIER must be strict, planning or ci\n' >&2; exit 1 ;;
+  general)
+    RUNNER_USER=factory-general$dash
+    NFT_TABLE=factory_general$under; NFT_FILE=/etc/factory-runner/general-firewall$dash.nft
+    FW_UNIT=factory-general-firewall$dash
+    RUNNER_UNIT=factory-general$dash; NAME_PREFIX=$RUNNER_NAME_PREFIX-general
+    # Replies first (runners 1..GENERAL_REPLY_RUNNERS), then the light jobs': runner_labels and runner_name below.
+    GENERAL_REPLY_RUNNERS=${GENERAL_REPLY_RUNNERS:-1}; GENERAL_RUNNERS=${GENERAL_RUNNERS:-2}
+    if [[ ! $GENERAL_REPLY_RUNNERS =~ ^[1-9][0-9]?$ || ! $GENERAL_RUNNERS =~ ^[1-9][0-9]?$ ]] \
+        || ((GENERAL_REPLY_RUNNERS + GENERAL_RUNNERS > 99)); then
+      printf 'ERROR: GENERAL_REPLY_RUNNERS and GENERAL_RUNNERS must each be 1 or more, 99 together: at 0, replies or triage would have no runner\n' >&2
+      exit 1
+    fi
+    if [[ -n ${RUNNER_COUNT:-} && $RUNNER_COUNT != $((GENERAL_REPLY_RUNNERS + GENERAL_RUNNERS)) ]]; then
+      printf 'ERROR: the general tier counts its runners by kind: set GENERAL_REPLY_RUNNERS and GENERAL_RUNNERS, not RUNNER_COUNT\n' >&2
+      exit 1
+    fi
+    # Unset only in a host repository from before the bundle's defaults: the label checks below refuse it.
+    REPLY_LABELS=$(setting runners.general_replies 2> /dev/null || true)
+    RUNNER_LABELS=$(setting runners.general 2> /dev/null || true)
+    DEFAULT_COUNT=$((GENERAL_REPLY_RUNNERS + GENERAL_RUNNERS))
+    # Light jobs: three Claude Code jobs at once by default, with the runners and the tier's Docker daemon. Unmeasured:
+    # size them from a real triage run, and raise them with the runner counts.
+    MEM_HIGH=${GENERAL_MEMORY_HIGH:-4G}; MEM_MAX=${GENERAL_MEMORY_MAX:-5G}; CPU_QUOTA=${GENERAL_CPU_QUOTA:-300%}
+    RUNNER_GROUP=$(group_setting shared factory-pool)
+    DB_PORT= ;;
+  *) printf 'ERROR: TIER must be strict, planning, ci or general\n' >&2; exit 1 ;;
 esac
 if [[ -n $DB_HOST ]] && { [[ ! $DB_HOST =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || [[ -z $DB_PORT ]] \
     || ! python3 -I -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$DB_HOST" 2>/dev/null; }; then
@@ -484,7 +249,7 @@ sys.exit(0 if 1024 <= lo <= hi <= 65535 and hi - lo < 1000 else 1)' "$BROWSER_PO
 fi
 # At least one label of the tier's own, beyond the ones every self-hosted runner can have (self-hosted, its OS and
 # architecture): a runner registered with none of the factory's could take any job that asks only for self-hosted,
-# from every repository its group lets in. The set is ci_launcher.py's SELF_HOSTED_DEFAULTS, and
+# from every repository its group lets in. The set is workflow_policy.py's SELF_HOSTED_DEFAULTS, and
 # tests/test_runner_labels.py holds this copy to it.
 [[ -n $RUNNER_LABELS && $RUNNER_LABELS != None ]] && python3 -I -c '
 import sys
@@ -492,14 +257,27 @@ defaults = {"self-hosted", "linux", "windows", "macos", "x64", "x86", "arm", "ar
 labels = [l.strip().lower() for l in sys.argv[1].split(",") if l.strip()]
 sys.exit(0 if [l for l in labels if l not in defaults] else 1)' "$RUNNER_LABELS" \
   || { printf 'ERROR: factory.json names no runner label of its own for the %s tier (runners.%s)\n' "$TIER" "$TIER" >&2; exit 1; }
+# The general tier's replies runners: a label of their own too, which no light-jobs runner carries, so a reply waits
+# only behind another reply, and neither kind's label one of another tier's.
+if [[ $TIER == general ]]; then
+  python3 -I -c '
+import sys
+defaults = {"self-hosted", "linux", "windows", "macos", "x64", "x86", "arm", "arm64"}
+own = lambda text: {l.strip().lower() for l in (text or "").split(",") if l.strip()} - defaults
+replies, general, others = own(sys.argv[1]), own(sys.argv[2]), own(sys.argv[3])
+if not replies:
+    sys.exit("ERROR: factory.json names no runner label of its own for the general tier'"'"'s replies (runners.general_replies)")
+if replies & general:
+    sys.exit("ERROR: runners.general_replies and runners.general share " + ", ".join(sorted(replies & general)) + ": the replies runners would take light jobs")
+if (replies | general) & others:
+    sys.exit("ERROR: the general tier'"'"'s labels include another tier'"'"'s: " + ", ".join(sorted((replies | general) & others)))' \
+    "$REPLY_LABELS" "$RUNNER_LABELS" "$(for k in strict planning ci production; do setting runners.$k 2> /dev/null || true; echo ,; done)" \
+    || exit 1
+fi
 RUNNER_HOME=$RUNNER_HOME_BASE/$RUNNER_USER
 RUNNER_COUNT=${RUNNER_COUNT:-$DEFAULT_COUNT}
-# The slice's process cap. The CI tier's jobs each have CI_JOB_PIDS, and the runner user's manager, rootless dockerd
-# and rootlesskit live in the same slice: room for all the jobs at their caps, and those besides.
+# The slice's process cap: the jobs' containers, and the runner user's manager, rootless dockerd and rootlesskit.
 SLICE_TASKS=16384
-if [[ $TIER == ci && $RUNNER_COUNT =~ ^[0-9]+$ && ${CI_JOB_PIDS:-} =~ ^[0-9]+$ ]]; then
-  SLICE_TASKS=$((RUNNER_COUNT * CI_JOB_PIDS + 4096))
-fi
 RUNNER_URL=https://github.com/$FACTORY_ORG
 # The first organization's strict runner 1 keeps the paths and name from before there were several, so
 # its registration carries over.
@@ -511,21 +289,33 @@ runner_work() {
   if legacy_first "$1"; then echo "$RUNNER_HOME/_work"; else echo "$RUNNER_HOME/_work-$1"; fi
 }
 runner_name() {
-  if legacy_first "$1"; then echo "$NAME_PREFIX"; else echo "$NAME_PREFIX-$1"; fi
+  if legacy_first "$1"; then echo "$NAME_PREFIX"
+  elif replies_runner "$1"; then echo "$NAME_PREFIX-replies-$1"
+  else echo "$NAME_PREFIX-$1"; fi
+}
+# The general tier's first GENERAL_REPLY_RUNNERS runners take replies, and carry their label instead of the tier's.
+replies_runner() {
+  [[ $TIER == general ]] && (($1 <= GENERAL_REPLY_RUNNERS))
+}
+runner_labels() {
+  if replies_runner "$1"; then echo "$REPLY_LABELS"; else echo "$RUNNER_LABELS"; fi
 }
 RUNNER_VERSION=2.338.2
 RUNNER_SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 
 if [[ ${1:-} == --print-settings ]]; then
   ci_settings=
-  [[ $TIER == ci ]] && ci_settings="CI_APP_CLIENT_ID CI_JOB_CPUS CI_JOB_MEMORY CI_JOB_PIDS CI_JOB_SHM CI_JOB_HOURS CI_IDLE_HOURS CI_MIN_FREE_GB"
-  [[ $TIER == ci && -n $CI_JOB_GPUS ]] && ci_settings+=" CI_JOB_GPUS"
+  [[ $TIER == ci && -n $CI_JOB_GPUS ]] && ci_settings="CI_JOB_GPUS"
+  [[ $TIER == general ]] && ci_settings="GENERAL_REPLY_RUNNERS GENERAL_RUNNERS REPLY_LABELS"
   for v in TIER FACTORY_ORG RUNNER_URL RUNNER_GROUP RUNNER_LABELS RUNNER_INSTANCE RUNNER_USER RUNNER_HOME RUNNER_UNIT \
            FW_UNIT NFT_TABLE NFT_FILE RUNNER_COUNT MEM_HIGH MEM_MAX CPU_QUOTA SLICE_TASKS DB_PORT DB_HOST BROWSER_HOST \
            BROWSER_PORTS LAN_DNS PROBE_PORTS $ci_settings; do
     printf '%s=%s\n' "$v" "${!v}"
   done
   printf 'RUNNER_NAMES=%s\n' "$(for i in $(seq "$RUNNER_COUNT"); do runner_name "$i"; done | tr '\n' ' ' | sed 's/ $//')"
+  if [[ $TIER == general ]]; then
+    printf 'RUNNER_KINDS=%s\n' "$(for i in $(seq "$RUNNER_COUNT"); do printf '%s:%s ' "$(runner_name "$i")" "$(runner_labels "$i")"; done | sed 's/ $//')"
+  fi
   exit 0
 fi
 
@@ -540,47 +330,64 @@ for i in $(seq 99); do
     die "$RUNNER_USER's runner $i is registered to $url, not $RUNNER_URL: for a second organization on this host, set RUNNER_INSTANCE in its host.conf"
   fi
 done
-
-# CI_JOB_GPUS ($1) for the slots ($2): one device name per slot, never "all", none twice (compared without regard to
-# case) and at least as many as slots. That is all a name can tell setup: two names can still be one card (an index and
-# that card's UUID), which only the isolation check sees, by comparing the UUIDs each slot's container reports. The
-# pattern is ci_launcher.py's GPU_ID (tests/test_host_setup.py holds the two to each other): the launcher passes a name
-# as one argument of docker run, and a name that isn't one of these never gets that far.
-check_ci_gpus() {
-  local -a ids
-  local pattern='^([0-9]{1,3}(:[0-9]{1,3})?|(GPU|MIG)-[0-9A-Za-z.:-]{1,80})$' id lower seen=" "
-  read -ra ids <<< "${1//,/ }"
-  for id in "${ids[@]}"; do
-    [[ $id =~ $pattern ]] || die "CI_JOB_GPUS: '$id' isn't a device name: an index like 0, or a UUID like GPU-... (never all)"
-    lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
-    [[ $seen == *" $lower "* ]] && die "CI_JOB_GPUS names $id twice: two slots would share it"
-    seen+="$lower "
+# A general runner keeps its labels: one this run would give the other kind's (GENERAL_REPLY_RUNNERS changed) is
+# refused before anything changes, rather than left taking jobs meant for the other kind. A runner with no .runner is
+# unregistered, whatever its record says: it registers with this run's labels, and record_labels then rewrites it.
+labels_kept() {
+  local i record
+  for i in $(seq "$RUNNER_COUNT"); do
+    record=$(runner_dir "$i")/.factory-labels
+    [[ -f $(runner_dir "$i")/.runner && -r $record ]] || continue
+    if [[ $(<"$record") != "$(runner_labels "$i")" ]]; then
+      die "runner $i ($(runner_name "$i")) is registered with the labels $(<"$record"), but this run would give it $(runner_labels "$i"). With the tier idle, stop factory-general@$i, remove its registration files from $(runner_dir "$i") (.runner, .credentials, .credentials_rsaparams, .runner_migrated, .credentials_migrated), run setup again with a fresh token in reg-token, then delete the old registration in the organization's runner settings and update the runner audit's expected state"
+    fi
   done
-  ((${#ids[@]} >= $2)) \
-    || die "CI_JOB_GPUS names ${#ids[@]} device(s) for $2 slot(s): one GPU per slot, so name at least as many as CI_RUNNERS"
+}
+[[ $TIER != general ]] || labels_kept
+# What a general runner registered with, for labels_kept's next run: written whenever it's registered, so a runner
+# registered again (its registration files removed) records its new labels. labels_kept has already refused a
+# registered runner whose record differs, so this rewrites the same labels or records them for the first time.
+record_labels() {
+  local dir
+  dir=$(runner_dir "$1")
+  [[ $TIER == general && -f $dir/.runner ]] || return 0
+  as_runner "printf '%s' '$(runner_labels "$1")' > '$dir/.factory-labels'"
 }
 
-# The runner-registration App's key ($1) reaches every runner group in the organization: root-only, never in a
-# checkout.
-check_ci_key() {
-  local ci_key=$1
-  local checkout=${FACTORY_SETUP_CHECKOUT:-$SCRIPT_DIR}
-  if [[ -e $checkout/ci-app.pem ]]; then
-    die "a key at $checkout/ci-app.pem: the runner-registration App's key never goes in a checkout. Install it with sudo install -D -m 600 -o root -g root <key> $ci_key, then delete every other copy"
-  fi
-  [[ -f $ci_key && ! -L $ci_key ]] \
-    || die "install the runner-registration App's private key first: sudo install -D -m 600 -o root -g root <key> $ci_key (then delete every other copy)"
-  chown root:root "$ci_key" && chmod 600 "$ci_key"
+# CI_JOB_GPUS ($1) with $2 runners: the host's GPUs, each a UUID as `nvidia-smi -L` lists it, none twice (compared
+# without regard to case). A job's container gets every GPU (its workflow's --device nvidia.com/gpu=all), so two
+# runners would put two jobs on one card: a GPU host runs one.
+check_ci_gpus() {
+  local -a ids
+  local id lower seen=" "
+  read -ra ids <<< "${1//,/ }"
+  ((${#ids[@]})) || die "CI_JOB_GPUS names no GPU"
+  for id in "${ids[@]}"; do
+    [[ $id =~ ^GPU-[0-9A-Za-z-]{1,80}$ ]] || die "CI_JOB_GPUS: '$id' isn't a GPU's UUID, like GPU-... (nvidia-smi -L lists them)"
+    lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+    [[ $seen == *" $lower "* ]] && die "CI_JOB_GPUS names $id twice"
+    seen+="$lower "
+  done
+  (($2 == 1)) \
+    || die "CI_JOB_GPUS with CI_RUNNERS=$2: every job's container gets every GPU (--device nvidia.com/gpu=all), so a GPU host runs one runner (CI_RUNNERS=1)"
+}
+
+# The GPUs a job's container sees, as the UUIDs in `nvidia-smi -L`'s output ($1): lowercase, sorted, one a line.
+gpu_uuids() {
+  sed -n 's/^GPU [0-9]*: .*(UUID: \(GPU-[^)]*\)).*/\1/p' <<< "$1" | tr '[:upper:]' '[:lower:]' | sort
 }
 
 # One designated repository per tier: the repository whose default branch sets the tier up is recorded (in $1), and
-# a run for another repository is refused, so its host.conf can't re-cap or re-label a tier it doesn't own (a dropped
-# TIER would otherwise fall through to strict). The record is made only when the operator names that repository
-# (TIER_OWNER): the first checkout to run doesn't get a tier by default. The repository is the one root fetched
-# (FACTORY_SETUP_REPO, from the bootstrap), never the checkout's remote, which its owner can point anywhere.
+# a run from another repository's checkout is refused, so its host.conf can't re-cap or re-label a tier it doesn't own
+# (a dropped TIER would otherwise fall through to strict). The record is made only when the operator names that
+# repository (TIER_OWNER): the first checkout to run doesn't get a tier by default.
 claim_tier() {
-  local tiers=$1 tier_owner=${FACTORY_SETUP_REPO:-} owner_file
-  [[ -n $tier_owner ]] || die "setup didn't say which repository root fetched: run it as sudo bash setup.sh"
+  local tiers=$1 tier_owner owner_file
+  tier_owner=$(checkout_repo)
+  [[ -n $tier_owner ]] \
+    || die "this checkout's origin isn't a GitHub repository: run setup from a clone of the repository that owns the $TIER tier"
+  [[ -z ${TIER_OWNER:-} || $TIER_OWNER == "$tier_owner" ]] \
+    || die "TIER_OWNER=$TIER_OWNER, but this checkout is $tier_owner's: run setup from a clone of $TIER_OWNER"
   owner_file=$tiers/$RUNNER_UNIT
   if [[ -f $owner_file ]]; then
     [[ $(<"$owner_file") == "$tier_owner" ]] \
@@ -589,7 +396,7 @@ claim_tier() {
     [[ ${TIER_OWNER:-} == "$tier_owner" ]] \
       || die "no repository owns the $TIER tier ($RUNNER_UNIT) yet: if $tier_owner should, run again with TIER=$TIER TIER_OWNER=$tier_owner"
     # A claim names its tier too: a dropped TIER would claim strict.
-    [[ -n $tier_named ]] || die "name the tier you're giving $tier_owner: TIER=strict, planning or ci, with TIER_OWNER"
+    [[ -n $tier_named ]] || die "name the tier you're giving $tier_owner: TIER=strict, planning, ci or general, with TIER_OWNER"
     install -d -m 755 -o root -g root "$(dirname "$tiers")" "$tiers"
     printf '%s\n' "$tier_owner" > "$owner_file"
   fi
@@ -614,46 +421,28 @@ warn_home_base() {
 }
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo bash $0)"
-# From here on this is the staged copy (root's own, from root's clone), holding the host's setup lock the bootstrap
-# took: one setup at a time, since a retry over ssh, or a second operator, would otherwise interleave two.
+[[ -z $overridden ]] || die "FACTORY_JSON, DEFAULTS_JSON and HOST_CONF are for --print-settings: setup reads the checkout's own"
+# One setup at a time on a host: a retry over ssh, or a second operator, would otherwise interleave two.
+install -d -m 711 -o root -g root /run/factory-runner
+exec 9> /run/factory-runner/setup.lock
+flock -n 9 || die "another setup is running on this host (it holds /run/factory-runner/setup.lock): let it finish first"
+# The registration token (one, valid for an hour, for every new runner), read before anything changes, so a file that
+# holds something else (a personal token pasted by mistake, a truncated copy) stops setup here.
+token=
+if [[ -s $TOKEN_FILE ]]; then
+  token=$(tr -d '[:space:]' < "$TOKEN_FILE")
+  [[ $token =~ ^[A-Za-z0-9]{20,}$ ]] || die "$TOKEN_FILE doesn't hold only a runner registration token"
+fi
 command -v dockerd-rootless-setuptool.sh >/dev/null || die "docker-ce-rootless-extras is not installed"
 command -v nft >/dev/null || die "nft is not installed"
 [[ -f "$SCRIPT_DIR/seccomp-bwrap.json" ]] || die "seccomp-bwrap.json must sit next to this script"
 [[ $RUNNER_COUNT =~ ^[1-9][0-9]?$ ]] || die "RUNNER_COUNT must be 1-99"
 [[ $FACTORY_ORG =~ ^[A-Za-z0-9-]+$ ]] || die "set FACTORY_ORG in host.conf (the GitHub organization the runners register to)"
-if [[ $TIER == ci ]]; then
-  # Everything the CI tier needs, checked before anything on this host changes.
-  for f in setup-ci.sh ci_launcher.py ci-runner.Dockerfile; do [[ -f $SCRIPT_DIR/$f ]] || die "$f must sit next to this script"; done
-  command -v setpriv > /dev/null || die "setpriv (util-linux) is not installed"
-  command -v loginctl > /dev/null || die "loginctl (systemd) is not installed"
-  [[ $CI_APP_CLIENT_ID =~ ^[A-Za-z0-9.]+$ ]] \
-    || die "set CI_APP_CLIENT_ID in host.conf: the runner-registration App's client ID (create_app.py --runners)"
-  # Zero means unlimited to Docker, so every cap must be positive.
-  for v in CI_JOB_CPUS CI_JOB_HOURS CI_IDLE_HOURS; do
-    [[ ${!v} =~ ^([1-9][0-9]*(\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$ ]] || die "$v must be a number above 0"
-  done
-  for v in CI_JOB_PIDS CI_MIN_FREE_GB; do [[ ${!v} =~ ^[1-9][0-9]*$ ]] || die "$v must be a whole number above 0"; done
-  for v in CI_JOB_MEMORY CI_JOB_SHM; do [[ ${!v} =~ ^[1-9][0-9]*[kmg]$ ]] || die "$v must be like 6g or 512m"; done
-  [[ -z $CI_JOB_GPUS ]] || check_ci_gpus "$CI_JOB_GPUS" "$RUNNER_COUNT"
-  python3 -I - "$CI_JOB_MEMORY" "$RUNNER_COUNT" "$MEM_HIGH" "$MEM_MAX" <<'PY' || die "the CI tier's memory settings (above)"
-import sys
-def size(text):
-    text = text.strip().lower()
-    return int(text[:-1]) * 1024 ** "kmgt".index(text[-1]) * 1024 if text[-1] in "kmgt" else int(text)
-try:
-    job, count, high, top = size(sys.argv[1]), int(sys.argv[2]), size(sys.argv[3]), size(sys.argv[4])
-except ValueError:
-    sys.exit("CI_MEMORY_HIGH and CI_MEMORY_MAX must be sizes like 14G")
-# Two busy jobs at their caps must fit under MemoryHigh, with room for the daemon, or the slice reclaims constantly.
-need = job * count + 2 * 1024 ** 3
-if high < need or top < high:
-    sys.exit(f"CI_MEMORY_HIGH ({sys.argv[3]}) must be at least CI_RUNNERS x CI_JOB_MEMORY + 2G ({need // 1024 ** 2}M), "
-             f"and CI_MEMORY_MAX ({sys.argv[4]}) at least CI_MEMORY_HIGH")
-PY
-  check_ci_key "/etc/factory-runner/$RUNNER_UNIT/app.pem"
-fi
+# Checked before anything on this host changes.
+if [[ $TIER == ci && -n $CI_JOB_GPUS ]]; then check_ci_gpus "$CI_JOB_GPUS" "$RUNNER_COUNT"; fi
 
-claim_tier /etc/factory-runner/tiers
+check_current
+claim_tier "$TIERS_DIR"
 warn_home_base "$RUNNER_HOME_BASE"
 
 log "1/8 packages: uidmap, dbus-user-session (and acl where Tailscale runs)"
@@ -783,7 +572,7 @@ Requires=$FW_UNIT.service
 After=$FW_UNIT.service
 EOF
 # And its stop: the stock ExecStop flushes the ruleset, so the table is loaded again straight after. (A flush by
-# hand, `nft flush ruleset`, isn't covered: the CI tier's minute-by-minute firewall check would see it.)
+# hand, `nft flush ruleset`, isn't covered: a run of setup loads it again.)
 install -d /etc/systemd/system/nftables.service.d
 cat > "/etc/systemd/system/nftables.service.d/$FW_UNIT.conf" <<EOF
 [Service]
@@ -810,23 +599,6 @@ if [[ -n $BROWSER_HOST ]]; then
   loaded=$(nft list chain inet "$NFT_TABLE" runner_out | grep -F 'browser host (D6)' || true)
   [[ $(grep -c . <<< "$loaded") == 1 && $loaded =~ ip\ daddr\ ${BROWSER_HOST//./\\.}\ tcp\ dport\ ${BROWSER_PORTS}\ counter\ .*accept ]] \
     || die "the browser host's rule didn't load as written: ${loaded:-none}"
-fi
-# The CI tier's checks compare the table with the fingerprint its settings hold: a table this run changed gets its new
-# fingerprint at once, or the minute check would trip the tier (jobs and all) before setup reaches its settings.
-ci_conf=/etc/factory-runner/$RUNNER_UNIT/launcher.json
-if [[ $TIER == ci && -f $ci_conf ]]; then
-  fw_print=$(python3 -I "$SCRIPT_DIR/ci_launcher.py" fingerprint "$NFT_TABLE") || die "can't fingerprint firewall table $NFT_TABLE"
-  python3 -I - "$ci_conf" "$fw_print" <<'PY' || die "couldn't record the firewall's fingerprint in $ci_conf"
-import json, os, sys
-path, value = sys.argv[1], sys.argv[2]
-conf = json.load(open(path))
-conf.pop("firewall_rules", None)
-conf["firewall_fingerprint"] = value
-with open(path + ".tmp", "w") as f:
-    json.dump(conf, f, indent=2)
-os.chmod(path + ".tmp", 0o644)
-os.replace(path + ".tmp", path)
-PY
 fi
 
 # Cap what factory jobs can take from everything else on this host. Rootless dockerd and every job
@@ -878,7 +650,8 @@ After=docker.service
 [Service]
 Type=oneshot
 Environment=DOCKER_HOST=unix://%t/docker.sock
-# Never the CI tier's job image (labelled factory.keep): between jobs nothing uses it, and it can't be pulled back.
+# Never an image labelled factory.keep (the CI tier's launcher built its job images so). A pulled job image goes after a
+# week unused, and the next job pulls it again.
 ExecStart=/usr/bin/docker system prune -af --filter until=168h --filter label!=factory.keep
 EOF
 sudo -u "$RUNNER_USER" tee "$RUNNER_HOME/.config/systemd/user/docker-prune.timer" >/dev/null <<'EOF'
@@ -1024,12 +797,68 @@ if [[ -S /run/tailscale/tailscaled.sock ]]; then
   fi
 fi
 
+CI_HOOK=
 if [[ $TIER == ci ]]; then
-  # One disposable runner per job, not registered runners: setup-ci.sh does the rest.
-  # shellcheck source=setup-ci.sh
-  source "$SCRIPT_DIR/setup-ci.sh"
-  log "done"
-  exit 0
+  log "6/8 CI tier: the jobs' caps, the GPUs, a clean workspace per job"
+  # The caps a job's workflow gives its container (container.options) need the cpu, memory and pids controllers
+  # delegated to the runner user (step 3 wrote the drop-in); a manager started before it has none of them.
+  controllers=/sys/fs/cgroup/user.slice/user-$RUID.slice/user@$RUID.service/cgroup.controllers
+  delegated() { for c in cpu memory pids; do grep -qw "$c" "$controllers" 2> /dev/null || return 1; done; }
+  if ! delegated; then
+    echo "Restarting user@$RUID.service for the delegated controllers (its rootless Docker restarts with it)."
+    systemctl restart "user@$RUID.service"
+    for _ in $(seq 30); do as_runner "docker info > /dev/null 2>&1" && break; sleep 1; done
+  fi
+  delegated || die "the cpu, memory and pids controllers aren't delegated to $RUNNER_USER: the jobs' caps wouldn't hold"
+  # A container given every GPU, as a job's is, sees exactly the ones host.conf names. It needs the NVIDIA driver,
+  # the container toolkit and its CDI spec (root's to write; setup installs none of it).
+  if [[ -n $CI_JOB_GPUS ]]; then
+    seen=$(as_runner "docker run --rm --network none --device nvidia.com/gpu=all python:3.12-slim nvidia-smi -L") \
+      || die "a container given the GPUs (--device nvidia.com/gpu=all) couldn't list them (above): install the NVIDIA driver and container toolkit, and generate its CDI spec (nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml)"
+    [[ $(gpu_uuids "$seen") == "$(printf '%s\n' ${CI_JOB_GPUS//,/ } | tr '[:upper:]' '[:lower:]' | sort)" ]] \
+      || die "a job's container sees the GPUs [$(gpu_uuids "$seen" | paste -sd ' ' -)], not CI_JOB_GPUS ($CI_JOB_GPUS)"
+    echo "GPU: a job's container sees $CI_JOB_GPUS"
+  fi
+  # The launcher this tier ran before it had registered runners (ci_launcher.py, one disposable runner per job): its
+  # slots, checks and timers, so a reboot starts none of them, and its settings and state. A slot's stop removes its
+  # container and its runner's registration, with the files it reads, so the slots stop first. The registration App's
+  # key (app.pem beside the settings) is left for the operator, who removes it once the registered runners have run a job.
+  if [[ -e /etc/systemd/system/$RUNNER_UNIT-slot@.service || -e /etc/systemd/system/$RUNNER_UNIT-gate.service ]]; then
+    echo "Removing the launcher's slots, checks and timers: the tier runs registered runners now."
+    systemctl disable --now "$RUNNER_UNIT-check.timer" "$RUNNER_UNIT-fw.timer" > /dev/null 2>&1 || true
+    for unit in $(systemctl list-units --all --plain --no-legend "$RUNNER_UNIT-slot@*.service" | awk '{print $1}'); do
+      systemctl disable --now "$unit" > /dev/null 2>&1 || true
+    done
+    systemctl disable --now "$RUNNER_UNIT-gate.service" > /dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/multi-user.target.wants/$RUNNER_UNIT-slot@"*.service
+    for unit in slot@.service gate.service check.service check.timer fw.service fw.timer trip.service; do
+      rm -f "/etc/systemd/system/$RUNNER_UNIT-$unit"
+    done
+    systemctl daemon-reload
+    systemctl reset-failed "$RUNNER_UNIT-*" > /dev/null 2>&1 || true
+  fi
+  rm -f "/etc/factory-runner/$RUNNER_UNIT/launcher.json" "/etc/factory-runner/$RUNNER_UNIT/launcher.json.new" \
+    "/etc/factory-runner/$RUNNER_UNIT/tripped" /usr/local/lib/factory-runner/ci_launcher.py
+  rm -rf "/var/lib/factory-runner/$RUNNER_UNIT"
+  # Each job starts in an empty workspace, whatever the job before it left there. The runner runs this hook on the
+  # host, as the runner user, before the job's container starts (ACTIONS_RUNNER_HOOK_JOB_STARTED, step 7). Root's file:
+  # a job can't change it.
+  CI_HOOK=/usr/local/lib/factory-runner/$RUNNER_UNIT-job-started.sh
+  install -d -m 755 -o root -g root /usr/local/lib/factory-runner
+  cat > "$CI_HOOK.new" <<EOF
+#!/bin/sh
+# Written by setup.sh (TIER=ci): empties the job's workspace before the job starts.
+set -eu
+ws=\${GITHUB_WORKSPACE:?}
+case \$ws in
+  "$RUNNER_HOME"/_work-*/*) ;;
+  *) echo "not a workspace of this runner's: \$ws" >&2; exit 1 ;;
+esac
+[ -d "\$ws" ] || exit 0
+chmod -R u+rwX "\$ws" 2> /dev/null || true
+find "\$ws" -mindepth 1 -delete
+EOF
+  chown root:root "$CI_HOOK.new" && chmod 755 "$CI_HOOK.new" && mv -f "$CI_HOOK.new" "$CI_HOOK"
 fi
 
 log "7/8 GitHub Actions runner v$RUNNER_VERSION x $RUNNER_COUNT"
@@ -1111,34 +940,34 @@ runner_install() {
   fi
   as_runner "mkdir -p '$dir' '$work' && cd '$dir' && tar xzf '$RUNNER_ARCHIVE'"
 }
-token=
-if [[ -s $TOKEN_FILE ]]; then token=$(<"$TOKEN_FILE"); fi
 for i in $(seq "$RUNNER_COUNT"); do
-  dir=$(runner_dir "$i"); work=$(runner_work "$i"); name=$(runner_name "$i")
+  dir=$(runner_dir "$i"); work=$(runner_work "$i"); name=$(runner_name "$i"); labels=$(runner_labels "$i")
   runner_install "$i" "$dir" "$work"
   if [[ ! -f $dir/.runner ]]; then
     if [[ -n $token ]]; then
       as_runner "cd '$dir' && ./config.sh --unattended --replace \
         --url '$RUNNER_URL' --token '$token' --runnergroup '$RUNNER_GROUP' \
-        --name '$name' --labels '$RUNNER_LABELS' --work '$work' --disableupdate"
+        --name '$name' --labels '$labels' --work '$work' --disableupdate"
     else
-      echo "No registration token at ${FACTORY_SETUP_TOKEN_FILE:-$TOKEN_FILE}: runner $i installed but NOT registered. Re-run with the token file."
+      echo "No registration token at $TOKEN_FILE: runner $i installed but NOT registered. Re-run with the token file."
     fi
   fi
+  record_labels "$i"
   # Never self-update: runners stay at RUNNER_VERSION, whose checksum this script verifies; z-sdlc bumps it
   # within 30 days of each actions/runner release (GitHub stops sending jobs to older runners), and a run of
   # this setup installs it (above). A runner registered before this setting gets it in its settings file.
   if [[ -f $dir/.runner ]]; then
     as_runner "python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p, encoding=\"utf-8-sig\")); d[\"disableUpdate\"]=True; json.dump(d, open(p, \"w\"), indent=2)' '$dir/.runner'"
   fi
-  # Runner environment: talk to the rootless daemon; refuse any job without a container (F4).
-  as_runner "cd '$dir' && touch .env && sed -i '/^\(DOCKER_HOST\|XDG_RUNTIME_DIR\|ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER\)=/d' .env \
-    && printf '%s\n' 'DOCKER_HOST=unix:///run/user/$RUID/docker.sock' 'XDG_RUNTIME_DIR=/run/user/$RUID' 'ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true' >> .env \
+  # Runner environment: talk to the rootless daemon; refuse any job without a container (F4); on the CI tier, the
+  # job-started hook (step 6).
+  as_runner "cd '$dir' && touch .env && sed -i '/^\(DOCKER_HOST\|XDG_RUNTIME_DIR\|ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER\|ACTIONS_RUNNER_HOOK_JOB_STARTED\)=/d' .env \
+    && printf '%s\n' 'DOCKER_HOST=unix:///run/user/$RUID/docker.sock' 'XDG_RUNTIME_DIR=/run/user/$RUID' 'ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER=true' ${CI_HOOK:+'ACTIONS_RUNNER_HOOK_JOB_STARTED=$CI_HOOK'} >> .env \
     && cp -f bin/runsvc.sh ./runsvc.sh && chmod 755 runsvc.sh"
 done
 [[ -z $archive_ready ]] || as_runner "rm -f '$RUNNER_ARCHIVE'"
-# The bootstrap's checked copy, and the file it copied.
-if [[ -n $TOKEN_FILE ]]; then rm -f "$TOKEN_FILE" ${FACTORY_SETUP_TOKEN_FILE:+"$FACTORY_SETUP_TOKEN_FILE"}; fi
+# The token is spent (or was never needed): it goes.
+if [[ -n $TOKEN_FILE ]]; then rm -f "$TOKEN_FILE"; fi
 
 log "8/8 systemd services $RUNNER_UNIT@1..$RUNNER_COUNT"
 # One template; the instance number picks the runner directory.

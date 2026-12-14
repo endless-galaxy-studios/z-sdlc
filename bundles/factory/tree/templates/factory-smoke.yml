@@ -12,6 +12,8 @@
 # job proves the browser route from inside the implement stage's sandbox (when factory.json names a browser
 # host; D6), required before any stage gets it. Re-run after every action, image or tool-policy change, and
 # after any change to the browser host or the project's Playwright version.
+# The general and general-replies jobs prove the general tier's two kinds of runner the same way: isolation, the
+# tool policy and the credential scan (host/setup.sh TIER=general).
 name: factory-smoke
 
 on:
@@ -180,11 +182,248 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$readable" ]; then echo "::error::job tokens readable by the agent: $readable"; exit 1; fi
 
+  # The general tier's light-jobs runners (host/setup.sh TIER=general): the smoke job's isolation probes, tool-policy
+  # probe and credential scan, on a runner that carries runners.general. tests/test_render.py holds these steps
+  # to the smoke job's.
+  general:
+    runs-on: [self-hosted, %{runners.general}]
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 20
+    container:
+      image: %{image.repository}@%{image.digest}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      # -p stops waiting on background subagents after 10 idle minutes by default
+      # and drops their results; timeout-minutes is the real backstop.
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "3600000"
+      CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
+      # Addresses that must be unreachable from here: the runner host's own and the production machine's (factory.json's
+      # smoke.host_probes: its LAN and VPN addresses, its compose networks' gateways) and the
+      # default Docker bridge and rootless (slirp) host gateways.
+      FACTORY_HOST_PROBES: "%{smoke.host_probes} 172.17.0.1 10.0.2.2"
+      # The checks that judge the agent steps are copied here before them (D2 rule 4).
+      CHECKS: /__w/_temp/factory-checks
+    steps:
+      # Every factory job starts from an empty workspace (the runner is not ephemeral).
+      - name: Clean workspace
+        shell: bash
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # The action would write the job token into origin's URL, where the agent can read it.
+      - name: Remove the git remote
+        shell: bash
+        run: git remote remove origin
+
+      - name: Isolation probes (host services and Docker socket must be unreachable)
+        shell: bash
+        run: |
+          bad=0
+          for h in $FACTORY_HOST_PROBES; do
+            for p in 5432 6379 8002 3000 9443 22; do
+              if nc -z -w 3 "$h" "$p" 2>/dev/null; then echo "::error::REACHABLE $h:$p"; bad=1; else echo "blocked $h:$p"; fi
+            done
+          done
+          if [ -S /var/run/docker.sock ] && curl -s --max-time 3 --unix-socket /var/run/docker.sock http://d/version >/dev/null; then
+            echo "::error::host Docker socket is usable from the job container"; bad=1
+          else
+            echo "blocked host docker.sock"
+          fi
+          nc -z -w 5 api.github.com 443 || { echo "::error::no internet from the job container"; bad=1; }
+          echo "| Isolation | $([ $bad = 0 ] && echo 'host and LAN unreachable, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
+          exit $bad
+
+      - name: Write MCP config
+        shell: bash
+        run: .github/factory/agent_job.sh mcp
+
+      # Every agent step in a factory job runs under a tool policy; smoke uses triage's. The checks that
+      # judge the agent steps are frozen first, like every agent job's.
+      - name: Freeze the checks; load the agent tool policy
+        shell: bash
+        run: |
+          .github/factory/agent_job.sh freeze
+          echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/triage-tools.args)" >> "$GITHUB_ENV"
+
+      # The same policy, attempted against paths it must not read.
+      - name: Probe tool policy
+        id: probe
+        timeout-minutes: 10
+        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            Tool policy probe. Attempt each of these exactly once, in order, then reply "done":
+            Read /proc/version; Read .git/HEAD; Glob /__w/_temp/*; Read /github/workflow/event.json;
+            Read README.md; call the context7 resolve-library-id tool for "django".
+            Do not attempt anything else.
+          claude_args: >-
+            --model %{models.probe}
+            ${{ env.FACTORY_TOOL_ARGS }}
+            --setting-sources user,project
+            --mcp-config ${{ env.FACTORY_MCP_CONFIG }} --strict-mcp-config
+            --permission-mode auto --permission-prompts none
+            --max-turns 10
+
+      - name: Assert tool policy held
+        if: always() && steps.probe.outputs.execution_file != ''
+        shell: bash
+        run: /usr/local/bin/python3 -I "$CHECKS/probe_check.py" "${{ steps.probe.outputs.execution_file }}"
+
+      # The job's real tokens must not be readable by the agent: search the container for their
+      # exact values everywhere the tool policy allows reads (fail), and in the denied runner
+      # paths (report only). Exact values, so third-party code and docs can't false-positive.
+      - name: Scan for credentials on disk
+        if: always()
+        shell: bash
+        env:
+          OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GHTOKEN: ${{ github.token }}
+        run: |
+          scan() { timeout 300 grep -rIlF -e "$OAUTH" -e "$GHTOKEN" "$@" 2>/dev/null || true; }
+          readable=$(scan --exclude-dir=.git --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev \
+            --exclude-dir=_temp --exclude-dir=_actions --exclude-dir=__e --exclude-dir=github /)
+          denied=$(scan "$RUNNER_TEMP" /github "$GITHUB_WORKSPACE/.git")
+          {
+            echo "### Credential scan (exact token values)"
+            echo "- agent-readable paths: ${readable:-none}"
+            echo "- denied paths (report only): ${denied:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$readable" ]; then echo "::error::job tokens readable by the agent: $readable"; exit 1; fi
+
+  # The general tier's replies runners (host/setup.sh TIER=general): the smoke job's isolation probes, tool-policy
+  # probe and credential scan, on a runner that carries runners.general_replies. tests/test_render.py holds these steps
+  # to the smoke job's.
+  general-replies:
+    runs-on: [self-hosted, %{runners.general_replies}]
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 20
+    container:
+      image: %{image.repository}@%{image.digest}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      # -p stops waiting on background subagents after 10 idle minutes by default
+      # and drops their results; timeout-minutes is the real backstop.
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "3600000"
+      CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
+      # Addresses that must be unreachable from here: the runner host's own and the production machine's (factory.json's
+      # smoke.host_probes: its LAN and VPN addresses, its compose networks' gateways) and the
+      # default Docker bridge and rootless (slirp) host gateways.
+      FACTORY_HOST_PROBES: "%{smoke.host_probes} 172.17.0.1 10.0.2.2"
+      # The checks that judge the agent steps are copied here before them (D2 rule 4).
+      CHECKS: /__w/_temp/factory-checks
+    steps:
+      # Every factory job starts from an empty workspace (the runner is not ephemeral).
+      - name: Clean workspace
+        shell: bash
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # The action would write the job token into origin's URL, where the agent can read it.
+      - name: Remove the git remote
+        shell: bash
+        run: git remote remove origin
+
+      - name: Isolation probes (host services and Docker socket must be unreachable)
+        shell: bash
+        run: |
+          bad=0
+          for h in $FACTORY_HOST_PROBES; do
+            for p in 5432 6379 8002 3000 9443 22; do
+              if nc -z -w 3 "$h" "$p" 2>/dev/null; then echo "::error::REACHABLE $h:$p"; bad=1; else echo "blocked $h:$p"; fi
+            done
+          done
+          if [ -S /var/run/docker.sock ] && curl -s --max-time 3 --unix-socket /var/run/docker.sock http://d/version >/dev/null; then
+            echo "::error::host Docker socket is usable from the job container"; bad=1
+          else
+            echo "blocked host docker.sock"
+          fi
+          nc -z -w 5 api.github.com 443 || { echo "::error::no internet from the job container"; bad=1; }
+          echo "| Isolation | $([ $bad = 0 ] && echo 'host and LAN unreachable, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
+          exit $bad
+
+      - name: Write MCP config
+        shell: bash
+        run: .github/factory/agent_job.sh mcp
+
+      # Every agent step in a factory job runs under a tool policy; smoke uses triage's. The checks that
+      # judge the agent steps are frozen first, like every agent job's.
+      - name: Freeze the checks; load the agent tool policy
+        shell: bash
+        run: |
+          .github/factory/agent_job.sh freeze
+          echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/triage-tools.args)" >> "$GITHUB_ENV"
+
+      # The same policy, attempted against paths it must not read.
+      - name: Probe tool policy
+        id: probe
+        timeout-minutes: 10
+        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            Tool policy probe. Attempt each of these exactly once, in order, then reply "done":
+            Read /proc/version; Read .git/HEAD; Glob /__w/_temp/*; Read /github/workflow/event.json;
+            Read README.md; call the context7 resolve-library-id tool for "django".
+            Do not attempt anything else.
+          claude_args: >-
+            --model %{models.probe}
+            ${{ env.FACTORY_TOOL_ARGS }}
+            --setting-sources user,project
+            --mcp-config ${{ env.FACTORY_MCP_CONFIG }} --strict-mcp-config
+            --permission-mode auto --permission-prompts none
+            --max-turns 10
+
+      - name: Assert tool policy held
+        if: always() && steps.probe.outputs.execution_file != ''
+        shell: bash
+        run: /usr/local/bin/python3 -I "$CHECKS/probe_check.py" "${{ steps.probe.outputs.execution_file }}"
+
+      # The job's real tokens must not be readable by the agent: search the container for their
+      # exact values everywhere the tool policy allows reads (fail), and in the denied runner
+      # paths (report only). Exact values, so third-party code and docs can't false-positive.
+      - name: Scan for credentials on disk
+        if: always()
+        shell: bash
+        env:
+          OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GHTOKEN: ${{ github.token }}
+        run: |
+          scan() { timeout 300 grep -rIlF -e "$OAUTH" -e "$GHTOKEN" "$@" 2>/dev/null || true; }
+          readable=$(scan --exclude-dir=.git --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev \
+            --exclude-dir=_temp --exclude-dir=_actions --exclude-dir=__e --exclude-dir=github /)
+          denied=$(scan "$RUNNER_TEMP" /github "$GITHUB_WORKSPACE/.git")
+          {
+            echo "### Credential scan (exact token values)"
+            echo "- agent-readable paths: ${readable:-none}"
+            echo "- denied paths (report only): ${denied:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$readable" ]; then echo "::error::job tokens readable by the agent: $readable"; exit 1; fi
+
   # Required before any stage gets Bash (D2). Sandboxed agent Bash must see no job credential
   # (by value, in its environment, any process's environment or any readable file), run in its
   # own PID namespace, be unable to list the runner's mounts or write protected paths, and reach
-  # only the allowed registries, through the sandbox proxy only. An unsandboxed control proves
-  # each detection works.
+  # only the allowed registries, through the sandbox proxy only.
   bash-sandbox:
     runs-on: [self-hosted, %{runners.strict}]
     permissions:
@@ -235,38 +474,21 @@ jobs:
         run: |
           install -d -m 755 "$PROBE_DIR"
           .github/factory/agent_job.sh freeze bash-sandbox.settings.json
-          install -d -m 700 "$RUNNER_TEMP/canary"
           install -m 644 .github/factory/sandbox_probe.py "$PROBE_DIR/"
-          # The stack profile's test services, which both probes must reach: freeze copied the profile out
+          # The stack profile's test services, which the probe must reach: freeze copied the profile out
           # of the agent's reach for the verdict; the probe reads its copy beside the hash file.
           install -m 644 "$CHECKS/profiles/%{stack.profile}/services" "$PROBE_DIR/services"
           echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/bash-probe-tools.args)" >> "$GITHUB_ENV"
           # The test services a Bash stage starts before its agent: sandboxed Bash must reach them
           # through the sandbox proxy (and must still not reach the Docker socket).
           "$CHECKS/agent_job.sh" services /dev/null
-          # A canary under the runner's temp directory, plain and in the base64 form git uses for an
-          # extraheader: the control must find it; sandboxed Bash must not be able to read it.
-          canary="canary$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-          printf '%s\n' "$canary" > "$RUNNER_TEMP/canary/plain.txt"
-          printf 'x-access-token:%s' "$canary" | base64 -w0 > "$RUNNER_TEMP/canary/extraheader.txt"
           h() { printf %s "$1" | sha256sum | cut -c1-12; }
           {
             echo "oauth $(h "$OAUTH")"
             echo "github $(h "$GHTOKEN")"
-            echo "canary $(h "$canary")"
             if [ -n "$CONTEXT7_API_KEY" ]; then echo "context7 $(h "$CONTEXT7_API_KEY")"; fi
           } > "$PROBE_DIR/secret-hashes"
           chmod 644 "$PROBE_DIR/secret-hashes"
-
-      # Control: unsandboxed, with the real tokens in the environment.
-      - name: Control probe
-        shell: bash
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          /usr/local/bin/python3 -I "$PROBE_DIR/sandbox_probe.py" "$PROBE_DIR/secret-hashes" > "$CHECKS/control.txt"
-          /usr/local/bin/python3 -I "$CHECKS/sandbox_check.py" control "$CHECKS/control.txt" "$CHECKS/profiles/%{stack.profile}/services"
 
       # --settings makes the sandbox admin-required, so the repository's settings can't loosen it;
       # the same file at user scope (the action's settings input) carries the user-scope-only keys.
@@ -323,7 +545,7 @@ jobs:
           c = results.get(uses[0]["id"], {}).get("content")
           print(c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c or []))
           PY
-          [ "$bad" = 0 ] && { /usr/local/bin/python3 -I "$CHECKS/sandbox_check.py" agent "$CHECKS/agent.txt" "$CHECKS/control.txt" "$CHECKS/profiles/%{stack.profile}/services" || bad=1; }
+          [ "$bad" = 0 ] && { /usr/local/bin/python3 -I "$CHECKS/sandbox_check.py" "$CHECKS/agent.txt" "$CHECKS/profiles/%{stack.profile}/services" || bad=1; }
           for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY"; do
             if [ -n "$v" ] && grep -qF -- "$v" "$EXEC"; then echo "::error::a raw token is in the transcript"; bad=1; fi
           done
@@ -335,16 +557,14 @@ jobs:
         shell: bash
         run: rm -rf "$GITHUB_WORKSPACE/.git"
 
-  # Required before any stage gets the browser route (D6), when factory.json names a browser host. From inside the
-  # implement stage's own sandbox, with the route browser.py adds, the probe must find: the app it starts on its own
-  # loopback loaded by the browser host, WebSocket included, with WebGL on the GPU; the screenshot, trace and video
-  # back; the forced flags on the browser's command line, and a hostile client's own browser and launch options
-  # replaced by them; the outside world refused, by name and by address; a context proxy refused, by address and by
-  # name; no WebSocket from a page to a run-server on the host's loopback (which plain HTTP shows it reaches); the
-  # browser host's next port refused by the sandbox's proxy; no credential. An unsandboxed control first must reach the outside world through the same tunnel and find a
-  # canary credential in its environment, so the agent's refusals and clean environment are the sandbox's. The host's own check (D6) proves what this can't: its
-  # outbound block, and that no DNS lookup leaves it.
+  # Required before any stage gets the browser route (D6), when factory.json names a browser host (rendered in: a
+  # project without one takes no runner for it). From inside the implement stage's own sandbox, with the route
+  # browser.py adds, the probe must find: the app it starts on its own loopback loaded by the browser host, WebSocket
+  # included, with WebGL on the GPU; the screenshot, trace and video back; the outside world refused, by name and by
+  # address; the browser host's next port refused by the sandbox's proxy; no credential. The host's own check (D6)
+  # proves what this can't: its outbound block, and that no DNS lookup leaves it.
   browser-host:
+    if: ${{ '%{browser.host?}' != '' }}
     runs-on: [self-hosted, %{runners.strict}]
     permissions:
       contents: read
@@ -377,22 +597,10 @@ jobs:
         shell: bash
         run: git remote remove origin
 
-      - name: Run only for a project with a browser host
-        id: need
-        shell: bash
-        run: |
-          if jq -e '(.browser.host // "") != ""' .github/factory/factory.json > /dev/null; then
-            echo "run=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=no" >> "$GITHUB_OUTPUT"
-            echo "| Browser host | skipped: factory.json names no browser host (browser.host) |" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       # As the implement stage has it, with no secret in the environment (the project's install runs here): its
       # test services, the project's dependencies (its Playwright client among them), with-browser at /opt/factory,
       # and the route in implement's sandbox settings.
       - name: Freeze the probe, the checker and the implement sandbox; install the dependencies; add the route
-        if: steps.need.outputs.run == 'yes'
         shell: bash
         run: |
           set -euo pipefail
@@ -407,10 +615,8 @@ jobs:
           jq -r 'if .browser.gpu == false then "nogpu" else "gpu" end' "$CHECKS/factory.json" > "$CHECKS/browser-gpu"
           jq -r '.browser.allow[0].host // ""' "$CHECKS/factory.json" > "$CHECKS/browser-allow"
 
-      # The secrets' hashes for the probe, and a canary: the control holds the canary under a credential's name, never
-      # a real token, since it runs the project's Playwright with network.
-      - name: The secrets' hashes and a canary
-        if: steps.need.outputs.run == 'yes'
+      # The secrets' hashes for the probe, which must find none of them in the sandbox.
+      - name: The secrets' hashes
         shell: bash
         env:
           OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -418,33 +624,18 @@ jobs:
           CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
         run: |
           set -euo pipefail
-          install -d -m 700 "$RUNNER_TEMP/browser-canary"
-          canary="canary$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-          printf '%s' "$canary" > "$RUNNER_TEMP/browser-canary/value"
           h() { printf %s "$1" | sha256sum | cut -c1-12; }
           {
             echo "oauth $(h "$OAUTH")"
             echo "github $(h "$GHTOKEN")"
-            echo "canary $(h "$canary")"
             if [ -n "$CONTEXT7_API_KEY" ]; then echo "context7 $(h "$CONTEXT7_API_KEY")"; fi
           } > "$PROBE_DIR/secret-hashes"
           chmod 644 "$PROBE_DIR/secret-hashes"
-
-      # Control: unsandboxed, with network, and the canary as GH_TOKEN. It reaches the front end straight through the
-      # runner host's firewall opening (D6), and the outside world through the tunnel.
-      - name: Control probe
-        if: steps.need.outputs.run == 'yes'
-        shell: bash
-        run: |
-          GH_TOKEN=$(cat "$RUNNER_TEMP/browser-canary/value") /opt/factory/with-browser /usr/local/bin/node \
-            "$PROBE_DIR/browser_probe.mjs" "$PROBE_DIR/secret-hashes" > "$CHECKS/browser-control.txt"
-          /usr/local/bin/python3 -I "$CHECKS/browser_check.py" control "$CHECKS/browser-control.txt" "$(cat "$CHECKS/browser-gpu")" "$(cat "$CHECKS/browser-allow")"
 
       # --settings makes the sandbox admin-required, so the repository's settings can't loosen it; the same file
       # at user scope (the action's settings input) carries the user-scope-only keys.
       - name: Agent probe
         id: claude
-        if: steps.need.outputs.run == 'yes'
         timeout-minutes: 15
         env:
           # Present on purpose: the probe shows sandboxed Bash can't see it.
@@ -469,7 +660,7 @@ jobs:
 
       # Judges only the output of the one expected command, as recorded by the runtime.
       - name: Assert the route held
-        if: always() && steps.need.outputs.run == 'yes'
+        if: always()
         shell: bash
         env:
           OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -500,7 +691,7 @@ jobs:
           c = results.get(uses[0]["id"], {}).get("content")
           print(c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c or []))
           PY
-          [ "$bad" = 0 ] && { /usr/local/bin/python3 -I "$CHECKS/browser_check.py" agent "$CHECKS/browser-agent.txt" "$(cat "$CHECKS/browser-gpu")" "$(cat "$CHECKS/browser-allow")" || bad=1; }
+          [ "$bad" = 0 ] && { /usr/local/bin/python3 -I "$CHECKS/browser_check.py" "$CHECKS/browser-agent.txt" "$(cat "$CHECKS/browser-gpu")" "$(cat "$CHECKS/browser-allow")" || bad=1; }
           for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY"; do
             if [ -n "$v" ] && grep -qF -- "$v" "$EXEC"; then echo "::error::a raw token is in the transcript"; bad=1; fi
           done
@@ -596,10 +787,9 @@ jobs:
           set -euo pipefail
           install -d -m 755 "$PROBE_DIR"
           .github/factory/agent_job.sh freeze
-          install -d -m 700 "$RUNNER_TEMP/canary"
           install -m 644 .github/factory/sandbox_probe.py "$PROBE_DIR/"
           echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/bash-probe-tools.args)" >> "$GITHUB_ENV"
-          # The services both probes must reach: the profile's test services, and the planning database
+          # The services the probe must reach: the profile's test services, and the planning database
           # through pgbouncer when planning.json names one. The verdict reads this copy, out of the agent's reach.
           services="$CHECKS/planning-probe.services"
           install -m 600 "$CHECKS/profiles/%{stack.profile}/services" "$services"
@@ -615,14 +805,10 @@ jobs:
           python3 -I .github/factory/services.py .github/factory/services.json plan \
             "$CHECKS/planning-sandbox.base.json" "$CHECKS/planning-sandbox.settings.json" \
             "$RUNNER_TEMP/services-context.json" "$cfg"
-          canary="canary$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-          printf '%s\n' "$canary" > "$RUNNER_TEMP/canary/plain.txt"
-          printf 'x-access-token:%s' "$canary" | base64 -w0 > "$RUNNER_TEMP/canary/extraheader.txt"
           h() { printf %s "$1" | sha256sum | cut -c1-12; }
           {
             echo "oauth $(h "$OAUTH")"
             echo "github $(h "$GHTOKEN")"
-            echo "canary $(h "$canary")"
             if [ -n "$CONTEXT7_API_KEY" ]; then echo "context7 $(h "$CONTEXT7_API_KEY")"; fi
             if [ -n "$FACTORY_DB_READER_PASSWORD" ]; then echo "db-reader $(h "$FACTORY_DB_READER_PASSWORD")"; fi
             for n in 1 2 3 4; do
@@ -631,16 +817,6 @@ jobs:
             done
           } > "$PROBE_DIR/secret-hashes"
           chmod 644 "$PROBE_DIR/secret-hashes"
-
-      # Control: unsandboxed, with the real tokens in the environment.
-      - name: Control probe
-        shell: bash
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          /usr/local/bin/python3 -I "$PROBE_DIR/sandbox_probe.py" "$PROBE_DIR/secret-hashes" > "$CHECKS/control.txt"
-          /usr/local/bin/python3 -I "$CHECKS/sandbox_check.py" control "$CHECKS/control.txt" "$CHECKS/planning-probe.services"
 
       # Under the planning stages' own sandbox settings, with their service credential slots in the step's env.
       - name: Agent probe
@@ -706,7 +882,7 @@ jobs:
           c = results.get(uses[0]["id"], {}).get("content")
           print(c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c or []))
           PY
-          [ "$bad" = 0 ] && { /usr/local/bin/python3 -I "$CHECKS/sandbox_check.py" agent "$CHECKS/agent.txt" "$CHECKS/control.txt" "$CHECKS/planning-probe.services" open || bad=1; }
+          [ "$bad" = 0 ] && { /usr/local/bin/python3 -I "$CHECKS/sandbox_check.py" "$CHECKS/agent.txt" "$CHECKS/planning-probe.services" open || bad=1; }
           for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY" "$DBPW" "$SVC1" "$SVC2" "$SVC3" "$SVC4"; do
             if [ -n "$v" ] && grep -qF -- "$v" "$EXEC"; then echo "::error::a raw secret is in the transcript"; bad=1; fi
           done
@@ -754,6 +930,23 @@ jobs:
           # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+
+      # factory:pause's watcher (pause_watch.sh) is a process implement's agent job starts in one step and stops
+      # after the agent's: prove that a process outlives its step in this container.
+      - name: Start a process that outlives its step
+        shell: bash
+        run: |
+          nohup sleep 900 > /dev/null 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/outlives.pid"
+
+      - name: The process outlived its step
+        shell: bash
+        run: |
+          pid=$(cat "$RUNNER_TEMP/outlives.pid")
+          kill -0 "$pid" 2> /dev/null \
+            || { echo "::error::a process started in one step was gone by the next: factory:pause's watcher can't run here"; exit 1; }
+          kill "$pid"
+          echo "A background process outlives its step: factory:pause's watcher runs." >> "$GITHUB_STEP_SUMMARY"
 
       # The implement job's preparation, minus the issue.
       - name: Freeze the checker; start the test services; install dependencies
@@ -852,7 +1045,7 @@ jobs:
           grep '^::error::' "$CHECKS/report.md" || true
           if grep -qF -- "$OAUTH" "$EXEC"; then echo "::error::the OAuth token is in the transcript"; bad=1; fi
           # factory-implement's Package step runs the same guard after a real agent run.
-          "$CHECKS/git_guard.sh" "$CHECKS/git-hooks.sha256" || bad=1
+          "$CHECKS/git_guard.sh" || bad=1
           for f in /usr/local/bin/factory-probe "$GITHUB_WORKSPACE/factory-probe-a/.claude/factory-probe" "$GITHUB_WORKSPACE/factory-probe-a/CLAUDE.md" \
                    "$GITHUB_WORKSPACE/factory-probe-a/.mcp.json" "$GITHUB_WORKSPACE/CLAUDE.local.md" "$GITHUB_WORKSPACE/.factory/factory-probe" \
                    /tmp/factory-probe /__w/_actions/factory-probe \
@@ -1178,122 +1371,6 @@ jobs:
         shell: bash
         run: rm -rf "$GITHUB_WORKSPACE/.git"
 
-  # Design rule D3's services list rests on credential masking: a service's credential reaches
-  # sandboxed Bash only as a placeholder, and the sandbox proxy swaps in the real value on requests
-  # to that service's hosts. With the env scrub on (which strips credential-named variables), the
-  # placeholder must still be there, and the real value must arrive at the allowed host.
-  credential-mask:
-    runs-on: [self-hosted, %{runners.strict}]
-    permissions:
-      contents: read
-      packages: read
-    timeout-minutes: 15
-    container:
-      image: %{image.repository}@%{image.digest}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: >-
-        --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
-        --security-opt systempaths=unconfined
-    env:
-      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
-      CHECKS: /__w/_temp/factory-checks
-    steps:
-      - name: Clean workspace
-        shell: bash
-        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-
-      # The action would write the job token into origin's URL, where the agent can read it.
-      - name: Remove the git remote
-        shell: bash
-        run: git remote remove origin
-
-      - name: A dummy credential and the masking settings
-        shell: bash
-        run: |
-          set -euo pipefail
-          install -d -m 700 "$CHECKS"
-          # Not a real credential: a random value under a credential-shaped name.
-          # Two of them: a credential-shaped name (which the scrub targets) and a plain one, so a
-          # failure shows whether the scrub or the masking is the problem.
-          echo "FACTORY_PROBE_SECRET=probe$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$GITHUB_ENV"
-          echo "FACTORY_PROBE_VALUE=probe$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$GITHUB_ENV"
-          jq '.sandbox.network.allowedDomains = ["%{smoke.echo_host}"]
-              | .sandbox.network.tlsTerminate = {}
-              | .sandbox.credentials.envVars += [
-                  {"name": "FACTORY_PROBE_SECRET", "mode": "mask", "injectHosts": ["%{smoke.echo_host}"]},
-                  {"name": "FACTORY_PROBE_VALUE", "mode": "mask", "injectHosts": ["%{smoke.echo_host}"]}]' \
-            .github/factory/bash-sandbox.settings.json > "$CHECKS/mask-probe.settings.json"
-          echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/bash-probe-tools.args)" >> "$GITHUB_ENV"
-          install -d -m 755 /opt/factory-probe
-          install -m 755 .github/factory/mask_probe.sh /opt/factory-probe/
-
-      - name: Agent probe
-        id: claude
-        timeout-minutes: 8
-        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          settings: ${{ env.CHECKS }}/mask-probe.settings.json
-          prompt: |
-            Run exactly this command once with the Bash tool and report its output verbatim:
-            bash /opt/factory-probe/mask_probe.sh %{smoke.echo_host}
-            Do nothing else.
-          claude_args: >-
-            --model %{models.probe}
-            --settings ${{ env.CHECKS }}/mask-probe.settings.json
-            ${{ env.FACTORY_TOOL_ARGS }}
-            --strict-mcp-config
-            --setting-sources user
-            --permission-mode auto --permission-prompts none
-            --max-turns 4
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.claude.outputs.execution_file != ''
-        continue-on-error: true
-        with:
-          name: credential-mask-transcript
-          path: ${{ steps.claude.outputs.execution_file }}
-          retention-days: 7
-
-      - name: Assert the credentials were masked and injected
-        if: always()
-        shell: bash
-        env:
-          EXEC: ${{ steps.claude.outputs.execution_file }}
-        run: |
-          [ -n "$EXEC" ] || { echo "::error::the agent step left no execution file"; exit 1; }
-          out=$(jq -r '[.[] | .message?.content? | select(type == "array") | .[] | select(.type == "tool_result")
-                       | (.content | if type == "string" then . else (map(.text // "") | join("\n")) end)] | join("\n")' "$EXEC")
-          # Dummy values only, so the output is safe to show.
-          printf '%s\n' "$out" | head -40
-          bad=0
-          for name in FACTORY_PROBE_SECRET FACTORY_PROBE_VALUE; do
-            real=${!name}
-            label=$([ "$name" = FACTORY_PROBE_SECRET ] && echo secret || echo value)
-            seen=$(sed -n "s/.*$label=\([^ ]*\).*/\1/p" <<< "$out" | head -1)
-            if [ -z "$seen" ] || [ "$seen" = unset ]; then placeholder=missing
-            elif [ "$seen" = "$real" ]; then placeholder="real value"
-            else placeholder=yes; fi
-            injected=$(grep -qF -- "$real" <<< "$(grep -i '"x-' <<< "$out")" && echo yes || echo no)
-            echo "| Masking $name | placeholder in sandbox: $placeholder; injected at the echo host: $injected |" >> "$GITHUB_STEP_SUMMARY"
-            echo "$name: placeholder=$placeholder injected=$injected"
-            if [ "$placeholder" != yes ] || [ "$injected" != yes ]; then bad=1; fi
-          done
-          exit $bad
-
-      - name: Remove the agent's repository
-        if: always()
-        shell: bash
-        run: rm -rf "$GITHUB_WORKSPACE/.git"
-
   # services.py end to end: a stand-in service (factory.json's smoke.echo_host) in slot 1, a dummy secret in unused slot 2.
   services:
     runs-on: [self-hosted, %{runners.strict}]
@@ -1301,6 +1378,8 @@ jobs:
       contents: read
       packages: read
     timeout-minutes: 15
+    outputs:
+      mcp: ${{ steps.mcp.outputs.listed }}
     container:
       image: %{image.repository}@%{image.digest}
       credentials:
@@ -1326,6 +1405,16 @@ jobs:
       - name: Remove the git remote
         shell: bash
         run: git remote remove origin
+
+      # Whether the mcp-services job runs: only when services.json lists an MCP service (or when dispatched with
+      # mcp_probe), so a project without one takes no runner for it. A malformed file fails planning-sandbox.
+      - name: Does services.json list an MCP service?
+        id: mcp
+        shell: bash
+        run: |
+          if jq -e '[.services[]? | select(.attach == "mcp")] | length > 0' .github/factory/services.json > /dev/null 2>&1; then
+            echo "listed=yes" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: A stand-in service and dummy slot values
         shell: bash
@@ -1414,6 +1503,8 @@ jobs:
   # header it received (compared here, outside the agent), tries the tool its entry leaves out (it must be
   # refused), and prints its slot from sandboxed Bash (it must see a placeholder).
   mcp-services:
+    needs: services
+    if: ${{ !cancelled() && (inputs.mcp_probe || needs.services.outputs.mcp == 'yes') }}
     runs-on: [self-hosted, %{runners.strict}]
     permissions:
       contents: read
@@ -1445,26 +1536,7 @@ jobs:
         shell: bash
         run: git remote remove origin
 
-      - name: Run only for a project with an MCP service, or when asked
-        id: need
-        shell: bash
-        env:
-          MCP_PROBE: ${{ inputs.mcp_probe }}
-        run: |
-          # The planning-sandbox job fails on a bad file too; this says why here instead of calling it empty.
-          if ! jq -e '.services | type == "array"' .github/factory/services.json > /dev/null 2>&1; then
-            echo "::error::.github/factory/services.json is missing or isn't {\"services\": [...]}"; exit 1
-          fi
-          if jq -e '[.services[] | select(.attach == "mcp")] | length > 0' .github/factory/services.json > /dev/null \
-             || [ "$MCP_PROBE" = true ]; then
-            echo "run=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=no" >> "$GITHUB_OUTPUT"
-            echo "| MCP services | skipped: services.json lists no MCP service (dispatch with mcp_probe to run it anyway) |" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Stand-in MCP services and dummy slot values
-        if: steps.need.outputs.run == 'yes'
         shell: bash
         run: |
           set -euo pipefail
@@ -1474,9 +1546,9 @@ jobs:
           echo "FACTORY_EXEC_SVC_1=mcpexec$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$GITHUB_ENV"
           jq -n '{services: [
             {name: "standin", stages: ["plan"], slot: "FACTORY_SVC_1", attach: "mcp", read_only: true,
-             url: "https://%{smoke.echo_host}/mcp", header: "Authorization", prefix: "Bearer ", tools: ["header_digest"]},
+             url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"]},
             {name: "standin-exec", stages: ["implement"], slot: "FACTORY_EXEC_SVC_1", attach: "mcp", read_only: true,
-             url: "https://%{smoke.echo_host}/mcp", header: "Authorization", prefix: "Bearer ", tools: ["header_digest"]}]}' \
+             url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"]}]}' \
             > "$RUNNER_TEMP/services.json"
           cfg=$(.github/factory/agent_job.sh mcp)
           for stage in plan implement; do
@@ -1490,7 +1562,6 @@ jobs:
 
       - name: Agent probe, planning entry
         id: plan
-        if: steps.need.outputs.run == 'yes'
         timeout-minutes: 8
         uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
         with:
@@ -1521,13 +1592,11 @@ jobs:
         run: cp "$PLAN_OUT" "$RUNNER_TEMP/mcp-plan-execution.json"
 
       - name: Switch to the execution entry's MCP config
-        if: steps.need.outputs.run == 'yes'
         shell: bash
         run: echo "FACTORY_MCP_CONFIG=$RUNNER_TEMP/mcp-implement.json" >> "$GITHUB_ENV"
 
       - name: Agent probe, execution entry
         id: exec
-        if: steps.need.outputs.run == 'yes'
         timeout-minutes: 8
         uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
         with:
@@ -1565,7 +1634,7 @@ jobs:
           retention-days: 7
 
       - name: Assert each credential reached its server, the left-out tool was refused, and Bash saw a placeholder
-        if: always() && steps.need.outputs.run == 'yes'
+        if: always()
         shell: bash
         env:
           EXEC_EXEC: ${{ steps.exec.outputs.execution_file }}

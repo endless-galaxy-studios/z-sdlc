@@ -1,6 +1,6 @@
 """Tests for revise_doc_guard.py: a spec or plan revision publishes only what a planning run could, answers
-every request, and renders both the revision comment and the PR description again. The fixture repository
-uses test_implement_guard's CODEOWNERS and operations catalog, not the project's."""
+every request, and renders the revision comment and publishes the revised Approval Brief as the PR description. The fixture repository
+uses test_implement_guard's operations catalog, not the project's."""
 
 import contextlib
 import io
@@ -23,6 +23,8 @@ import test_release_gates as trg  # noqa: E402
 
 SCRIPT = FACTORY / "revise_doc_guard.py"
 DOC = "docs/current_work/sdlc-lite/d15_x_plan.md"
+# The revised plan's Approval Brief, which the PR publishes again.
+BRIEF = "\n## Approval Brief\n\n### The problem\nBad filter values are ignored, now only on the market views.\n"
 
 
 def git(*args, cwd):
@@ -32,12 +34,15 @@ def git(*args, cwd):
 
 
 def result(**kw):
+    """A revision's result: a plan run's, less what the job knows (the document and its ID) and what a revision
+    doesn't publish (a title, discovery notes), plus a revision's answers."""
     r = tig.Result().plan(document=DOC)
+    for key in ("document", "deliverable", "title", "notes"):
+        r.pop(key, None)
     r.update(summary="Narrowed the scope to the market views, as asked.",
              responses=[{"request": "Drop the web change", "action": "done", "note": "Removed phase 3."},
                         {"request": "Use a new table", "action": "needs-your-call", "note": "That is a schema change: approve it?"}],
              verification=["Plan review round 2: clean"], follow_ups=[])
-    r["notes"] = "round 2"
     r.update(kw)
     return r
 
@@ -49,7 +54,6 @@ class ReviseDocGuard(unittest.TestCase):
         self.src = root / "src"
         (self.src / ".github/factory/production").mkdir(parents=True)
         git("init", "-q", "-b", "main", cwd=self.src)
-        (self.src / ".github/CODEOWNERS").write_text(tig.FIXTURE_CODEOWNERS)
         (self.src / ".github/factory/production/ops.json").write_text(tig.FIXTURE_CATALOG)
         (self.src / "README.md").write_text("hi\n")
         git("add", "-A", cwd=self.src)
@@ -87,11 +91,12 @@ class ReviseDocGuard(unittest.TestCase):
                 self.merge_base]
         return root, dst, args
 
-    def run_guard(self, res, revision="2", limit="5"):
+    def run_guard(self, res, revision="2", limit="5", document=DOC):
         root, dst, args = self.checkout(res)
         out = subprocess.run([sys.executable, "-I", str(SCRIPT), *args],
                              cwd=dst, capture_output=True, text=True,
-                             env=dict(os.environ, REVISION=revision, REVISION_LIMIT=limit))
+                             env=dict(os.environ, REVISION=revision, REVISION_LIMIT=limit, DOCUMENT=document,
+                                      DELIVERABLE="D15"))
         return out, root / "out"
 
     def run_with_settings(self, res, settings):
@@ -102,7 +107,7 @@ class ReviseDocGuard(unittest.TestCase):
         os.chdir(dst)
         try:
             with mock.patch.object(sys, "argv", ["revise_doc_guard.py", *args]), \
-                    mock.patch.dict(os.environ, REVISION="2", REVISION_LIMIT="5"), \
+                    mock.patch.dict(os.environ, REVISION="2", REVISION_LIMIT="5", DOCUMENT=DOC, DELIVERABLE="D15"), \
                     mock.patch.object(rdg.g, "FOCUS_SETTINGS", root / "factory.json"), \
                     contextlib.redirect_stdout(stdout):
                 code = rdg.main()
@@ -110,8 +115,8 @@ class ReviseDocGuard(unittest.TestCase):
             os.chdir(cwd)
         return code, stdout.getvalue(), root / "out"
 
-    def revise(self, path=DOC, text="# Plan v2\n"):
-        self.write(path, text)
+    def revise(self, path=DOC, text="# Plan v2\n", brief=BRIEF):
+        self.write(path, text + (brief if path == DOC else ""))
         self.commit("revise(#16): narrow scope")
 
     def test_accepts_and_renders(self):
@@ -124,6 +129,7 @@ class ReviseDocGuard(unittest.TestCase):
         self.assertIn("Needs your call", comment)
         body = (o / "pr-body.md").read_text()
         self.assertTrue(body.startswith("<!-- factory-pr: v1 plan -->"))
+        self.assertIn("## The problem\nBad filter values are ignored, now only on the market views.\n", body)
         self.assertIn("Refs #15", body)
         self.assertEqual((o / "head").read_text().strip(), git("rev-parse", "HEAD", cwd=self.src))
 
@@ -146,17 +152,30 @@ class ReviseDocGuard(unittest.TestCase):
         self.revise("api/x.py", "x = 1\n")
         self.refused(result(), "may only change")
 
-    def test_refuses_an_owned_sdlc_file(self):
-        self.revise("ops/sdlc/knowledge/README.md", "x\n")
-        self.refused(result(), "CODEOWNERS")
-
     def test_refuses_knowledge_that_governs_agents_by_name(self):
         self.revise("ops/sdlc/knowledge/agent-context-map.yaml", "x: 1\n")
-        self.refused(result(), "agent or gate configuration")
+        self.refused(result(), "own configuration")
 
     def test_refuses_another_document(self):
         self.revise()
-        self.refused(result(document="docs/current_work/sdlc-lite/d99_other_plan.md"), "isn't a document this PR")
+        self.refused(result(), "isn't a document this PR", document="docs/current_work/sdlc-lite/d99_other_plan.md")
+
+    def test_the_revised_document_needs_its_approval_brief(self):
+        self.revise(brief="")
+        self.refused(result(), "Approval Brief is missing or empty")
+        # Stopped at the review cap: the skills write the brief first, so a missing one is refused here too.
+        serious = [{"severity": "major", "location": "Phase 2", "summary": "No rollback."}]
+        self.refused(result(status="escalated", reason="cap", findings=serious), "Approval Brief is missing or empty")
+
+    def test_an_escalated_revision_publishes_its_brief_and_findings(self):
+        self.revise()
+        serious = [{"severity": "major", "location": "Phase 2", "summary": "No rollback."}]
+        out, o = self.run_guard(result(status="escalated", reason="cap", findings=serious))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        body = (o / "pr-body.md").read_text()
+        self.assertIn("- **Open major finding** at Phase 2: No rollback\\.", body)
+        self.assertIn("## The problem\nBad filter values are ignored, now only on the market views.", body)
+        self.assertLess(body.index("No rollback"), body.index("## The problem"))
 
     def test_refuses_nothing_to_publish(self):
         self.revise()
@@ -170,8 +189,14 @@ class ReviseDocGuard(unittest.TestCase):
         self.refused(result(summary="key ghp_" + "a" * 30), "credential")
 
     def test_revision_range(self):
+        # Past the limit still runs (CD, 2026-12-13); only a revision below 1 is refused.
         self.revise()
-        self.refused(result(), "outside 1..5", revision="6")
+        self.refused(result(), "revision 0 of 5 isn't a revision", revision="0")
+        out, o = self.run_guard(result(), revision="6")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        comment = (o / "comment.md").read_text()
+        self.assertIn("**Revision 6, past the usual 5:**", comment)
+        self.assertIn("(past the revision limit: it still runs, and the PR is marked factory:escalated)", comment)
 
     def test_a_project_without_a_production_tier_revises_plans(self):
         # The guard runs in a checkout of main, so main has no catalog.

@@ -32,18 +32,20 @@ import urllib.parse
 # The shared catalog reader sits beside this script, in the default branch's checkout.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog  # noqa: E402
+import settings as factory_settings  # noqa: E402
 
 # The factory App's bot user, from this repository's factory.json (beside this file).
-APP = json.loads((pathlib.Path(__file__).resolve().parent / "factory.json").read_text())["app"]
+APP = factory_settings.load()["app"]
 APP_USER_ID, APP_LOGIN = APP["user_id"], APP["login"]
 SPLIT_MARKER = "<!-- factory-pr: v1 split -->"
 HEAD = re.compile(r"^factory/(\d+)-split$")
 SPLIT_DOC = re.compile(r"^docs/current_work/planning/(d\d+)_[a-z0-9_]+_split\.md$")
 RESERVED = re.compile(r"\A<!-- factory-id: (D\d+[a-z]?) -->")
 PROVENANCE = re.compile(r"<!-- factory-part-of: (\{[^<>]*\}) -->")
-UNSAFE = re.compile(r"<!--|sk-ant-|gh[pousr]_[A-Za-z0-9_]{20}|github_pat_|ctx7sk|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-                    r"|!\[|<\s*(img|picture|source|video|audio|svg|iframe|object|embed)\b", re.I)
-PROPERTY_LABELS = {"factory:advisor", "factory:follow-up", "factory:go"}
+UNSAFE = re.compile(r"<!--|sk-ant-|gh[pousr]_[A-Za-z0-9_]{20}|github_pat_|ctx7sk|-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)
+# The property labels (not states, so the split's state change keeps them): report.sh's one list.
+PROPERTY_LABELS = frozenset(subprocess.run(["bash", str(pathlib.Path(__file__).resolve().parent / "report.sh"),
+                                            "properties"], capture_output=True, text=True, check=True).stdout.split())
 
 
 class Stop(Exception):
@@ -104,7 +106,7 @@ def check_split(record, index, parent):
         if catalog.ids(row["Depends on"]) != p["depends_on"]:
             raise ValueError(f"the catalog's {p['part']} row and the split record disagree on its dependencies")
         if UNSAFE.search(p["name"] + " " + p["scope"]):
-            raise ValueError(f"{p['part']} has a marker, credential-like string or embed in its name or scope")
+            raise ValueError(f"{p['part']} has a marker or credential-like string in its name or scope")
     return parts
 
 
@@ -115,7 +117,8 @@ def issue_title(part):
 def issue_body(part, parent_issue, pr, record_path):
     deps = ", ".join(part["depends_on"]) or "nothing"
     spec = f"\n\nIt reuses the approved spec `{part['spec']}`; its plan covers only this part." if part["spec"] else ""
-    marker = json.dumps({"parent": parent_issue, "part": part["part"], "pr": pr}, separators=(",", ":"))
+    # What a re-run matches on: the parent and the part (existing_parts). The PR is in the text.
+    marker = json.dumps({"parent": parent_issue, "part": part["part"]}, separators=(",", ":"))
     return (f"{part['scope']}\n\n"
             f"Part {part['part']} of #{parent_issue}'s split (approved in PR #{pr}; `{record_path}`). Tier: "
             f"{part['tier']}. Depends on: {deps}. Planning a part isn't blocked by its dependencies; executing "
@@ -126,7 +129,7 @@ def issue_body(part, parent_issue, pr, record_path):
 
 def marker_comment(part, run_url):
     """One App comment whose leading marker block reserves the ID, records the tier, names a reused spec."""
-    decision = json.dumps({"state": "ready-to-plan", "tier": part["tier"], "estimate": None}, separators=(",", ":"))
+    decision = json.dumps({"state": "ready-to-plan", "tier": part["tier"]}, separators=(",", ":"))
     lines = [f"<!-- factory-id: {part['part']} -->", f"<!-- factory-triage: {decision} -->"]
     if part["spec"]:
         lines.append(f"<!-- factory-spec: {part['spec']} -->")

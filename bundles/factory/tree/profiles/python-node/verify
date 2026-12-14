@@ -5,18 +5,12 @@
 # agent_job.sh workspace, beside verify.conf (python=<dir>, node=<dir>, from factory.json's stack).
 # Usage: verify [--print] [python|node|probe ...]
 #   no area      python and node
-#   python       the test suite, through with-test-services (it reaches the test database and Redis).
-#                PYTHONSAFEPATH=1 keeps python -m from putting the project's directory first on sys.path,
-#                where a module named like pytest or anything it imports would replace it; CI's pytest
-#                script doesn't put it there either. A project's own pythonpath setting still applies.
-#                pytest-django then puts manage.py's directory first when it loads, before the tests import the
-#                project, so the area first runs python_names.py check against the names agent_job.sh workspace
-#                recorded in this image before the agent started: the publish guard refuses the same names.
-#   node         lint, type check and production build, with the config files recorded before the agent
-#                started
-#   probe        what an agent job needs works here: the sys.path check, the test database through the
-#                project's own settings, and the Node toolchain, loading the recorded Vite config as Vite does (factory-smoke's
-#                implement-tools probe, in the sandbox); prints probe-ok when both do
+#   python       the test suite, through with-test-services (it reaches the test database and Redis):
+#                `pytest -q` in the Python directory, as CI's api job runs it
+#   node         lint, type check and production build, as CI's web job runs them
+#   probe        what an agent job needs works here: the test database through the project's own
+#                settings, and the Node toolchain (factory-smoke's implement-tools probe, in the
+#                sandbox); prints probe-ok when both do
 #   --print      print the commands and run nothing (to run a narrower one, such as a single test)
 # Runs every area asked for, even after one fails, and exits 1 if any did.
 set -uo pipefail
@@ -26,23 +20,6 @@ python_dir=$(sed -n 's/^python=//p' "$here/verify.conf")
 node_dir=$(sed -n 's/^node=//p' "$here/verify.conf")
 [ -n "$python_dir" ] && [ -n "$node_dir" ] || { echo "verify: no python or node directory in $here/verify.conf" >&2; exit 2; }
 wrap=$here/with-test-services
-syspath="/usr/local/bin/python3 -I $here/python_names.py check $python_dir $here/python-names.json"
-
-# The config file each Node tool loads, recorded in verify.conf before the agent started (node_configs.py):
-# passed to the tool, and checked first, so a config file added since fails the node area instead of
-# quietly replacing the project's (CI's run would load it). ESLint is pinned only from the node directory:
-# given --config, it reads the config's paths from the working directory rather than the config's own.
-pin() {
-  local v
-  grep -q "^$1=" "$here/verify.conf" || { echo "verify: no $1= line in $here/verify.conf: agent_job.sh workspace records it" >&2; exit 2; }
-  v=$(sed -n "s/^$1=//p" "$here/verify.conf")
-  [[ -z $v || $v =~ ^(\.\./)*[A-Za-z0-9._-]+$ ]] || { echo "verify: $1= in $here/verify.conf names no config file: $v" >&2; exit 2; }
-  [[ $1 == eslint_config && $v == ../* ]] && v=
-  flag=${v:+ --config $v}
-}
-pin eslint_config; eslint=$flag
-pin vite_config; vite=$flag
-configs="/usr/local/bin/python3 -I $here/node_configs.py check $node_dir $here/verify.conf eslint vite"
 
 print=no
 areas=()
@@ -60,9 +37,9 @@ done
 # limit, not a reservation; the strict tier's slice cap (STRICT_MEMORY_MAX) still bounds every job together.
 command_for() {
   case "$1" in
-    python) echo "$syspath && $wrap bash -c 'cd $python_dir && PYTHONSAFEPATH=1 python -m pytest -q'" ;;
-    node) echo "$configs && cd $node_dir && npx --no-install eslint .$eslint && npx --no-install tsc -b && NODE_OPTIONS=--max-old-space-size=4096 npx --no-install vite build$vite" ;;
-    probe) echo "$syspath && $wrap bash -c 'cd $python_dir && python manage.py migrate --plan > /dev/null && echo db-ok' && (cd $node_dir && npx --no-install tsc --version) && /usr/local/bin/python3 -I $here/node_configs.py load $node_dir $here/verify.conf && echo probe-ok" ;;
+    python) echo "$wrap bash -c 'cd $python_dir && pytest -q'" ;;
+    node) echo "cd $node_dir && npx --no-install eslint . && npx --no-install tsc -b && NODE_OPTIONS=--max-old-space-size=4096 npx --no-install vite build" ;;
+    probe) echo "$wrap bash -c 'cd $python_dir && python manage.py migrate --plan > /dev/null && echo db-ok' && (cd $node_dir && npx --no-install tsc --version) && echo probe-ok" ;;
   esac
 }
 

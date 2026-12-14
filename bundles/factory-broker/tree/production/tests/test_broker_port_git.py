@@ -26,7 +26,6 @@ from unittest import mock
 import fakes
 from fakes import Env, TOKEN
 import factory_op as fo
-import gates
 from test_broker_gate import GateBase
 
 SOURCE = (fakes.PROD / "factory_op.py").read_text()
@@ -99,9 +98,9 @@ class FetchTest(GateBase):
 
     def test_baseline_fetches_before_it_resolves_the_start_commit(self):
         self.empty_clone()
-        self.assertEqual(fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "first", False,
+        self.assertEqual(fo.cmd_baseline(self.cfg, self.env.cat, "first", False,
                                          self.env.svc_factory(), fakes.Console(["yes"])), 0)
-        state = fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]), gates, self.env.public)
+        state = fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]))
         self.assertEqual(state["release_head"], self.repo.base)
 
 
@@ -145,7 +144,7 @@ class ProvenanceMainTest(GateBase):
 
     def test_a_release_merge_from_main_passes(self):
         sha = self.merge({"README": "r2"})
-        head, _, _ = self.pregate(merges=[(sha, 1, None)])
+        head, _, _ = self.pregate(merges=[(sha, 1)])
         self.assertEqual(head, sha)
         self.assertTrue(self.repo.git.is_ancestor(self.repo.git.parents(sha)[1], self.repo.git.main_sha()))
 
@@ -170,15 +169,15 @@ class BaselineMainTest(GateBase):
     def baseline(self, console, advance=False, merges=()):
         def factory(cfg, token):
             return fo.Services(self.gh(merges), self.repo.git, lambda run: self.env.sandbox)
-        return fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", advance, factory, console)
+        return fo.cmd_baseline(self.cfg, self.env.cat, "n", advance, factory, console)
 
     def recorded(self):
-        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]), gates, self.env.public)
+        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]))
 
     def test_a_hotfix_merged_from_a_branch_main_never_saw_needs_an_accept_for_its_sha(self):
         self.baseline(fakes.Console(["yes"]))
         sha = self.repo.merge_pr({"README": "hotfix"}, via_main=False)
-        merges = [(sha, 1, None)]  # an approver merged its PR: who merged is fine, what was merged isn't in main
+        merges = [(sha, 1)]  # a merged PR: who merged is the ruleset's to decide; what was merged isn't in main
         console = fakes.Console(["yes", "yes"])
         with self.assertRaises(fo.Refused):
             self.baseline(console, advance=True, merges=merges)
@@ -309,7 +308,7 @@ class DriftLockTest(unittest.TestCase):
             yield  # noqa: unreachable, makes this a generator
         cat = self.catalog(health=2000)
         with mock.patch.object(fo, "broker_lock", lock):
-            issues, line = fo.drift_check(self.env.cfg, gates, cat, self.env.secret, self.env.svc_factory())
+            issues, line = fo.drift_check(self.env.cfg, cat, self.env.svc_factory())
         self.assertEqual(seen, [fo.drift_lock_wait_s(cat)])
         self.assertEqual((issues, line), (None, "drift: held; nothing was checked"))
 
@@ -337,10 +336,10 @@ class DriftLockTest(unittest.TestCase):
         self.addCleanup(held.close)
         fcntl.flock(held, fcntl.LOCK_EX)
         with self.assertRaises(fo.Refused):
-            fo.cmd_resolve(self.env.cfg, gates, self.env.secret, "r1", "note", lock_wait_s=0)
+            fo.cmd_resolve(self.env.cfg, "r1", "note", lock_wait_s=0)
         self.assertEqual(fo.unfinished(fo.ledger_entries(self.env.cfg["ledger"])), ["r1"])
         fcntl.flock(held, fcntl.LOCK_UN)
-        self.assertEqual(fo.cmd_resolve(self.env.cfg, gates, self.env.secret, "r1", "note", lock_wait_s=0), 0)
+        self.assertEqual(fo.cmd_resolve(self.env.cfg, "r1", "note", lock_wait_s=0), 0)
         self.assertEqual(fo.unfinished(fo.ledger_entries(self.env.cfg["ledger"])), [])
 
     def test_our_lock_is_flock_compatible_with_bash_flock(self):
@@ -359,7 +358,7 @@ class DriftCoverageTest(GateBase):
 
     def drift(self):
         svc = fo.Services(self.gh(), self.repo.git, lambda run: self.env.sandbox)
-        return fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, lambda c, t: svc, now_dt=self.clock.now())
+        return fo.drift_check(self.cfg, self.env.cat, lambda c, t: svc, now_dt=self.clock.now())
 
     def test_a_release_through_main_raises_no_alarm_and_a_hotfix_is_named_by_its_merge(self):
         self.merge({"README": "r2"})

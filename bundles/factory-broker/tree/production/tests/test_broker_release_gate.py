@@ -49,7 +49,7 @@ class ReleaseBase(GateBase):
     def setUp(self):
         super().setUp()
         self.append_baseline(self.state)
-        self.app, self.approver = self.cfg["app_bot_id"], self.cfg["approvers"][0]
+        self.app, self.approver = self.cfg["app_bot_id"], fakes.APPROVER
         self.E = self.exec_branch({"README": "r2"})
         self.M = self.release_merge(self.E)
         self.repo.fetch()
@@ -119,8 +119,8 @@ class ReleaseBase(GateBase):
         return {f"commits/{self.M}/pulls": [{"number": RELEASE_PR, "merge_commit_sha": self.M}],
                 f"pulls/{RELEASE_PR}": self.release_record(), f"pulls/{PR}": self.execution_record()}
 
-    def gh(self, merges=(), by=None, extra=None):
-        return fakes.github_for(self.cfg, self.repo, merges, approver=by, extra={**self.routes(), **(extra or {})})
+    def gh(self, merges=(), extra=None):
+        return fakes.github_for(self.cfg, self.repo, merges, extra={**self.routes(), **(extra or {})})
 
     # -- the gate
     def request(self, steps=(), **changes):
@@ -135,8 +135,7 @@ class ReleaseBase(GateBase):
 
     def run_gate(self, steps=(), svc=None, req=None, cat=None):
         return fo.execute(self.cfg, gates, cat or self.env.cat, req or self.request(steps), "def", self.approver, 55,
-                          fo.ledger_entries(self.cfg["ledger"]), lambda r: gates.sign_receipt(self.env.secret, r), TOKEN,
-                          svc or self.services(), self.env.public, host_run="run1")
+                          fo.ledger_entries(self.cfg["ledger"]), TOKEN, svc or self.services(), host_run="run1")
 
     def refuses(self, steps=(), svc=None, req=None, cat=None):
         """The refusal's message; nothing was recorded and no step (not even a capture) ran."""
@@ -148,7 +147,7 @@ class ReleaseBase(GateBase):
         return str(cm.exception)
 
     def recorded(self):
-        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]), gates, self.env.public)
+        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]))
 
 
 class ReleaseGateRunsTest(ReleaseBase):
@@ -171,8 +170,8 @@ class ReleaseGateRunsTest(ReleaseBase):
                                       gate_id=GATE, attempt=1, head=self.E, catalog=self.env.cat, gate_outputs={},
                                       ops_digest="c" * 64, release={"branch": "release/production", "pr": RELEASE_PR, "merge": self.M})
         self.assertEqual(request["kind"], "release")
-        signed = self.run_gate(req=request)
-        _payload, status = gates.report_result(signed, request, self.env.cat, self.env.public)
+        reply = self.run_gate(req=request)
+        _payload, status = gates.report_result(reply, request, self.env.cat)
         self.assertEqual(status, "done")
 
     def test_the_wait_sees_the_deployment_of_the_release_heads_code(self):
@@ -180,14 +179,14 @@ class ReleaseGateRunsTest(ReleaseBase):
         self.w.add("jobs", "SKIPPED", later)
         dep = self.w.add("web", "BUILDING", later)
         self.w.hooks.append(lambda _w: dep.update(status="SUCCESS") if self.clock.t > 90 else None)
-        receipt = self.run_gate(self.health(), svc=self.services([(later, 2, None)]))["receipt"]
+        receipt = self.run_gate(self.health(), svc=self.services([(later, 2)]))["receipt"]
         self.assertEqual(receipt["status"], "done", receipt)
         self.assertEqual(receipt["release_gate"]["wait"]["deployed"], "web")
         self.assertEqual(receipt["release_head"], later)
 
     def test_a_later_release_that_followed_it_is_allowed(self):
         later = self.later_release({"docs/note.md": "n"})
-        receipt = self.run_gate(svc=self.services([(later, 2, None)]))["receipt"]
+        receipt = self.run_gate(svc=self.services([(later, 2)]))["receipt"]
         self.assertEqual(receipt["status"], "done", receipt)
         self.assertEqual(receipt["release_head"], later)
 
@@ -217,9 +216,6 @@ class ReleasePrRefusalsTest(ReleaseBase):
 
     def test_an_unmerged_release_pr_refuses(self):
         self.assertIn("isn't merged", self.refuses_record(merged=False))
-
-    def test_a_release_pr_merged_by_a_non_approver_refuses(self):
-        self.assertIn("release PR #41 was merged by someone who isn't an approver", self.refuses_record(merged_by={"id": 424242}))
 
     def test_a_merge_commit_other_than_the_bound_one_refuses(self):
         self.assertIn("isn't the one the request binds", self.refuses_record(merge_commit_sha="8" * 40))
@@ -284,7 +280,7 @@ class ReleaseRequestShapeTest(ReleaseBase):
 
     def test_a_first_release_wait_whose_commit_is_in_the_history_still_waits_for_the_branch_head(self):
         later = self.later_release({"docs/note.md": "n"})
-        receipt = self.run_gate([self.wait_step(sha=self.repo.base)], svc=self.services([(later, 2, None)]))["receipt"]
+        receipt = self.run_gate([self.wait_step(sha=self.repo.base)], svc=self.services([(later, 2)]))["receipt"]
         self.assertEqual(receipt["status"], "done", receipt)
         self.assertEqual(receipt["steps"][0]["outputs"]["head"], later)  # not the base it was given, not the gate's commit
 
@@ -359,7 +355,7 @@ class ReleaseHistoryRefusalsTest(ReleaseBase):
 
     def test_a_later_release_that_changed_a_path_refuses_naming_it(self):
         later = self.repo.merge_pr({"README": "r3"}, via_main=False)
-        self.assertIn("no longer has this gate's content: README", self.refuses(svc=self.services([(later, 2, None)])))
+        self.assertIn("no longer has this gate's content: README", self.refuses(svc=self.services([(later, 2)])))
 
     def test_a_revert_since_refuses_naming_the_path(self):
         self.repo.sh("revert", "--no-edit", "-m", "1", self.M)
@@ -368,11 +364,11 @@ class ReleaseHistoryRefusalsTest(ReleaseBase):
     def test_a_deleted_path_that_a_later_release_brought_back_refuses(self):
         self.release_deleting_readme()
         later = self.repo.merge_pr({"README": "back"}, via_main=False)
-        self.assertIn("no longer has this gate's content: README", self.refuses(svc=self.services([(later, 2, None)])))
+        self.assertIn("no longer has this gate's content: README", self.refuses(svc=self.services([(later, 2)])))
 
     def test_content_the_execution_pr_never_touched_may_change(self):
         later = self.later_release({"docs/note.md": "n"})
-        self.assertEqual(self.run_gate(svc=self.services([(later, 2, None)]))["receipt"]["status"], "done")
+        self.assertEqual(self.run_gate(svc=self.services([(later, 2)]))["receipt"]["status"], "done")
 
 
 class ReleaseRunFailuresTest(ReleaseBase):
@@ -405,7 +401,7 @@ class ReleaseRunFailuresTest(ReleaseBase):
         later = self.later_release({"web/app.txt": "w2"})
         self.w.add("jobs", "SKIPPED", later)
         self.w.add("web", "FAILED", later)
-        receipt = self.run_gate(svc=self.services([(later, 2, None)]))["receipt"]
+        receipt = self.run_gate(svc=self.services([(later, 2)]))["receipt"]
         self.assertEqual(receipt["status"], "failed")
         self.assertIn("the release wait failed", receipt["reason"])
 
@@ -419,7 +415,7 @@ class TimedOutReceiptTest(ReleaseBase):
                 return fo.StepResult("timed-out", why="timed out") if name == op else inner.run(name, *a, **kw)
         return fo.Services(self.gh(), self.repo.git, lambda run: Slow())
 
-    def test_a_timed_out_read_step_signs_timed_out_and_blocks_until_resolved(self):
+    def test_a_timed_out_read_step_gives_timed_out_and_blocks_until_resolved(self):
         receipt = self.run_gate(self.health(), svc=self.slow_on("health"))["receipt"]
         self.assertEqual(receipt["status"], "timed-out")
         self.assertIn(receipt["status"], gates.RECEIPT_STATUSES)
@@ -432,7 +428,7 @@ class TimedOutReceiptTest(ReleaseBase):
         self.assertIn("deployed", receipt["release_gate"]["wait"])  # the wait had finished before the step timed out
         self.assertEqual(fo.unfinished(fo.ledger_entries(self.cfg["ledger"])), ["run1"])
 
-    def test_a_timed_out_wait_signs_timed_out_with_no_request_steps(self):
+    def test_a_timed_out_wait_gives_timed_out_with_no_request_steps(self):
         receipt = self.run_gate(self.health(), svc=self.slow_on("release-wait"))["receipt"]
         self.assertEqual((receipt["status"], receipt["steps"]), ("timed-out", []))
         self.assertEqual((receipt["release_head"], receipt["release_gate"]["merge"]), (self.M, self.M))
@@ -476,9 +472,6 @@ class ReleaseProvenanceTest(ReleaseBase):
                     f"factory/releases/7-G1-{self.E[:12]}", f"release/7-G1-{self.E[:12]}"):
             with self.subTest(ref=ref):
                 self.assertIn("not in main", self.reason(**{f"pulls/{RELEASE_PR}": self.release_record(head={"ref": ref})}))
-
-    def test_a_pr_merged_by_a_non_approver_refuses_even_from_a_pin(self):
-        self.assertIn("approver", self.reason(**{f"pulls/{RELEASE_PR}": self.release_record(merged_by={"id": 424242})}))
 
     def test_a_branch_outside_main_that_isnt_a_pin_keeps_its_old_reason(self):
         self.assertEqual(self.reason(**{f"pulls/{RELEASE_PR}": self.release_record(head={"ref": "feature/x"})}),

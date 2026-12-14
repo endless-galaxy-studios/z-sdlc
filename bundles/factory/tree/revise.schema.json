@@ -21,7 +21,7 @@
         "awaiting-approval",
         "failed"
       ],
-      "description": "done: every request answered and committed; escalated: committed with open critical or major findings; awaiting-approval: committed on an execution PR, nothing open for CD, and the work before the production gate in gate is complete; failed: nothing usable"
+      "description": "done: every request answered, and committed when anything changed (an answer to a question, or to a request already true, needs no commit); escalated: committed with open critical or major findings; awaiting-approval: committed on an execution PR, nothing open for CD, and the work before the production gate in gate is complete; failed: nothing usable"
     },
     "gate": {
       "description": "The production gate (G1, G2, ...) the execution is stopped before, for awaiting-approval; empty otherwise",
@@ -141,15 +141,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "self_edits",
         "review_rounds",
         "agents"
       ],
       "properties": {
-        "self_edits": {
-          "type": "integer",
-          "minimum": 0
-        },
         "review_rounds": {
           "type": "integer",
           "minimum": 0

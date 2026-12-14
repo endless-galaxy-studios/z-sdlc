@@ -48,50 +48,43 @@ class ScriptsTest(unittest.TestCase):
         self.script()
         self.assertEqual(fo.broker_problems(self.env.cat, fo.lib_scripts(self.env.lib)), [])
         self.assertEqual(self.env.run_op("health").status, "done")
-        self.assertEqual(fo.cmd_baseline(self.env.cfg, gates, self.env.cat, self.env.secret, "n", False, self.env.svc_factory(),
+        self.assertEqual(fo.cmd_baseline(self.env.cfg, self.env.cat, "n", False, self.env.svc_factory(),
                                          fakes.Console()), 0)
         with mock.patch("os.geteuid", return_value=1000), mock.patch.object(fo, "egress_serve") as serve, \
                 mock.patch("socket.socket"), mock.patch("os.dup", return_value=9):
             self.assertEqual(fo.egress_main(lib=self.env.lib), 0)
         serve.assert_called_once()
-        routes, _ = fakes.gate_routes(self.env)
+        routes, request = fakes.gate_routes(self.env)
         gh = fo.GitHub(self.env.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.env.cfg["repo"], routes))
-        signed = fo.serve_one(self.env.cfg, gates, self.env.cat, json.dumps({"run_id": 55, "pr": 7, "token": TOKEN}),
-                              self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh))
-        self.assertEqual(gates.verify_receipt(self.env.public, signed)["status"], "done")
-        self.assertFalse(any("is neither a generic operation" in p for p in fo.check(self.env.cfg, self.env.cat, gates)))
+        reply = fo.serve_one(self.env.cfg, gates, self.env.cat, fakes.serve_line(request),
+                             svc_factory=lambda cfg, token: self.env.services(gh))
+        self.assertEqual(gates.receipt_of(reply)["status"], "done")
+        self.assertFalse(any("is neither a generic operation" in p for p in fo.check(self.env.cfg, self.env.cat)))
 
 
 class CheckTest(unittest.TestCase):
     def setUp(self):
         self.env = Env()
         self.addCleanup(self.env.close)
-        self.key = self.env.tmp / "receipt.key"
-        self.key.write_text(self.env.secret.hex())
-        p = mock.patch.object(fo, "KEY", self.key)
-        p.start()
-        self.addCleanup(p.stop)
 
     def test_no_recorded_state_yet_isnt_a_problem(self):
-        problems = fo.check(self.env.cfg, self.env.cat, gates)
+        problems = fo.check(self.env.cfg, self.env.cat)
         self.assertFalse(any("recorded" in p for p in problems), problems)
 
     def test_a_record_that_doesnt_match_the_block_is_one(self):
         state = self.env.capture_state()
         state["recorded"].pop("fp_cache")
         self.env.append_baseline(state)
-        self.assertTrue(any("recorded outputs changed" in p for p in fo.check(self.env.cfg, self.env.cat, gates)))
+        self.assertTrue(any("recorded outputs changed" in p for p in fo.check(self.env.cfg, self.env.cat)))
 
-    def test_an_unfinished_run_and_a_badly_signed_record_are_problems(self):
-        self.env.append_baseline(self.env.capture_state(), secret=bytes(range(60, 92)))
+    def test_an_unfinished_run_is_a_problem(self):
         fo.ledger_append(self.env.cfg["ledger"], {"event": "start", "run": "r9"})
-        problems = fo.check(self.env.cfg, self.env.cat, gates)
-        self.assertTrue(any("fails signature verification" in p for p in problems), problems)
+        problems = fo.check(self.env.cfg, self.env.cat)
         self.assertTrue(any("r9 needs resolving" in p for p in problems), problems)
 
     def test_a_python_below_the_blocks_floor_is_a_problem(self):
         cat = fakes.load(fakes.catalog_dict(broker__python="3.99"))
-        self.assertTrue(any("below broker.python 3.99" in p for p in fo.check(self.env.cfg, cat, gates)))
+        self.assertTrue(any("below broker.python 3.99" in p for p in fo.check(self.env.cfg, cat)))
 
 
 class LoadAndMainTest(unittest.TestCase):
@@ -106,24 +99,14 @@ class LoadAndMainTest(unittest.TestCase):
         (self.lib / fo.HOST_MODULE).write_text(POISON)
         self.config = self.env.tmp / "etc-config.json"
         self.config.write_text(json.dumps({**self.env.cfg, "lib_dir": str(self.lib)}))
-        self.key = self.env.tmp / "receipt.key"
-        self.key.write_text(self.env.secret.hex())
         self.finder = PoisonFinder()
         sys.modules.pop("factory_op_host", None)
         sys.meta_path.insert(0, self.finder)
         self.addCleanup(sys.meta_path.remove, self.finder)
         before = list(sys.path)
         self.addCleanup(lambda: sys.path.__setitem__(slice(None), before))
-        # load() narrows the openssl programs ed25519 signs with to root's own (S8): put the shared module back after.
-        import ed25519
-        saved = ed25519._openssls
-
-        def unguard():
-            ed25519._openssls = saved
-            ed25519.__dict__.pop("_factory_op_guarded", None)
-        self.addCleanup(unguard)
         for name, value in (("LOCK", self.env.tmp / "run" / "broker.lock"), ("STEPS_DIR", self.env.tmp / "steps"),
-                            ("CONFIG", self.config), ("KEY", self.key), ("HEALTH_STAMP", self.env.tmp / "stamp")):
+                            ("CONFIG", self.config), ("HEALTH_STAMP", self.env.tmp / "stamp")):
             p = mock.patch.object(fo, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -144,7 +127,6 @@ class LoadAndMainTest(unittest.TestCase):
     def test_load_reads_the_installed_package_once_and_keeps_its_digest(self):
         """config.json and ops.json come from the bytes the digest covers (the library's copy, never /etc's), and the
         Loaded result carries that digest for the lock-time check."""
-        import ed25519
         self.config.write_text(json.dumps({"repo": "octo-org/elsewhere"}))  # /etc's copy, which must not be what is read
         with mock.patch.object(fo, "LIB", self.lib):
             loaded = fo.load(fo.tier_names("factory-prod"))
@@ -154,7 +136,6 @@ class LoadAndMainTest(unittest.TestCase):
         self.assertEqual(loaded.package.digest, fo.installed_digest(gates, self.lib))
         self.assertEqual(loaded.package.lib, self.lib)
         self.assertIn("config.json", gates.installed_ops_files(self.lib))
-        self.assertTrue(ed25519._factory_op_guarded)
         self.assertFalse(any("started from" in p for p in problems), problems)
 
     def test_a_broker_file_that_isnt_the_running_one_is_a_problem(self):
@@ -164,7 +145,7 @@ class LoadAndMainTest(unittest.TestCase):
         self.assertTrue(any("isn't the one this command started from" in p for p in problems), problems)
 
     def test_a_package_that_changed_between_the_imports_and_the_snapshot_is_a_problem(self):
-        """Setup's install landing while load imports gates and ed25519: the code imported isn't the code hashed."""
+        """Setup's install landing while load imports gates: the code imported isn't the code hashed."""
         older = dict(fo.read_package(self.lib), **{"gates.py": b"# the gates.py imported before setup replaced it\n"})
         with mock.patch.object(fo, "LIB", self.lib), mock.patch.object(fo, "read_package", return_value=older):
             problems = fo.load(fo.tier_names("factory-prod"))[3]
@@ -201,8 +182,6 @@ class LoadAndMainTest(unittest.TestCase):
         return rc, out.getvalue()
 
     def test_every_root_command_through_main(self):
-        rc, out = self.main("pubkey")
-        self.assertEqual((rc, out.strip()), (0, self.env.public))
         rc, out = self.main("baseline", "first")
         self.assertEqual(rc, 0, out)
         self.assertIn("baseline recorded", out)

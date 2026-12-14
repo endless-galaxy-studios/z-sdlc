@@ -38,7 +38,7 @@ class SkipServingTest(GateBase):
 
     def test_a_checked_service_that_isnt_a_release_service_keeps_its_content_check_with_release_wait(self):
         sha = self.merge({"proxy/p.txt": "p2"})
-        msg = self.refused(merges=[(sha, 1, None)], ops=("release-wait",))
+        msg = self.refused(merges=[(sha, 1)], ops=("release-wait",))
         self.assertTrue(msg.startswith("proxy:"), msg)
         self.assertIn("isn't serving", msg)
 
@@ -273,8 +273,8 @@ class UntrustedDetailTest(SandboxHelper):
         self.addCleanup(env.close)
         for number in ("Infinity", "-Infinity", "NaN", "1e999"):
             with self.subTest(number):
-                line = '{"run_id": %s, "pr": 1, "token": "%s"}' % (number, "t" * 30)
-                receipt = gates.verify_receipt(env.public, fo.serve_one(env.cfg, gates, env.cat, line, env.secret))
+                line = fakes.serve_line(run_id="RUN", pr=1, token="t" * 30).replace('"RUN"', number)
+                receipt = gates.receipt_of(fo.serve_one(env.cfg, gates, env.cat, line))
                 self.assertEqual(receipt["status"], "refused")
                 self.assertIn("malformed", receipt["reason"])
 
@@ -325,7 +325,7 @@ class UnknownKindTest(GateBase):
         req = request(steps)
         req["kind"] = kind
         return fo.execute(self.cfg, gates, self.env.cat, req, "def", fakes.APPROVER, 55, fo.ledger_entries(self.cfg["ledger"]),
-                          lambda r: gates.sign_receipt(self.env.secret, r), TOKEN, self.services(), self.env.public, host_run="run1")
+                          TOKEN, self.services(), host_run="run1")
 
     def test_an_unknown_kind_is_refused_before_anything_is_recorded(self):
         self.append_baseline(self.state)
@@ -365,10 +365,9 @@ class ConfigTest(unittest.TestCase):
                 self.cfg["release_head_start"] = good
                 self.assertEqual(fo.config_problems(self.cfg), [])
 
-    def test_a_missing_value_is_a_clean_signed_refusal(self):
+    def test_a_missing_value_is_a_clean_refusal(self):
         del self.cfg["release_head_start"]
-        signed = fo.serve_one(self.cfg, gates, self.env.cat, json.dumps({"run_id": 1, "pr": 2, "token": TOKEN}), self.env.secret)
-        receipt = gates.verify_receipt(self.env.public, signed)
+        receipt = gates.receipt_of(fo.serve_one(self.cfg, gates, self.env.cat, fakes.serve_line(run_id=1, pr=2)))
         self.assertEqual(receipt["status"], "refused")
         self.assertIn("release_head_start", receipt["reason"])
 

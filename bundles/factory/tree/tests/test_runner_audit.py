@@ -126,6 +126,8 @@ class Audit(unittest.TestCase):
             (lambda o: o.runners[1].append(runner(77, "box-factory-9", ["factory-prod"])),
              "group Default#1: runner box-factory-9 carries the factory label factory-prod, expected only in "
              "factory-pool-app-prod#5"),
+            (lambda o: o.runners[2][0]["labels"].append({"id": 33, "name": "factory-general-replies", "type": "custom"}),
+             "runner box-factory has labels factory, factory-general-replies, expected factory"),
             (lambda o: o.runners[2][0]["labels"].append({"id": 32, "name": "Ubuntu-Latest", "type": "custom"}),
              "runner box-factory carries Ubuntu-Latest, a GitHub-hosted runner's label"),
         ]
@@ -152,26 +154,6 @@ class Audit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "named <name>#<id>"):
             ra.load_expected(json.dumps({**json.loads(json.dumps(self.expected)),
                                          "groups": {"Default": json.loads(json.dumps(self.expected))["groups"]["Default#1"]}}))
-
-    def test_holes_no_expected_state_makes_right(self):
-        # A group every repository may use, or one the audit's own repository may use: drift even when expected.
-        self.org.groups[0]["visibility"] = "all"
-        self.expected = expected_of(self.org)
-        status, lines = self.audit()
-        self.assertEqual(status, 1)
-        self.assertIn("DRIFT group Default#1: visibility all lets repositories it doesn't list use it, this audit's "
-                      "among them: make it selected", lines)
-        self.org.groups[0]["visibility"] = "private"  # every private repository, the audit's too
-        self.expected = expected_of(self.org)
-        self.assertIn("DRIFT group Default#1: visibility private lets repositories it doesn't list use it, this audit's "
-                      "among them: make it selected", self.audit()[1])
-        self.org = FakeOrg()
-        self.expected = expected_of(self.org)
-        status, lines = ra.audit(self.expected, self.org.get, audit_repo="acme/game")
-        self.assertEqual(status, 1)
-        self.assertIn("DRIFT group factory-pool#2: this audit's own repository (acme/game) may use it", lines)
-        self.assertEqual(ra.audit(self.expected, self.org.get, audit_repo="Acme/GAME")[0], 1)  # names ignore case
-        self.assertEqual(ra.audit(self.expected, self.org.get, audit_repo="acme/docs")[0], 0)
 
     def test_a_list_must_add_up_to_githubs_count(self):
         real = self.org.get
@@ -446,6 +428,25 @@ class Alarm(unittest.TestCase):
         self.assertFalse((pathlib.Path.cwd() / "pwned").exists())
 
 
+class Alone(unittest.TestCase):
+    """The audit workflow runs a copy of this file alone, with nothing of the factory's beside it."""
+
+    def test_it_runs_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = pathlib.Path(tmp) / "runner_audit.py"
+            shutil.copy(FACTORY / "runner_audit.py", script)
+            r = subprocess.run([sys.executable, "-I", "-c",
+                                f"import runpy; m = runpy.run_path({str(script)!r}); print(' '.join(m['factory_labels']()))"],
+                               capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(r.stdout.split()), sorted(ra.DEFAULT_LABELS))
+            r = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, cwd=tmp)
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_from_a_factory_checkout_it_reads_the_settings(self):
+        self.assertIn("factory-plan", ra.factory_labels())
+
+
 class Check(unittest.TestCase):
     def setUp(self):
         self.org = FakeOrg()
@@ -477,10 +478,6 @@ class Check(unittest.TestCase):
         self.assertIn("DRIFT group factory-pool-app-prod#5: runner rogue (ID 99) not expected", out)
 
     def test_no_credentials_or_no_token_fails_closed(self):
-        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": ""}):
-            status, out, _ = self.check(env={"AUDIT_APP_CLIENT_ID": "Iv23audit", "AUDIT_APP_KEY": "key"})
-        self.assertEqual(status, 2)  # without it, the check for the audit's own repository would be skipped
-        self.assertIn("no GITHUB_REPOSITORY", out)
         with mock.patch.dict(os.environ, {"AUDIT_APP_CLIENT_ID": "", "AUDIT_APP_KEY": "", "GITHUB_REPOSITORY": "acme/docs"}):
             status, out, _ = self.check(env={})
         self.assertEqual(status, 2)

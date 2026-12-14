@@ -1,5 +1,5 @@
-# Factory follow-ups (CD, 2026-10-09). When CD merges an execute PR (an executed plan), factory-advance
-# dispatches this with the PR body as it was at merge. follow_ups.py files each checked follow-up as an
+# Factory follow-ups (CD, 2026-10-09). When CD merges an execute PR (an executed plan), factory-merged
+# (factory-advance's hand-off) dispatches this with the PR's follow-up checklist as it was at merge. follow_ups.py files each checked follow-up as an
 # issue (as the factory App) and starts triage on it; triage then holds it until CD adds factory:go.
 # Direct fixes and a follow-up's own follow-ups are never filed. README § Follow-ups.
 name: factory-follow-ups
@@ -12,8 +12,8 @@ on:
         description: The merged execute PR
         type: number
         required: true
-      body_b64:
-        description: The PR body at merge, base64 (factory-advance takes it from the merge event)
+      checklist_b64:
+        description: The PR's follow-up checklist at merge, base64 (factory-advance takes it from the merge event)
         type: string
         required: true
 
@@ -54,7 +54,7 @@ jobs:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           PR: ${{ inputs.pr }}
-          BODY_B64: ${{ inputs.body_b64 }}
+          CHECKLIST_B64: ${{ inputs.checklist_b64 }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 -I .github/factory/follow_ups.py

@@ -290,10 +290,10 @@ class SecrecyTest(unittest.TestCase):
         self.addCleanup(env.close)
         fakes.no_live_steps(self)
         with mock.patch.object(fo, "LOCK", env.tmp / "lock"), mock.patch.object(fo, "STEPS_DIR", env.tmp / "steps"):
-            fo.cmd_baseline(env.cfg, fo_gates(), env.cat, env.secret, "n", False, env.svc_factory(), fakes.Console())
-            routes, _ = fakes.gate_routes(env)
+            fo.cmd_baseline(env.cfg, env.cat, "n", False, env.svc_factory(), fakes.Console())
+            routes, request = fakes.gate_routes(env)
             gh = fo.GitHub(env.cfg["repo"], fakes.TOKEN, opener=fakes.FakeOpener(env.cfg["repo"], routes))
-            fo.serve_one(env.cfg, fo_gates(), env.cat, json.dumps({"run_id": 55, "pr": 7, "token": fakes.TOKEN}), env.secret,
+            fo.serve_one(env.cfg, fo_gates(), env.cat, fakes.serve_line(request),
                          svc_factory=lambda cfg, token: env.services(gh))
         ledger = pathlib.Path(env.cfg["ledger"]).read_text()
         self.assertIn('"event": "finish"', ledger)

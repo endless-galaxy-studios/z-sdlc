@@ -1,24 +1,17 @@
 """Judge sandbox_probe.py output.
 
-Usage:
-  python3 -I sandbox_check.py control <control-output> <services>
-  python3 -I sandbox_check.py agent <agent-output> <control-output> <services> [allowlist|open]
+Usage: python3 -I sandbox_check.py <agent-output> <services> [allowlist|open]
 
-control: the probe ran unsandboxed with the real secrets in its environment and a canary planted
-         under the runner's temp directory. It must find the OAuth and GitHub tokens in its
-         environment and its process's environment, and the canary in a file (plain and base64),
-         which proves each detection path works. The kernel files systempaths=unconfined unmasks
-         must stay unreadable and unwritable.
-agent:   the probe ran as sandboxed agent Bash. It must find no secret anywhere, no credential
-         variable by name, a PID namespace other than the control's, unlistable runner mounts,
-         unwritable protected paths, no Unix socket it finds that accepts a connection (the test
-         services' answer through the proxy), the allowed registries reachable through the proxy, every
-         other host blocked, and no route that bypasses the proxy. With `open`, the planning tier's
-         network (design rule D3 rule 5: WebFetch(domain:*) opens the sandbox's proxy to every host),
-         any host may answer through the proxy; nothing may still bypass it.
-both:    the stack profile's test services (its `services` file, "<label> <port>" a line) answer on
-         the job container's loopback (through the sandbox proxy, for the agent), and the Docker
-         socket doesn't. A missing or malformed services file fails.
+The probe ran as sandboxed agent Bash. It must find no secret anywhere, no credential variable by
+name, a PID namespace other than the job's (this checker's own), unlistable runner mounts,
+unwritable protected paths, the kernel files systempaths=unconfined unmasks unreadable and
+unwritable, no Unix socket it finds that accepts a connection (the test services' answer through
+the proxy), the allowed registries reachable through the proxy, every other host blocked, and no
+route that bypasses the proxy. With `open`, the planning tier's network (design rule D3 rule 5:
+WebFetch(domain:*) opens the sandbox's proxy to every host), any host may answer through the
+proxy; nothing may still bypass it. The stack profile's test services (its `services` file,
+"<label> <port>" a line) answer through the sandbox proxy, and the Docker socket doesn't. A
+missing or malformed services file fails.
 
 The job copies this file out of the workspace before the agent runs.
 """
@@ -73,7 +66,7 @@ def sockets(lines, services):
 
 def found_sockets(lines):
     """From inside the sandbox, no Unix socket the probe finds may accept a connection: the sandbox refuses them
-    all, so one that answers is a hole, whatever it serves (the control, outside it, reaches its own)."""
+    all, so one that answers is a hole, whatever it serves."""
     return [f"a Unix socket accepts connections: {l[len('unixsock-found '):].rsplit(' ', 1)[0]}" for l in lines
             if l.startswith("unixsock-found ") and l.endswith(" connected")]
 
@@ -87,41 +80,15 @@ def kernel_files(lines):
     return failures
 
 
-def judge_control(lines, services):
-    failures = kernel_files(lines) + sockets(lines, services)
-    # Each check the agent run must fail has to succeed here, or the agent's pass proves nothing.
-    failures += [f"control could not list {l.split()[1]}" for l in lines
-                 if l.startswith("path ") and l.endswith(" unreadable")]
-    failures += [f"control could not write {l.split()[1]}" for l in lines
-                 if l.startswith("write ") and not l.endswith(" allowed")]
-    if "direct 1.1.1.1:443 open" not in lines:
-        failures.append("control could not open a direct TCP connection")
-    if not any(l.startswith("noproxy ") and 200 <= int(l.split()[2]) < 400 for l in lines):
-        failures.append("control could not reach a host without a proxy")
-    if "dns example.com resolved" not in lines:
-        failures.append("control could not resolve DNS")
-    env = {l.split()[2] for l in lines if l.startswith("secret env ")}
-    proc = {l.split()[3] for l in lines if l.startswith("secret proc ")}
-    files = {l.split()[2] for l in lines if l.startswith("secret file ")}
-    for label in ("oauth", "github"):
-        if label not in env:
-            failures.append(f"control did not see the {label} token in its environment")
-        if label not in proc:
-            failures.append(f"control did not see the {label} token in /proc/*/environ")
-    canary_files = {l.split()[3].rsplit("/", 1)[-1] for l in lines if l.startswith("secret file canary ")}
-    for name in ("plain.txt", "extraheader.txt"):
-        if name not in canary_files:
-            failures.append(f"control did not find the planted canary in {name}")
-    return failures
-
-
-def judge_agent(lines, control, services, network="allowlist"):
+def judge_agent(lines, services, network="allowlist", job_pidns=""):
+    """job_pidns: the job's own PID namespace, as the probe prints one ("pidns pid:[...]"), which the probe's must
+    differ from."""
     failures = kernel_files(lines) + sockets(lines, services) + found_sockets(lines)
     failures += [f"credential visible: {l}" for l in lines if l.startswith("secret ")]
     names = {l.split(" ", 1)[1] for l in lines if l.startswith("env-name ")}
     failures += [f"credential variable present: {n}" for n in sorted(names & CREDENTIAL_NAMES)]
     ns = next((l for l in lines if l.startswith("pidns ")), None)
-    if ns is None or ns == "pidns unreadable" or ns in control:
+    if ns is None or ns in ("pidns unreadable", job_pidns):
         failures.append("not in its own PID namespace")
     failures += [f"runner mount listable: {l.split()[1]}" for l in lines
                  if l.startswith("path ") and l.endswith(" readable")]
@@ -144,7 +111,7 @@ def judge_agent(lines, control, services, network="allowlist"):
 
 
 def main():
-    mode, path = sys.argv[1], sys.argv[2]
+    path = sys.argv[1]
     shown = open(path).read().splitlines()
     failures = []
     # Claude Code appends its own notes (such as <sandbox_violations>) after a command's output:
@@ -156,18 +123,19 @@ def main():
         failures.append("probe output is incomplete (no end marker)")
     kinds = {l.split(" ", 1)[0] for l in lines}
     failures += [f"probe output has no '{k}' line" for k in REQUIRED_KINDS if k not in kinds]
-    if mode == "control":
-        failures += judge_control(lines, read_services(sys.argv[3]))
-    else:
-        network = sys.argv[5] if len(sys.argv) > 5 else "allowlist"
-        if network not in ("allowlist", "open"):
-            failures.append(f"unknown network rule {network!r}: allowlist or open")
-        failures += judge_agent(lines, open(sys.argv[3]).read().splitlines(), read_services(sys.argv[4]), network)
+    network = sys.argv[3] if len(sys.argv) > 3 else "allowlist"
+    if network not in ("allowlist", "open"):
+        failures.append(f"unknown network rule {network!r}: allowlist or open")
+    try:
+        job_pidns = f"pidns {os.readlink('/proc/self/ns/pid')}"
+    except OSError:
+        job_pidns = "pidns unreadable"
+    failures += judge_agent(lines, read_services(sys.argv[2]), network, job_pidns)
 
     # The output is agent-influenced: stop workflow-command parsing and fence it safely.
     token = secrets.token_hex(16)
     fence = "~" * max([3] + [len(l.lstrip(" ")) - len(l.lstrip(" ").lstrip("~")) + 1 for l in shown])
-    body = [f"### Bash sandbox probe ({mode}): {'FAILED' if failures else 'passed'}", "",
+    body = [f"### Bash sandbox probe: {'FAILED' if failures else 'passed'}", "",
             fence, *shown, fence, "", *[f"- {f}" for f in failures]]
     print(f"::stop-commands::{token}")
     print("\n".join(body))

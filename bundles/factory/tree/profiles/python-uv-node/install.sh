@@ -10,8 +10,8 @@
 set -euo pipefail
 
 python_dir=$1 node_dir=$2
-# The uv projects, as verify finds them. A factory commit can't add one: uv.lock and pyproject.toml are
-# code-owned at any depth (process/factory.md, § Stack Profiles).
+# The uv projects, as verify finds them. A factory commit can't add one: the publish guard refuses a uv.lock at any
+# depth (implement_guard.LOCKFILES).
 projects=()
 for lock in */uv.lock; do
   [ -f "$lock" ] && [ -f "${lock%/uv.lock}/pyproject.toml" ] && projects+=("${lock%/uv.lock}")

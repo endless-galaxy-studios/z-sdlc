@@ -1,7 +1,7 @@
 """One torn ledger line stops nothing silently and breaks nothing (z-sdlc process/factory-broker.md, D4 rule 9). A broker
 killed mid-append leaves a last line with no newline that doesn't parse. It is reported by `check`, refuses gates as an
 interrupted run, and blocks every append (the next line would run into it); `resolve --torn-line NOTE` sets it aside into a
-side file in the state directory and appends a signed note. Any other line that doesn't parse refuses everything. The
+side file in the state directory and appends a note. Any other line that doesn't parse refuses everything. The
 ledger's directory is fsynced when the ledger is created."""
 
 import hashlib
@@ -32,7 +32,7 @@ class LedgerBase(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         fakes.no_live_steps(self)
-        self.assertEqual(fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, self.env.svc_factory(),
+        self.assertEqual(fo.cmd_baseline(self.cfg, self.env.cat, "n", False, self.env.svc_factory(),
                                          fakes.Console()), 0)
 
     def tear(self, data=TORN):
@@ -41,17 +41,14 @@ class LedgerBase(unittest.TestCase):
         return self.ledger.read_bytes()
 
     def serve(self):
-        routes, _ = fakes.gate_routes(self.env)
+        routes, request = fakes.gate_routes(self.env)
         gh = fo.GitHub(self.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
-        signed = fo.serve_one(self.cfg, gates, self.env.cat, json.dumps({"run_id": 55, "pr": 7, "token": TOKEN}),
-                              self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh))
-        return gates.verify_receipt(self.env.public, signed)
+        reply = fo.serve_one(self.cfg, gates, self.env.cat, fakes.serve_line(request),
+                             svc_factory=lambda cfg, token: self.env.services(gh))
+        return gates.receipt_of(reply)
 
     def check(self):
-        key = self.env.tmp / "receipt.key"
-        key.write_text(self.env.secret.hex())
-        with mock.patch.object(fo, "KEY", key):
-            return fo.check(self.cfg, self.env.cat, gates)
+        return fo.check(self.cfg, self.env.cat)
 
 
 class TornLineTest(LedgerBase):
@@ -79,12 +76,12 @@ class TornLineTest(LedgerBase):
     def test_baseline_resolve_and_drift_dont_crash_and_say_why(self):
         before = self.tear()
         with self.assertRaises(fo.Refused) as cm:
-            fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, self.env.svc_factory(), fakes.Console())
+            fo.cmd_baseline(self.cfg, self.env.cat, "n", False, self.env.svc_factory(), fakes.Console())
         self.assertIn("cut off mid-write", str(cm.exception))
         with self.assertRaises(fo.Refused) as cm:
-            fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "n")
+            fo.cmd_resolve(self.cfg, "r9", "n")
         self.assertIn("--torn-line", str(cm.exception))
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, self.env.svc_factory(),
+        issues, line = fo.drift_check(self.cfg, self.env.cat, self.env.svc_factory(),
                                       now_dt=self.env.clock.now())
         self.assertIn("cut off mid-write", line)
         self.assertTrue(issues)
@@ -108,11 +105,11 @@ class TornLineTest(LedgerBase):
 
 
 class ResolveTornLineTest(LedgerBase):
-    def test_it_is_set_aside_with_a_signed_note_never_silently(self):
+    def test_it_is_set_aside_with_a_note_never_silently(self):
         whole = self.ledger.read_bytes()
         self.tear()
         with mock.patch.dict(os.environ, {"SUDO_USER": "cd"}):
-            side = fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "the broker was killed at 12:00", lock_wait_s=0)
+            side = fo.cmd_resolve_torn(self.cfg, "the broker was killed at 12:00", lock_wait_s=0)
         self.assertEqual(side.parent, self.ledger.parent)  # in the state directory, beside the ledger
         self.assertEqual(side.read_bytes(), TORN)
         self.assertEqual(stat.S_IMODE(side.stat().st_mode), 0o600)
@@ -122,7 +119,7 @@ class ResolveTornLineTest(LedgerBase):
         self.assertIsNone(entries.torn)
         note = entries[-1]
         self.assertEqual(note["event"], "torn-line")
-        receipt = gates.verify_receipt(self.env.public, note["signed"])
+        receipt = note["receipt"]
         self.assertEqual((receipt["kind"], receipt["bytes"], receipt["sha256"], receipt["side_file"], receipt["by"]),
                          ("torn-line", len(TORN), hashlib.sha256(TORN).hexdigest(), str(side), "cd"))
         self.assertEqual(receipt["note"], "the broker was killed at 12:00")
@@ -134,35 +131,27 @@ class ResolveTornLineTest(LedgerBase):
         fo.ledger_append(self.ledger, {"event": "start", "run": "r9", "repo": self.cfg["repo"], "pr": 7, "issue": 3,
                                        "gate": "G1", "attempt": 1, "digest": "d" * 64, "github_run": 5})
         self.tear()  # its finish line, cut off
-        fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", lock_wait_s=0)
+        fo.cmd_resolve_torn(self.cfg, "n", lock_wait_s=0)
         self.assertEqual(fo.unfinished(fo.ledger_entries(self.ledger)), ["r9"])
         self.assertIn("interrupted (r9)", self.serve()["reason"])
-        self.assertEqual(fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "n"), 0)
-
-    def test_the_note_is_signed_before_the_ledger_is_cut(self):
-        before = self.tear()
-        with mock.patch.object(gates, "sign_receipt", side_effect=RuntimeError("no openssl to sign with")):
-            with self.assertRaises(RuntimeError):
-                fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", lock_wait_s=0)
-        self.assertEqual(self.ledger.read_bytes(), before)  # still torn, never cut without its note
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), [self.ledger.name])  # no side file either
+        self.assertEqual(fo.cmd_resolve(self.cfg, "r9", "n"), 0)
 
     def test_the_cut_and_the_note_land_together_or_not_at_all(self):
         before = self.tear()
         with mock.patch.object(fo.os, "replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
-                fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", lock_wait_s=0)
+                fo.cmd_resolve_torn(self.cfg, "n", lock_wait_s=0)
         self.assertEqual(self.ledger.read_bytes(), before)  # still torn: never cut without its note
         self.assertEqual(fo.ledger_entries(self.ledger).torn, TORN)
         self.assertFalse([p for p in self.ledger.parent.iterdir() if p.name.endswith(".tmp")])  # no half-written copy left
-        side = fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", lock_wait_s=0)  # and it resolves again
+        side = fo.cmd_resolve_torn(self.cfg, "n", lock_wait_s=0)  # and it resolves again
         self.assertEqual(side.read_bytes(), TORN)
         self.assertEqual(fo.ledger_entries(self.ledger)[-1]["event"], "torn-line")
 
     def test_nothing_torn_is_refused_and_changes_nothing(self):
         before = self.ledger.read_bytes()
         with self.assertRaises(fo.Refused) as cm:
-            fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", lock_wait_s=0)
+            fo.cmd_resolve_torn(self.cfg, "n", lock_wait_s=0)
         self.assertIn("isn't torn", str(cm.exception))
         self.assertEqual(self.ledger.read_bytes(), before)
 
@@ -170,22 +159,19 @@ class ResolveTornLineTest(LedgerBase):
         self.tear()
         with mock.patch.object(fo, "live_step_units", return_value=[f"{fo.UNIT_PREFIX}x.service (active)"]):
             with self.assertRaises(fo.StepsLive):
-                fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", lock_wait_s=0)
+                fo.cmd_resolve_torn(self.cfg, "n", lock_wait_s=0)
         self.assertIsNotNone(fo.ledger_entries(self.ledger).torn)
 
     def test_main_dispatches_it(self):
         self.tear()
-        key = self.env.tmp / "receipt.key"
-        key.write_text(self.env.secret.hex())
         out = io.StringIO()
         with mock.patch.object(fo, "LIB", pathlib.Path("/usr/local/lib/factory-prod")), \
                 mock.patch("os.geteuid", return_value=0), mock.patch.object(fo, "install_root_signals"), \
                 mock.patch.object(fo, "load", return_value=(self.cfg, gates, self.env.cat, [])), \
-                mock.patch.object(fo, "KEY", key), mock.patch("sys.stdout", out):
+                mock.patch("sys.stdout", out):
             self.assertEqual(fo.main(["factory_op.py", "resolve", "--torn-line", "killed", "mid-write"]), 0)
         self.assertIn("set aside", out.getvalue())
-        self.assertEqual(gates.verify_receipt(self.env.public, fo.ledger_entries(self.ledger)[-1]["signed"])["note"],
-                         "killed mid-write")
+        self.assertEqual(fo.ledger_entries(self.ledger)[-1]["receipt"]["note"], "killed mid-write")
         self.assertIn("resolve --torn-line NOTE", fo.__doc__)
 
 
@@ -203,14 +189,14 @@ class BrokenLineTest(LedgerBase):
                     fo.ledger_entries(self.ledger)
                 self.assertEqual(self.serve()["status"], "refused")
                 self.assertTrue(any("doesn't parse" in p for p in self.check()))
-                issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, self.env.svc_factory())
+                issues, line = fo.drift_check(self.cfg, self.env.cat, self.env.svc_factory())
                 self.assertIsNone(issues)
                 self.assertIn("doesn't parse", line)
                 with self.assertRaises(fo.Refused):
-                    fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, self.env.svc_factory(),
+                    fo.cmd_baseline(self.cfg, self.env.cat, "n", False, self.env.svc_factory(),
                                     fakes.Console())
                 with self.assertRaises(fo.LedgerBroken):
-                    fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", lock_wait_s=0)
+                    fo.cmd_resolve_torn(self.cfg, "n", lock_wait_s=0)
                 self.assertEqual(self.ledger.read_bytes(), data)
 
 

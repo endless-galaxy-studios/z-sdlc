@@ -16,12 +16,11 @@ import unittest
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
-import ed25519  # noqa: E402
 import gates  # noqa: E402
 import implement_guard as guard  # noqa: E402
 import render  # noqa: E402
 
-CATALOG_TEXT = json.dumps({"version": 1, "release_gates": True, "operations": {
+CATALOG_TEXT = json.dumps({"release_gates": True, "operations": {
     "health": {"kind": "read", "summary": "Production's health", "timeout_s": 60, "outputs": {"status": "^(ok|down)$"}},
     "deploy": {"kind": "change", "summary": "Deploy a commit", "timeout_s": 600, "params": {"sha": "^[0-9a-f]{40}$"},
                "outputs": {"previous_sha": "^[0-9a-f]{40}$"}},
@@ -125,7 +124,6 @@ class ReleaseGates(unittest.TestCase):
         self.assertEqual(req["rollback"], [])
         other = request("G3", {**binding(), "merge": "e" * 40})
         self.assertNotEqual(req["digest"], other["digest"])
-        self.assertEqual(gates.parse_title(gates.run_title(req))["kind"], "release")
         with self.assertRaisesRegex(gates.Invalid, "G3 is a release gate: its request needs its merged release PR"):
             request("G3")
         with self.assertRaisesRegex(gates.Invalid, "G1 isn't a release gate"):
@@ -163,8 +161,7 @@ class ReleaseGates(unittest.TestCase):
                                                                    c("2" * 40, "Two", "a-writer")],
                                        others=[c("3" * 40, "Fix <b>it</b>", "someone")], total=3, complete=True,
                                        run_url="https://x/run")
-        self.assertTrue(body.startswith(f'<!-- {gates.RELEASE_PR}: {{"gate":"G3","head":"{HEAD}","pr":{PR},"v":1}} -->'))
-        self.assertIn("**Merging this deploys.**", body)
+        self.assertTrue(body.startswith("**Merging this deploys.**"))
         self.assertIn("Merging deploys 3 commits:", body)
         self.assertIn("**#8's own, not released yet (2):**", body)
         self.assertIn("- `222222222222` Two (a\\-writer)", body)  # agent-written text, escaped
@@ -191,7 +188,7 @@ class ReleaseGates(unittest.TestCase):
 
     def test_the_tracker_and_request_say_how_a_release_gate_runs(self):
         state = {"tracker": None, "requests": [], "results": {}}
-        tracker = gates.render_tracker({"v": 1, "issue": 7, "plan": PLAN_PATH, "stopped_at": "G3"}, PLAN, state)
+        tracker = gates.render_tracker({"plan": PLAN_PATH, "stopped_at": "G3"}, PLAN, state)
         self.assertIn("| G3 | The API reaches production | you merge its release PR, then the production runner checks |",
                       tracker)
         req = request("G3", binding())
@@ -199,7 +196,7 @@ class ReleaseGates(unittest.TestCase):
         self.assertIn("release PR #41 merged into `release/production`", text)
         self.assertIn("nothing rolls back, since the release is live", text)
         # A failed release gate: the release is live, and only reverting a revert brings it back.
-        failed = {"unsigned": True, "digest": req["digest"], "gate": "G3", "status": "failed", "kind": "release"}
+        failed = {"unsigned": True, "digest": req["digest"], "status": "failed"}
         text = gates.render_result(failed, req, "https://x/run")
         self.assertIn("**The release is live:**", text)
         self.assertIn("record a `baseline`", text)
@@ -208,7 +205,7 @@ class ReleaseGates(unittest.TestCase):
 
 
 class ReleaseGateCli(unittest.TestCase):
-    """The commands factory-gate-request.yml and factory-gate.yml run, on the files they fetch."""
+    """The commands factory-gate.yml runs, on the files it fetches."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -216,11 +213,10 @@ class ReleaseGateCli(unittest.TestCase):
         d = pathlib.Path(self.tmp.name)
         (d / "factory" / "production").mkdir(parents=True)
         (d / "factory" / "production" / "ops.json").write_text(CATALOG_TEXT)
-        (d / "factory" / "production" / "receipt.pub").write_text(ed25519.public_key(bytes(range(32))).hex())
-        for name in ("gates.py", "ed25519.py"):  # the operations' digest covers them, and the broker
-            (d / "factory" / name).write_bytes((FACTORY / name).read_bytes())
+        # The operations' digest covers gates.py and the broker.
+        (d / "factory" / "gates.py").write_bytes((FACTORY / "gates.py").read_bytes())
         (d / "factory" / "production" / "factory_op.py").write_text("# a stand-in broker\n")
-        tracker = gates.marker(gates.TRACKER, {"v": 1, "issue": 7, "plan": PLAN_PATH, "stopped_at": "G3"})
+        tracker = gates.marker(gates.TRACKER, {"plan": PLAN_PATH, "stopped_at": "G3"})
         (d / "comments.ndjson").write_text(json.dumps({"id": 1, "created_at": "2026-11-05T00:00:00Z",
                                                        "user": {"id": APP, "type": "Bot"}, "body": tracker}) + "\n")
         import base64
@@ -241,7 +237,7 @@ class ReleaseGateCli(unittest.TestCase):
 
     def test_release_gate_names_the_pinned_branch(self):
         code, out = self.run_cli("release-gate")
-        self.assertEqual(json.loads(out), {"gate": "G3", "pin": f"factory/release/{PR}-G3-{HEAD[:12]}", "release": True})
+        self.assertEqual(json.loads(out), {"gate": "G3", "pin": f"factory/release/{PR}-G3-{HEAD[:12]}"})
 
     def test_a_done_release_gate_opens_nothing(self):
         req = request("G3", binding())
@@ -249,7 +245,7 @@ class ReleaseGateCli(unittest.TestCase):
                    "status": "done", "steps": [], "rollback": []}
         lines = [json.loads(line) for line in (self.d / "comments.ndjson").read_text().splitlines()]
         for i, (name, payload) in enumerate([(gates.REQUEST, {"request": req, "run_url": "https://x/run"}),
-                                             (gates.RESULT, gates.sign_receipt(bytes(range(32)), receipt))], 2):
+                                             (gates.RESULT, {"receipt": receipt})], 2):
             lines.append({"id": i, "created_at": f"2026-11-05T00:0{i}:00Z", "user": {"id": APP, "type": "Bot"},
                           "body": gates.marker(name, payload)})
         (self.d / "comments.ndjson").write_text("".join(json.dumps(c) + "\n" for c in lines))
@@ -263,16 +259,6 @@ class ReleaseGateCli(unittest.TestCase):
                                  "--release-pr", str(self.d / "release-pr.json"))
         req = json.loads(out)
         self.assertEqual((req["kind"], req["release"]["merge"]), ("release", MERGE))
-        # The gate run rebuilds it from GitHub's record of the release PR, and refuses another merge.
-        import base64
-        b64 = base64.b64encode(out.encode()).decode()
-        code, _ = self.run_cli("verify-request", "--request-b64", b64, "--run-url", "https://x/run",
-                               "--release-branch", "release/production", "--release-pr", str(self.d / "release-pr.json"))
-        self.assertEqual(code, 0)
-        (self.d / "release-pr.json").write_text(json.dumps(release_pr(merge_commit_sha="e" * 40)))
-        with self.assertRaisesRegex(gates.Invalid, "isn't what the plan, the PR and the earlier results give now"):
-            self.run_cli("verify-request", "--request-b64", b64, "--run-url", "https://x/run",
-                         "--release-branch", "release/production", "--release-pr", str(self.d / "release-pr.json"))
 
     def test_release_pr_splits_the_pr_s_commits_from_the_rest(self):
         (self.d / "compare-release.json").write_text(json.dumps({"total_commits": 2, "commits": [
@@ -356,15 +342,14 @@ class FakeGhCase(unittest.TestCase):
         shutil.copytree(FACTORY, factory, ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (factory / "production").mkdir(exist_ok=True)
         (factory / "production" / "ops.json").write_text(CATALOG_TEXT)
-        (factory / "production" / "receipt.pub").write_text(ed25519.public_key(bytes(range(32))).hex())
         (factory / "production" / "factory_op.py").write_text("# a stand-in broker\n")
         values = render.settings(factory)
         values.setdefault("release", {})["branch"] = "release/production"  # optional: a project may not have one
         values["app"]["user_id"] = APP
         (factory / "factory.json").write_text(json.dumps(values))
         import yaml
-        workflow = yaml.safe_load(render.render((FACTORY / "templates" / "factory-gate-request.yml").read_text(), values))
-        steps = workflow["jobs"]["request"]["steps"]
+        workflow = yaml.safe_load(render.render((FACTORY / "templates" / "factory-gate.yml").read_text(), values))
+        steps = workflow["jobs"]["prepare"]["steps"]
         self.steps = {name: next(st for st in steps if st.get("name", "").startswith(name))
                       for name in ("Find a release gate", "Pin the release gate", "Build the request")}
         self.assertEqual(self.steps["Build the request"]["env"]["RELEASE_BRANCH"], "release/production")
@@ -381,8 +366,9 @@ class FakeGhCase(unittest.TestCase):
                     "FAKE_GH_FIXTURE": str(self.fixture), "PR": str(PR), "APP_ID": str(APP), "RUN_URL": "https://x/run",
                     "GH_REPO": REPO, "GH_TOKEN": "read-token", "APP_TOKEN": "app-token",
                     "RELEASE_BRANCH": "release/production", "REQUESTER": "", "STOPPED_HEAD": HEAD,
-                    "DEFAULT_BRANCH": "main", "GITHUB_STEP_SUMMARY": str(root / "summary")}
-        tracker = gates.marker(gates.TRACKER, {"v": 1, "issue": 7, "plan": PLAN_PATH, "stopped_at": "G3"})
+                    "DEFAULT_BRANCH": "main", "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                    "GITHUB_RUN_ID": "1000", "GITHUB_SERVER_URL": "https://github.com"}
+        tracker = gates.marker(gates.TRACKER, {"plan": PLAN_PATH, "stopped_at": "G3"})
         self.data = {
             f"repos/{REPO}/pulls/{PR}": {"number": PR, "state": "open", "title": "The thing", "user": {"id": APP},
                                          "head": {"ref": "factory/7-impl", "sha": HEAD, "repo": {"full_name": REPO}}},
@@ -425,6 +411,7 @@ class FakeGhCase(unittest.TestCase):
             if r.returncode:
                 return r.returncode, calls(), r.stderr
         r = run("build.sh", PINNED=self.outputs.get("pin", ""))
+        self.outputs = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
         return r.returncode, calls(), r.stderr
 
     def said(self, calls):
@@ -434,7 +421,7 @@ class FakeGhCase(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class ReleaseGateRequest(FakeGhCase):
-    """factory-gate-request.yml's request step, rendered for a release branch and run against a fake gh."""
+    """factory-gate.yml's prepare steps, rendered for a release branch and run against a fake gh."""
 
     def test_the_first_stop_pins_the_commit_and_opens_the_release_pr(self):
         code, calls, err = self.run_step()
@@ -449,11 +436,11 @@ class ReleaseGateRequest(FakeGhCase):
         self.assertEqual(create[0]["call"][create[0]["call"].index("--head") + 1], self.PIN)
         self.assertEqual(create[0]["call"][create[0]["call"].index("--base") + 1], "release/production")
         self.assertIn("G3 deploys when you merge", self.said(calls))
-        self.assertFalse([c for c in calls if c.get("call", [""])[0] == "workflow"])
+        self.assertNotIn("digest", self.outputs)  # nothing to approve until CD merges it
 
     def test_ops_and_cd_gates_are_asked_for_as_before(self):
         # The step every production project runs: a gate without a Release line pins nothing, opens nothing, and
-        # dispatches its gate run, with or without a release branch.
+        # asks for approval, with or without a release branch.
         comments = f"repos/{REPO}/issues/{PR}/comments"
         for gate_id, kind in (("G1", "ops"), ("G2", "cd")):
             for release_branch in ("release/production", ""):
@@ -464,10 +451,7 @@ class ReleaseGateRequest(FakeGhCase):
                                                                                  "stopped_at": gate_id})}]
                     code, calls, err = self.run_step()
                     self.assertEqual(code, 0, err)
-                    runs = [c["call"] for c in calls if c.get("call", [""])[0] == "workflow"]
-                    self.assertEqual(len(runs), 1)
-                    self.assertIn(f"kind={kind}", runs[0])
-                    self.assertIn(f"gate={gate_id}", runs[0])
+                    self.assertEqual((self.outputs["gate"], self.outputs["kind"]), (gate_id, kind))
                     self.assertFalse([c for c in calls if c.get("path") == f"repos/{REPO}/git/refs"
                                       or c.get("call", [""])[:2] in (["pr", "create"], ["pr", "close"])])
                     request = json.loads((self.root / "request.json").read_text())
@@ -475,6 +459,41 @@ class ReleaseGateRequest(FakeGhCase):
                     self.assertNotIn("release", request)
                     self.assertEqual(self.outputs.get("pin"), "")  # so no contents token is minted
                     self.assertFalse([c for c in calls if c.get("token") == "pin-token"])
+
+    def test_a_waiting_run_is_found_by_its_request_on_the_pr(self):
+        # Other runs' requests are read from their comments, which name their runs: the same request asked again
+        # while its run waits asks for nothing; a waiting run on an older one is cancelled; this run itself, re-run
+        # after it had asked, is never in the way.
+        comments = f"repos/{REPO}/issues/{PR}/comments"
+        tracker = {"id": 1, "created_at": "2026-11-05T00:00:00Z", "user": {"id": APP, "type": "Bot"},
+                   "body": gates.marker(gates.TRACKER, {"v": 1, "issue": 7, "plan": PLAN_PATH, "stopped_at": "G1"})}
+        self.data[comments] = [tracker]
+        code, calls, err = self.run_step()
+        self.assertEqual(code, 0, err)
+        first = json.loads(self.outputs["request"])
+
+        def asked(run, digest, attempt=1):
+            return {"id": run, "created_at": f"2026-11-05T00:0{run % 10}:00Z", "user": {"id": APP, "type": "Bot"},
+                    "body": gates.marker(gates.REQUEST, {"request": {"gate": "G1", "attempt": attempt, "kind": "ops",
+                                                                     "digest": digest},
+                                                         "run_url": f"https://github.com/{REPO}/actions/runs/{run}"})}
+        runs = f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status=%s&per_page=100"
+        self.data[runs % "waiting"] = {"workflow_runs": [{"id": 901, "status": "waiting", "display_title": f"factory-gate #{PR}"}]}
+        self.data[runs % "in_progress"] = {"workflow_runs": [{"id": 1000, "status": "in_progress",
+                                                              "display_title": f"factory-gate #{PR}"}]}
+        self.data[comments] = [tracker, asked(901, first["digest"]), asked(1000, "f" * 64)]
+        code, calls, err = self.run_step()
+        self.assertEqual(code, 0, err)
+        self.assertIn("Gate G1 already has a run waiting for your approval: [run 901]", self.said(calls))
+        self.assertNotIn("digest", self.outputs)
+        self.assertFalse([c for c in calls if c.get("path", "").endswith("/cancel")])
+        # The waiting run asked for something that has changed since: it goes, and this run asks for attempt 2.
+        self.data[comments] = [tracker, asked(901, "0" * 64), asked(1000, "f" * 64)]
+        code, calls, err = self.run_step()
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c["path"] for c in calls if c.get("path", "").endswith("/cancel")],
+                         [f"repos/{REPO}/actions/runs/901/cancel"])
+        self.assertEqual(json.loads(self.outputs["request"])["attempt"], 2)
 
     def test_a_pinned_name_at_another_commit_is_never_used(self):
         self.data[f"repos/{REPO}/git/ref/heads/{self.PIN}"] = {"object": {"sha": "f" * 40}}
@@ -515,8 +534,8 @@ class ReleaseGateRequest(FakeGhCase):
             {"number": 38, "user": {"id": 1}, "head": {"ref": f"factory/release/{PR}-G3-{'e' * 12}",
                                                       "repo": {"full_name": REPO}}}]
         self.data[f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status=waiting&per_page=100"] = {
-            "workflow_runs": [{"id": 900, "display_title": f"factory-gate #{PR} G3 a1 release {'0' * 64}"},
-                              {"id": 901, "display_title": f"factory-gate #{PR}0 G3 a1 release {'0' * 64}"}]}
+            "workflow_runs": [{"id": 900, "display_title": f"factory-gate #{PR}"},
+                              {"id": 901, "display_title": f"factory-gate #{PR}0"}]}
         code, calls, err = self.run_step()
         self.assertEqual(code, 0, err)
         closed = [c["call"][2] for c in calls if c.get("call", [""])[:2] == ["pr", "close"]]
@@ -547,10 +566,8 @@ class ReleaseGateRequest(FakeGhCase):
         self.data[f"repos/{REPO}/pulls/41"] = release_pr()
         code, calls, err = self.run_step()
         self.assertEqual(code, 0, err)
-        runs = [c["call"] for c in calls if c.get("call", [""])[0] == "workflow"]
-        self.assertEqual(len(runs), 1)
-        self.assertIn("kind=release", runs[0])
-        request = json.loads((self.root / "request.json").read_text())  # what the step encodes and dispatches
+        self.assertEqual(self.outputs["kind"], "release")
+        request = json.loads(self.outputs["request"])  # what execute's broker and report get
         self.assertEqual(request["release"], {"branch": "release/production", "pr": 41, "merge": MERGE})
         self.assertFalse([c for c in calls if c.get("call", [""])[:2] == ["pr", "create"]])
 
@@ -617,15 +634,15 @@ class ReleaseGateRequest(FakeGhCase):
     def steps_all(self):
         import yaml
         values = render.settings(self.root / ".github" / "factory")
-        return yaml.safe_load(render.render((FACTORY / "templates" / "factory-gate-request.yml").read_text(),
-                                            values))["jobs"]["request"]["steps"]
+        return yaml.safe_load(render.render((FACTORY / "templates" / "factory-gate.yml").read_text(),
+                                            values))["jobs"]["prepare"]["steps"]
 
     def test_the_release_pr_is_announced_before_the_cleanup(self):
         self.data[f"repos/{REPO}/pulls?state=open&base=release/production&per_page=100"] = [
             {"number": 40, "user": {"id": APP}, "head": {"ref": f"factory/release/{PR}-G3-{'f' * 12}",
                                                         "repo": {"full_name": REPO}}}]
         self.data[f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status=waiting&per_page=100"] = {
-            "workflow_runs": [{"id": 900, "display_title": f"factory-gate #{PR} G3 a1 release {'0' * 64}"}]}
+            "workflow_runs": [{"id": 900, "display_title": f"factory-gate #{PR}"}]}
         self.env["FAKE_GH_REFUSE"] = f"repos/{REPO}/actions/runs/900/cancel"
         code, calls, err = self.run_step()
         self.assertEqual(code, 1)  # the cancel failed
@@ -641,7 +658,7 @@ class ReleaseGateRequest(FakeGhCase):
                                                         "repo": {"full_name": REPO}}},
             {"number": 41, "user": {"id": APP}, "head": {"ref": self.PIN, "repo": {"full_name": REPO}}}]
         self.data[f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status=waiting&per_page=100"] = {
-            "workflow_runs": [{"id": 900, "display_title": f"factory-gate #{PR} G3 a1 release {'0' * 64}"}]}
+            "workflow_runs": [{"id": 900, "display_title": f"factory-gate #{PR}"}]}
         code, calls, err = self.run_step()
         self.assertEqual(code, 0, err)
         self.assertIn("release PR #41", self.said(calls))
@@ -654,7 +671,7 @@ class ReleaseGateRequest(FakeGhCase):
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class ReleaseMergeAndGateRun(FakeGhCase):
-    """factory-advance's release-gate job, and factory-gate.yml's check of a release request, run the same way."""
+    """factory-advance's release-gate job, run the same way."""
 
     def step(self, workflow, job, name):
         import yaml
@@ -678,12 +695,13 @@ class ReleaseMergeAndGateRun(FakeGhCase):
         job = yaml.safe_load(render.render((FACTORY / "templates" / "factory-advance.yml").read_text(), values))["jobs"]["release-gate"]
         self.assertIn("github.event.pull_request.base.ref == 'release/production'", job["if"])
         self.assertIn("startsWith(github.event.pull_request.head.ref, 'factory/release/')", job["if"])
+        # It only dispatches: its run has the release branch's ref, so the request lifts a halt for it.
         self.assertEqual(job["permissions"], {"actions": "write"})
         script = self.step("factory-advance.yml", "release-gate", "Ask for the release gate's run")
         merged = dict(HEAD_REF=self.PIN, HEAD_SHA=HEAD, AUTHOR=str(APP), RELEASE_PR="41")
         code, calls, out = self.run_script(script, **merged)
         self.assertEqual(code, 0, out)
-        self.assertEqual([c["call"] for c in calls], [["workflow", "run", "factory-gate-request.yml", "--ref", "main",
+        self.assertEqual([c["call"] for c in calls], [["workflow", "run", "factory-gate.yml", "--ref", "main",
                                                        "-f", f"pr={PR}", "-f", f"head={HEAD}", "-f", "released=41"]])
         for changes in ({"AUTHOR": "1"}, {"HEAD_REF": f"factory/release/{PR}-G3-x"}, {"HEAD_REF": "factory/7-impl"}):
             with self.subTest(changes=changes):
@@ -693,39 +711,6 @@ class ReleaseMergeAndGateRun(FakeGhCase):
         code, calls, out = self.run_script(script, **{**merged, "HEAD_SHA": "f" * 40})
         self.assertEqual((code, calls), (1, []))
 
-    def test_the_gate_run_rebuilds_the_release_from_github(self):
-        script = self.step("factory-gate.yml", "prepare", "Check the request")
-        self.data[f"repos/{REPO}/pulls/41"] = release_pr()
-        factory = self.root / ".github" / "factory"
-        req = gates.build_request(repo=REPO, issue=7, pr=PR, plan=PLAN_PATH, plan_blob="b" * 40, plan_text=PLAN,
-                                  gate_id="G3", attempt=1, head=HEAD, catalog=CATALOG, gate_outputs={},
-                                  ops_digest=gates.ops_digest(gates.repo_ops_files(factory)), release=binding())
-        env = dict(REQUEST=base64.b64encode(gates.canonical(req).encode()).decode(), GATE="G3", ATTEMPT="1",
-                   KIND="release", DIGEST=req["digest"], GITHUB_OUTPUT=str(self.root / "output"))
-        code, calls, out = self.run_script(script, **env)
-        self.assertEqual(code, 0, out)
-        self.assertIn("release PR #41 merged into `release/production`", (self.root / "request-comment.md").read_text())
-        # A plain ops gate's request (no release PR) is checked as before.
-        comments = f"repos/{REPO}/issues/{PR}/comments"
-        self.data[comments] = [{"id": 1, "created_at": "2026-11-05T00:00:00Z", "user": {"id": APP, "type": "Bot"},
-                                "body": gates.marker(gates.TRACKER, {"v": 1, "issue": 7, "plan": PLAN_PATH,
-                                                                     "stopped_at": "G1"})}]
-        ops = gates.build_request(repo=REPO, issue=7, pr=PR, plan=PLAN_PATH, plan_blob="b" * 40, plan_text=PLAN,
-                                  gate_id="G1", attempt=1, head=HEAD, catalog=CATALOG, gate_outputs={},
-                                  ops_digest=gates.ops_digest(gates.repo_ops_files(factory)))
-        code, calls, out = self.run_script(script, **{**env, "REQUEST": base64.b64encode(gates.canonical(ops).encode()).decode(),
-                                                      "GATE": "G1", "KIND": "ops", "DIGEST": ops["digest"]})
-        self.assertEqual(code, 0, out)
-        self.data[comments] = [{"id": 1, "created_at": "2026-11-05T00:00:00Z", "user": {"id": APP, "type": "Bot"},
-                                "body": gates.marker(gates.TRACKER, {"v": 1, "issue": 7, "plan": PLAN_PATH,
-                                                                     "stopped_at": "G3"})}]
-        # A request naming another merge than GitHub's record of its release PR is refused.
-        forged = {**req, "release": {**req["release"], "merge": "e" * 40}}
-        forged["digest"] = gates.digest(forged)
-        code, calls, out = self.run_script(script, **{**env, "REQUEST": base64.b64encode(gates.canonical(forged).encode()).decode(),
-                                                      "DIGEST": forged["digest"]})
-        self.assertNotEqual(code, 0)
-        self.assertIn("isn't what the plan, the PR and the earlier results give now", out)
 
 class TheBrokerTakesReleaseGates(unittest.TestCase):
     def test_check_plan_refuses_a_release_gate_the_broker_doesn_t_take(self):

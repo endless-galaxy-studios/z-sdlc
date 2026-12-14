@@ -15,12 +15,13 @@ its version comment, the action's path and the line's indentation unchanged, bot
 commits, and every pin of that action in the templates ends at one commit. Anything else is refused
 and nothing is written. After it, --check passes. Run factory-smoke once the update merges (D2 rule 5).
 
-A placeholder is %{key}, a dotted path into factory.json, or into planning.json under `planning.`
-(the planning tier's database). %{key+N} adds N to a number; a list renders as `a, b`. %{key?} is an
-optional setting: it renders empty when factory.json doesn't have it (a project installed before the
-setting existed keeps rendering; the fixtures block). Plain text substitution, so a template is the
-workflow byte for byte outside its placeholders. Refused: an unknown key, a %{ left unresolved, and a
-factory.json setting no template uses (keys starting with _ are notes; the stack block is read at run
+A placeholder is %{key}, a dotted path into the settings (factory.json over the bundle's defaults.json, as
+settings.py merges them), or into planning.json under `planning.` (the planning tier's database). %{key+N} adds N
+to a number; a list renders as `a, b`. %{key?} is an optional setting: it renders empty when neither factory.json
+nor defaults.json has it (the fixtures block). A setting the bundle adds takes a default in defaults.json, so a
+project installed before it existed keeps rendering. Plain text substitution, so a template is the workflow byte
+for byte outside its placeholders. Refused: an unknown key, a %{ left unresolved, and a setting in the project's
+own factory.json that no template uses (keys starting with _ are notes; the stack block is read at run
 time, by agent_job.sh, the policy block by workflow_policy.py, the review block by implement_guard.py, the browser
 block by browser.py, the evidence block by implement_guard.py, and the ci block, runners.ci and runners.groups by host/setup.sh and bootstrap.py).
 """
@@ -29,6 +30,9 @@ import json
 import pathlib
 import re
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import settings as factory_settings  # noqa: E402
 
 HEADER = ("# Rendered from .github/factory/templates/{name} and factory.json by render.py:"
           " edit those and re-render, not this file.\n")
@@ -45,9 +49,9 @@ class Invalid(Exception):
 
 
 def settings(factory_dir):
-    """factory.json, with planning.json's settings under `planning`."""
+    """factory.json over defaults.json (settings.py), with planning.json's settings under `planning`."""
     factory_dir = pathlib.Path(factory_dir)
-    values = json.loads((factory_dir / "factory.json").read_text())
+    values = factory_settings.load(factory_dir / "factory.json")
     planning = factory_dir / "planning.json"
     if planning.exists():
         values["planning"] = json.loads(planning.read_text())
@@ -119,8 +123,13 @@ def render_all(factory_dir, templates_dir):
     # block by workflow_policy.py, the review block and the evidence block by implement_guard.py, the browser block by
     # browser.py (and smoke's browser-host job), and the CI tier's label and the runner groups by host/setup.sh and bootstrap.py, so a setting
     # there no template names isn't dead.
+    # Only the project's own settings: a default no template uses is the bundle's to catch (test_settings.py).
     run_time = ("planning.", "stack.", "policy.", "review.", "browser.", "evidence.", "ci.", "runners.groups.")
-    unused = sorted(k for k in leaves(values) if not k.startswith(run_time) and k != "runners.ci" and k not in used)
+    own = json.loads((pathlib.Path(factory_dir) / "factory.json").read_text())
+    planning = pathlib.Path(factory_dir) / "planning.json"
+    if planning.exists():
+        own["planning"] = json.loads(planning.read_text())
+    unused = sorted(k for k in leaves(own) if not k.startswith(run_time) and k != "runners.ci" and k not in used)
     if unused:
         raise Invalid(f"factory.json settings no template uses: {', '.join(unused)}")
     return out

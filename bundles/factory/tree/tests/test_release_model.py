@@ -69,7 +69,7 @@ class ReleaseSetting(unittest.TestCase):
 
     def test_the_workflows_render_the_fallback_without_a_release_block(self):
         advance = (FACTORY / "templates" / "factory-advance.yml").read_text()
-        request = (FACTORY / "templates" / "factory-gate-request.yml").read_text()
+        request = (FACTORY / "templates" / "factory-gate.yml").read_text()
         release_pr = (FACTORY / "templates" / "factory-release-pr.yml").read_text()
         for values, branch in ((settings(None), ""), (settings({"branch": ""}), ""),
                                (settings({"branch": "release/production"}), "release/production")):
@@ -84,7 +84,7 @@ class ReleaseSetting(unittest.TestCase):
     def test_the_fallback_refuses_a_release(self):
         with self.assertRaisesRegex(guard.Refused, "doesn't follow a release branch"):
             guard.release_line(RELEASE_SECTION_PLAN, self.read(settings(None)))
-        catalog = json.dumps({"version": 1, "operations": {
+        catalog = json.dumps({"operations": {
             "health": {"kind": "read", "summary": "Production's health", "timeout_s": 60,
                        "outputs": {"status": "^(ok|down)$"}}}})
         with self.assertRaisesRegex(guard.Refused, "G1 is a release gate, but this project's production doesn't follow"):

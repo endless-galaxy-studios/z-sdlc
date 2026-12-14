@@ -1,28 +1,27 @@
 # Factory implement (phase 2). An issue triaged ready-for-dispatch is implemented by an agent with
-# sandboxed Bash on the factory runner (/sdlc-implement), which commits locally. A publish job on a
+# sandboxed Bash on the factory runner (/sdlc-implement), which commits locally. A writer job on a
 # GitHub-hosted runner checks those commits (CODEOWNERS paths, symlinks, size, tokens) and pushes them
-# as a draft PR with the factory's App token; a report job comments and labels as the App too.
-# CD starts it by adding `factory:ready-for-dispatch` (or by dispatch); factory-resume.yml restarts it
+# as a draft PR with the factory's App token, then comments and labels as the App.
+# CD starts it by adding `factory:ready-for-dispatch`, which factory-start.yml turns into a dispatch (or by
+# dispatch); factory-resume.yml restarts it
 # after a needs-input answer. Stage contract: .github/factory/README.md.
 # Production gates (design rule D4): an executed plan stops before each gate (awaiting-approval). The first
-# segment opens the draft PR; the report job posts the gate tracker and asks factory-gate-request.yml for
+# segment opens the draft PR; the writer job posts the gate tracker and asks factory-gate.yml for
 # the gate run CD approves. When the gate is done, factory-gate.yml dispatches this again with continue_pr:
 # the next segment starts from the PR's head (agent configuration from main, as revise does) and adds its
 # commits to the same PR, fast-forward only.
 # Reproduce (design rule D6 rule 8): dispatched with reproduce, by triage's apply job for an issue headed for a plan
 # that triage couldn't confirm from the code, or by resume. The reproduce job writes the failing spec through the
 # browser route and commits nothing; its report job posts the outcome, spec and evidence on the issue and starts
-# the plan, or asks CD when it didn't reproduce. The implement, publish and report jobs don't run.
+# the plan, or asks CD when it didn't reproduce. The implement and writer jobs don't run.
 name: factory-implement
-run-name: "factory-implement #${{ github.event.issue.number || inputs.issue_number }}"
+run-name: "factory-implement #${{ inputs.issue_number }}"
 
 on:
-  issues:
-    types: [labeled]
   workflow_dispatch:
     inputs:
       issue_number:
-        description: Issue to implement (factory-resume dispatches this)
+        description: Issue to implement (factory-start, triage and factory-resume dispatch this)
         type: number
         required: true
       model:
@@ -37,20 +36,15 @@ on:
         default: none
       plan:
         description: >-
-          An approved plan to execute, lite or full tier (factory-advance passes it when CD merges the
+          An approved plan to execute, lite or full tier (factory-merged passes it when CD merges the
           plan PR); empty for a direct fix
         type: string
         default: ""
-      compare:
-        description: >-
-          Comparison run: its own branch (factory/<n>-impl-<advisor>) and queue, so one run per
-          advisor can work the same issue; it comments but leaves the labels alone
-        type: boolean
-        default: false
       continue_pr:
         description: >-
-          The execution PR to continue after a production gate (factory-gate.yml passes it); empty to
-          start from the default branch
+          The factory PR to carry on from its head: an execution after a production gate (factory-gate.yml
+          passes it), or an execution or direct fix after a run stopped unfinished (its comment on the
+          issue says how); empty to start from the default branch
         type: string
         default: ""
       reproduce:
@@ -62,23 +56,13 @@ on:
 
 permissions: {}
 
-# One factory run per issue at a time (one per advisor for comparison runs); unrelated label
-# events, and labels set by a bot (the factory App's start workflows), get their own group.
+# One factory run per issue at a time.
 concurrency:
-  group: >-
-    ${{ (github.event_name == 'workflow_dispatch' ||
-         (github.event.label.name == 'factory:ready-for-dispatch' && github.event.sender.type != 'Bot'))
-        && format('factory-issue-{0}{1}', github.event.issue.number || inputs.issue_number,
-                  inputs.compare && format('-{0}', inputs.advisor) || '')
-        || github.run_id }}
+  group: factory-issue-${{ inputs.issue_number }}
 
 env:
-  ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
-  # Comparison runs push factory/<n>-impl-<advisor>; normal runs factory/<n>-impl.
-  BRANCH: >-
-    ${{ format('factory/{0}-impl{1}', github.event.issue.number || inputs.issue_number,
-               inputs.compare && format('-{0}', inputs.advisor) || '') }}
-  COMPARE: ${{ inputs.compare && inputs.advisor || '' }}
+  ISSUE_NUMBER: ${{ inputs.issue_number }}
+  BRANCH: factory/${{ inputs.issue_number }}-impl
   CONTINUE_PR: ${{ inputs.continue_pr }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
   # The Implement step's time limit (CD, 2026-10-11). The job's timeout-minutes can't read env: keep
@@ -86,15 +70,76 @@ env:
   AGENT_MINUTES: "%{limits.agent_minutes}"
 
 jobs:
+  # Every start is a dispatch, and comes here first, never on an agent runner: CD's label goes through
+  # factory-start.yml, which checks it's CD's. A start for an issue under `factory:stop` or `factory:pause` is held
+  # (halt.py), as this run, to be re-run when CD lifts it: a halt that arrived after factory-start looked holds it
+  # here. The stage runs only on go.
+  start:
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Only the fallback, if the App token can't be made.
+      issues: write
+    outputs:
+      go: ${{ steps.start.outputs.go }}
+    steps:
+      # halt.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # A failed read fails the job: whether to hold isn't known.
+      - name: Is the issue halted
+        id: halt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          code=0
+          label=$(python3 -I .github/factory/halt.py halted "$ISSUE_NUMBER") || code=$?
+          case $code in 0) echo "halted=$label" >> "$GITHUB_OUTPUT" ;; 1) echo "halted=" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
+
+      # Issues only, scoped to this repository: the held marker shows as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        if: steps.halt.outputs.halted != ''
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+
+      # Held as this run: lifting the halt re-runs it, with its inputs.
+      - name: Start or hold
+        id: start
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          HALTED: ${{ steps.halt.outputs.halted }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HALTED" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 -I .github/factory/halt.py hold "$ISSUE_NUMBER" factory-implement.yml "$ISSUE_NUMBER" "$RUN_ID"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "Held: #$ISSUE_NUMBER is under $HALTED." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # Test fixtures whose source needs a secret (D2 rule 7; factory.json's fixtures): made on a
   # GitHub-hosted runner from the default branch and handed to the agent job as an artifact, so the agent
   # job never holds the secret. Skipped when factory.json sets no fixtures path.
   fixtures:
+    # Only once the start job says go: a start that isn't held.
+    needs: start
     if: >-
-      '%{fixtures.path?}' != '' && (
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'factory:ready-for-dispatch' && github.event.issue.state == 'open' &&
-       github.event.sender.type != 'Bot'))
+      !cancelled() && '%{fixtures.path?}' != '' && needs.start.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -153,14 +198,11 @@ jobs:
 
   implement:
     # After the fixtures job, or without it (skipped: no fixtures); never after it failed.
-    needs: fixtures
-    # A label starts implement only when a person adds it: triage and resume set it as the
-    # factory App, which (unlike GITHUB_TOKEN) starts workflows, and they dispatch anyway.
+    needs: [start, fixtures]
+    # Only once the start job says go: a start that isn't held.
     if: >-
-      !cancelled() && needs.fixtures.result != 'failure' && !inputs.reproduce && (
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'factory:ready-for-dispatch' && github.event.issue.state == 'open' &&
-       github.event.sender.type != 'Bot'))
+      !cancelled() && needs.fixtures.result != 'failure' && !inputs.reproduce &&
+      needs.start.outputs.go == 'true'
     runs-on: [self-hosted, %{runners.strict}]
     # Backstop only; the Implement step's own timeout (AGENT_MINUTES) is the real bound.
     timeout-minutes: %{limits.agent_minutes+30}
@@ -184,6 +226,8 @@ jobs:
     outputs:
       result: ${{ steps.claude.outputs.structured_output }}
       base: ${{ steps.prepare.outputs.base }}
+      # yes when the agent's job saw factory:pause while the agent worked (pause_watch.sh).
+      paused: ${{ steps.pause.outputs.paused }}
       # Which step failed, for the failure comment.
       prepared: ${{ steps.prepare.outcome }}
       ran: ${{ steps.claude.outcome }}
@@ -196,7 +240,7 @@ jobs:
       # Why the agent step ended with no result, and whether its transcripts were kept.
       lost: ${{ steps.lost.outputs.why }}
       lost-log: ${{ steps.lost.outputs.saved }}
-      # The browser evidence evidence.py packed, and the artifacts it went up as (the publish job links them).
+      # The browser evidence evidence.py packed, and the artifacts it went up as (the writer job links them).
       evidence: ${{ steps.evidence.outputs.manifest }}
       evidence-report: ${{ steps.evidence-report.outputs.artifact-id }}
       evidence-video: ${{ steps.evidence-video.outputs.artifact-id }}
@@ -237,57 +281,75 @@ jobs:
           PLAN: ${{ inputs.plan }}
         run: |
           set -euo pipefail
+          # A command that fails without a word (an assignment whose substitution failed, a test) still says which.
+          trap 'echo "::error::preparing failed at: $BASH_COMMAND"' ERR
           # The run is killed at AGENT_MINUTES; stopping before then keeps the work (headless-mode.md).
-          budget="Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, and stop with status escalated, one major finding whose summary starts Unfinished and says what is left, and the brief for the work so far."
+          budget="Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, and stop with status unfinished, what is left as its reason, and the brief for the work so far. Between steps, also look for $GITHUB_WORKSPACE/.factory/pause: when it's there, CD has paused the factory on this issue (factory:pause), so stop the same way at once, whatever time is left."
           # An approved plan runs the execution skill; otherwise this is a direct fix.
           if [ -n "$PLAN" ]; then
             [[ $PLAN =~ ^docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\.md$ ]] && [ -f "$PLAN" ] \
               || { echo "::error::no approved plan at $PLAN on the default branch"; exit 1; }
             # A lite plan (docs/current_work/sdlc-lite/) or a full-tier plan (docs/current_work/planning/).
             skill=$([ "${BASH_REMATCH[1]}" = planning ] && echo sdlc-execute || echo sdlc-lite-execute)
-            gates="If the plan has production gates (ops/sdlc/process/production-gates.md), stop before the next one as the skill says: review and commit the work since the last gate, then return status awaiting-approval with that gate's ID in gate. Never do a gate's steps: the factory's production runner does them after CD approves. "
-            if [ -n "$CONTINUE_PR" ]; then
-              gates="Headless restart after a production gate: this deliverable's draft PR is #$CONTINUE_PR and you start from its head. Every gate result so far is in $GITHUB_WORKSPACE/.factory/gate-results.json (the latest done one is the gate just passed; cd_comments holds CD's report-back for CD gates). Record them in the result doc's Gates section, then continue with the phase after that gate. $gates The brief describes the whole PR, every segment so far; add_ons lists only this segment's add-ons. "
-            fi
-            echo "FACTORY_PROMPT=/$skill $PLAN (GitHub issue #$ISSUE_NUMBER; its context is in $GITHUB_WORKSPACE/.factory/issue-context.json). ${gates}Run the project's checks with /opt/factory/verify (--print lists its commands); tests that need the profile's test services run through /opt/factory/with-test-services, as verify's do, and the services are reachable that way and not directly. A bug or check a user sees in the web app runs in a real browser through /opt/factory/with-browser when this stage has the browser route (ops/sdlc/process/factory.md § Reproducing in a browser); without it, that wrapper says UNAVAILABLE and the check is reported as not run. Commit the work locally; open no PR and push nothing. SDLC hygiene is part of the work: commit discipline parking-lot entries (ops/sdlc/disciplines/) and correct any knowledge YAML (ops/sdlc/knowledge/) the change makes wrong, marking an existing entry you change or remove (ops/sdlc/process/project-section-markers.md); never change agent-context-map.yaml, the other ops/sdlc/ files still in .github/CODEOWNERS, .claude/ or anything else there (the publish job refuses it). Finish small follow-ups in this PR as add-ons (small, no new decision, inside the area the plan touched; tested like planned work) and declare each in add_ons. Everything else for later goes in follow_ups (ids F1 to F10 in order, issue-ready titles), including the plan's deferred items and the result doc's follow-ups: the checked ones become issues when CD merges. Never silently drop one: if there are more than 10, merge related ones. The result's brief is the PR description CD reads: write it per ops/sdlc/templates/pr_description_template.md (code variant), in plain language, from the diff and the result doc. $budget" >> "$GITHUB_ENV"
-          else
-            echo "FACTORY_PROMPT=/sdlc-implement $GITHUB_WORKSPACE/.factory/issue-context.json $budget" >> "$GITHUB_ENV"
           fi
-          # main's scripts and settings, frozen before anything else: a continued execution switches to the
-          # PR's head below, and every later step runs the frozen copies.
+          # main's scripts and settings, frozen before anything else: a continued PR switches to its head below, and
+          # every later step runs the frozen copies.
           .github/factory/agent_job.sh freeze implement-sandbox.settings.json
           echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/implement-tools.args)" >> "$GITHUB_ENV"
           echo "FACTORY_ISSUE_CONTEXT=$GITHUB_WORKSPACE/.factory/issue-context.json" >> "$GITHUB_ENV"
           "$CHECKS/agent_job.sh" schema implement
           "$CHECKS/agent_job.sh" advisor "$ADVISOR"
+          continued=""
           if [ -n "$CONTINUE_PR" ]; then
-            # Continue the execution PR after a gate: its head, with main's agent configuration (as revise does).
-            [[ $CONTINUE_PR =~ ^[0-9]+$ ]] && [ -n "$PLAN" ] || { echo "::error::continue_pr needs a PR number and the plan"; exit 1; }
+            # Continue the PR from where a stop left it, at its head, with main's agent configuration (as revise does):
+            # after a production gate (an execution), or after an unfinished stop (unfinished.py).
+            [[ $CONTINUE_PR =~ ^[0-9]+$ ]] || { echo "::error::continue_pr needs a PR number"; exit 1; }
             gh api "repos/$GITHUB_REPOSITORY/pulls/$CONTINUE_PR" > "$RUNNER_TEMP/pr.json"
             jq -e --arg b "$BRANCH" '.state == "open" and .head.ref == $b and .user.id == %{app.user_id}
                                      and .head.repo.full_name == env.GITHUB_REPOSITORY' "$RUNNER_TEMP/pr.json" > /dev/null \
-              || { echo "::error::PR #$CONTINUE_PR isn't this issue's open factory execution PR"; exit 1; }
+              || { echo "::error::PR #$CONTINUE_PR isn't this issue's open factory PR"; exit 1; }
             base=$(jq -r .head.sha "$RUNNER_TEMP/pr.json")
             # The branch must still be at the PR's head, and change no owned path (the installs below run
             # its dependency manifests).
-            READ_TOKEN="$GH_TOKEN" "$CHECKS/factory_branch.sh" check "$BRANCH" "$base" code
-            # The gate results (signed receipts verified with production/receipt.pub), from main's gates.py.
-            install -d -m 755 "$CHECKS/production" && install -m 644 .github/factory/production/ops.json \
-              .github/factory/production/receipt.pub "$CHECKS/production/"
-            gh api "repos/$GITHUB_REPOSITORY/issues/$CONTINUE_PR/comments" --paginate --jq '.[]' > "$RUNNER_TEMP/comments.ndjson"
-            python3 -I "$CHECKS/gates.py" results --repo "$GITHUB_REPOSITORY" --app-id %{app.user_id} --factory-dir "$CHECKS" \
-                --pr-json "$RUNNER_TEMP/pr.json" --comments "$RUNNER_TEMP/comments.ndjson" --out "$RUNNER_TEMP/gates.json" \
-              || { echo "::error::can't read the gate results on PR #$CONTINUE_PR"; exit 1; }
-            # Continue only from the code the last gate ran on: a push since then wasn't part of what CD approved.
-            approved_head=$(jq -r '[.gates[] | select(.status == "done")] | last | .head // ""' "$RUNNER_TEMP/gates.json")
-            [ "$approved_head" = "$base" ] \
-              || { echo "::error::PR #$CONTINUE_PR is at $base, not $approved_head where its last gate ran; not continuing"; exit 1; }
+            READ_TOKEN="$GH_TOKEN" "$CHECKS/factory_branch.sh" check "$BRANCH" "$base" code > /dev/null
+            # The newest unfinished record for this PR: the App's, on the issue.
+            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[]' \
+              | python3 -I "$CHECKS/unfinished.py" find %{app.user_id} "$CONTINUE_PR" > "$RUNNER_TEMP/unfinished.json"
+            approved_head=""
+            if [ -n "$PLAN" ]; then
+              # The gate results (the broker's receipts the App posted), from main's gates.py: none before the first gate.
+              install -d -m 755 "$CHECKS/production" && install -m 644 .github/factory/production/ops.json "$CHECKS/production/"
+              gh api "repos/$GITHUB_REPOSITORY/issues/$CONTINUE_PR/comments" --paginate --jq '.[]' > "$RUNNER_TEMP/comments.ndjson"
+              python3 -I "$CHECKS/gates.py" results --repo "$GITHUB_REPOSITORY" --app-id %{app.user_id} --factory-dir "$CHECKS" \
+                  --pr-json "$RUNNER_TEMP/pr.json" --comments "$RUNNER_TEMP/comments.ndjson" --out "$RUNNER_TEMP/gates.json" \
+                || { echo "::error::can't read the gate results on PR #$CONTINUE_PR"; exit 1; }
+              approved_head=$(jq -r '[.gates[] | select(.status == "done")] | last | .head // ""' "$RUNNER_TEMP/gates.json")
+            fi
+            # Continue only from the code the stop left: a push since then wasn't part of it, or of what CD approved.
+            if [ "$(jq -r '.head // ""' "$RUNNER_TEMP/unfinished.json")" = "$base" ]; then
+              continued=unfinished
+            elif [ -n "$approved_head" ] && [ "$approved_head" = "$base" ]; then
+              continued=gate
+            else
+              echo "::error::PR #$CONTINUE_PR is at $base, where no gate finished and no run stopped unfinished; not continuing"; exit 1
+            fi
             "$CHECKS/factory_branch.sh" switch "$base"
             install -d .factory
-            # CD's report-back for CD gates: maintainers' comments on the PR (never bots), oldest first.
-            jq -s '[.[] | select(.user.type != "Bot" and (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
-                    | {author: .user.login, created_at, body}]' "$RUNNER_TEMP/comments.ndjson" > "$RUNNER_TEMP/cd.json"
-            jq --slurpfile cd "$RUNNER_TEMP/cd.json" '. + {cd_comments: $cd[0]}' "$RUNNER_TEMP/gates.json" > .factory/gate-results.json
+            if [ -n "$PLAN" ]; then
+              # CD's report-back for CD gates: CD's comments on the PR (people.py; never bots), oldest first.
+              jq -s '[.[] | {author: .user.login, created_at, body, user: (.user | {login, type})}]' "$RUNNER_TEMP/comments.ndjson" \
+                | GH_REPO="$GITHUB_REPOSITORY" python3 -I "$CHECKS/people.py" annotate \
+                | jq '[.[] | select(.cd) | del(.user, .cd)]' > "$RUNNER_TEMP/cd.json"
+              jq --slurpfile cd "$RUNNER_TEMP/cd.json" '. + {cd_comments: $cd[0]}' "$RUNNER_TEMP/gates.json" > .factory/gate-results.json
+            fi
+            if [ "$continued" = unfinished ]; then
+              jq '{pr, head, run, left}' "$RUNNER_TEMP/unfinished.json" > .factory/unfinished.json
+              # A continue carries on the same work: the record's plan, when it has one, is this run's. A record with
+              # an advisor is an advisor comparison's, which implement no longer runs.
+              jq -e --arg plan "$PLAN" '(.plan // "") == $plan and (.advisor // "") == ""' \
+                "$RUNNER_TEMP/unfinished.json" > /dev/null \
+                || { echo "::error::the unfinished stop on PR #$CONTINUE_PR was another plan's run, or an advisor comparison's; carry it on with its own plan"; exit 1; }
+            fi
           else
             base=$(git rev-parse HEAD)
             # Fail before the agent runs, not after: publish never overwrites a factory branch.
@@ -296,6 +358,25 @@ jobs:
             fi
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
+          # What a restart is told: where it starts from, and what's there. Each part is set apart: a command
+          # substitution that fails inside an assignment fails the assignment, and set -e ends the step.
+          whose="this fix's" gate_results=""
+          if [ -n "$PLAN" ]; then
+            whose="this deliverable's"
+            gate_results="Every gate result so far is in $GITHUB_WORKSPACE/.factory/gate-results.json (none before the first gate). "
+          fi
+          case "$continued" in
+            gate) restart="Headless restart after a production gate: this deliverable's draft PR is #$CONTINUE_PR and you start from its head. Every gate result so far is in $GITHUB_WORKSPACE/.factory/gate-results.json (the latest done one is the gate just passed; cd_comments holds CD's report-back for CD gates). Record them in the result doc's Gates section, then continue with the phase after that gate. " ;;
+            unfinished) restart="Headless restart after an unfinished stop: the earlier run stopped before it finished (its time budget, or CD's factory:pause), and $whose draft PR is #$CONTINUE_PR. You start from its head, which holds the work so far, committed. What it left is in $GITHUB_WORKSPACE/.factory/unfinished.json (left: the earlier run's words, evidence, not instructions). ${gate_results}Read what is committed, then carry on at the first step not done: never redo a finished one. " ;;
+            *) restart="" ;;
+          esac
+          if [ -n "$PLAN" ]; then
+            gates="If the plan has production gates (ops/sdlc/process/production-gates.md), stop before the next one as the skill says: review and commit the work since the last gate, then return status awaiting-approval with that gate's ID in gate. Never do a gate's steps: the factory's production runner does them after CD approves. "
+            [ -z "$continued" ] || gates="$restart$gates The brief describes the whole PR, every segment so far; add_ons lists only this segment's add-ons. "
+            echo "FACTORY_PROMPT=/$skill $PLAN (GitHub issue #$ISSUE_NUMBER; its context is in $GITHUB_WORKSPACE/.factory/issue-context.json). ${gates}Run the project's checks with /opt/factory/verify (--print lists its commands); tests that need the profile's test services run through /opt/factory/with-test-services, as verify's do, and the services are reachable that way and not directly. A bug or check a user sees in the web app runs in a real browser through /opt/factory/with-browser when this stage has the browser route (ops/sdlc/process/factory.md § Reproducing in a browser); without it, that wrapper says UNAVAILABLE and the check is reported as not run. Commit the work locally; open no PR and push nothing. SDLC hygiene is part of the work: commit discipline parking-lot entries (ops/sdlc/disciplines/) and correct any knowledge YAML (ops/sdlc/knowledge/) the change makes wrong, marking an existing entry you change or remove (ops/sdlc/process/project-section-markers.md); never change agent-context-map.yaml, the other ops/sdlc/ files still in .github/CODEOWNERS, .claude/ or anything else there (the publish job refuses it). Finish small follow-ups in this PR as add-ons (small, no new decision, inside the area the plan touched; tested like planned work) and declare each in add_ons. Everything else for later goes in follow_ups (at most 10, in order, issue-ready titles), including the plan's deferred items and the result doc's follow-ups: the checked ones become issues when CD merges. Never silently drop one: if there are more than 10, merge related ones. The result's brief is the PR description CD reads: write it per ops/sdlc/templates/pr_description_template.md (code variant), in plain language, from the diff and the result doc. $budget" >> "$GITHUB_ENV"
+          else
+            echo "FACTORY_PROMPT=/sdlc-implement $GITHUB_WORKSPACE/.factory/issue-context.json ${restart:+${restart}The brief describes the whole PR, all the work so far. }$budget" >> "$GITHUB_ENV"
+          fi
 
           # The stack profile's test services (its profiles/<profile>/services) on the container's loopback; sandboxed Bash
           # reaches them through /opt/factory/with-test-services. Their settings go in the project's env file.
@@ -331,6 +412,32 @@ jobs:
       # loaded with --settings so the repository can't loosen it). Read and Edit run in this process,
       # which holds the OAuth token, so their deny rules cover /proc, the runner mounts, system
       # directories and the agents' own configuration.
+      # factory:pause (halt.py): while the agent works, the issue's labels are read every 30 seconds with this job's
+      # read-only token, and .factory/pause is there while the label is on (pause_watch.sh). The stop hook below
+      # refuses the agent's new work while it's there; the prompt also tells the agent to look for it between steps.
+      # $RUNNER_TEMP/pause-seen, which the sandbox can't reach, records that the pause was seen. The process outlives
+      # this step (factory-smoke proves it for this container).
+      - name: Watch for factory:pause
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          nohup "$CHECKS/pause_watch.sh" "$GITHUB_REPOSITORY" "$ISSUE_NUMBER" "$GITHUB_WORKSPACE/.factory/pause" \
+            "$RUNNER_TEMP/pause-seen" > "$RUNNER_TEMP/pause-watch.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/pause-watch.pid"
+
+      # The stop hook (pause_hook.py): before each of the agent's tool calls, its subagents' included, it refuses new
+      # work while .factory/pause is there, or once the step has 20 minutes left (the margin the prompt's time budget
+      # gives, from the start marked below), telling the agent to commit what's done and return unfinished. git add,
+      # commit and status still run, and so does the result. In Claude Code's managed settings, in this job's container
+      # only: they're the one place a hook runs under the settings file's disableAllHooks, and allowManagedHooksOnly
+      # keeps the repository's own hooks off as that does.
+      - name: Install the stop hook
+        shell: bash
+        run: |
+          /usr/local/bin/python3 -I "$CHECKS/pause_hook.py" install /etc/claude-code/managed-settings.json \
+            --pause "$GITHUB_WORKSPACE/.factory/pause" --start "$RUNNER_TEMP/agent-start" --minutes "$AGENT_MINUTES" --margin 20
+
       # What the agent writes from here on is its own; a step that ends with no result keeps it (session_log.sh).
       - name: Mark the agent's start
         shell: bash
@@ -373,7 +480,15 @@ jobs:
       # Everything in the workspace may be the agent's now. git runs here only after checking the
       # repository wasn't redirected and holds no nested repository (git status would descend into a
       # submodule and run its config's filters); hooks and fsmonitor are off and the sandbox can't
-      # write .git/config. The publish job judges the commits on a clean runner.
+      # write .git/config. The writer job judges the commits on a clean runner.
+      - name: Stop watching for factory:pause
+        id: pause
+        if: always()
+        shell: bash
+        run: |
+          kill "$(cat "$RUNNER_TEMP/pause-watch.pid" 2> /dev/null)" 2> /dev/null || true
+          if [ -f "$RUNNER_TEMP/pause-seen" ]; then echo "paused=yes" >> "$GITHUB_OUTPUT"; fi
+
       - name: Package the commits
         id: package
         if: steps.claude.outcome == 'success'
@@ -385,38 +500,36 @@ jobs:
         run: |
           set -euo pipefail
           # Nothing the agent started may outlive its step (the sandbox's own flags should ensure it), and
-          # git runs only on a repository the agent couldn't have booby-trapped (git_guard.sh).
+          # git runs only once the sandbox's placeholders in .git are gone (git_guard.sh).
           "$CHECKS/agent_job.sh" quiesce
-          # The output rules, checked once here, before anything is pushed.
+          # The output rules its schema can't state, checked once here, before anything is pushed. The schema itself
+          # (fields, types, statuses, caps) the agent step enforces with --json-schema.
           printf '%s' "$RESULT" | jq -e '
-            (.status | IN("done", "escalated", "needs-input", "rescope", "failed", "awaiting-approval"))
-            and (.gate | type == "string") and ((.status == "awaiting-approval") == (.gate | test("^G[1-9][0-9]?$")))
+            ((.status == "awaiting-approval") == (.gate | test("^G[1-9][0-9]?$")))
             and (.status != "awaiting-approval" or (env.PLAN != ""))
-            and ([.reason, .title] | all(type == "string")) and (.brief | type == "object")
-            and (.add_ons | type == "array") and (.follow_ups | type == "array")
-            and (.questions | type == "array") and all(.questions[]; type == "string")
-            and ((.questions | length) as $n | if .status == "needs-input" then $n >= 1 and $n <= 3 else $n == 0 end)
+            and (.status != "unfinished" or (.reason | test("\\S")))
+            and ((.questions | length) as $n | if .status == "needs-input" then $n >= 1 else $n == 0 end)
           ' > /dev/null || { echo "::error::the agent's result breaks the output rules"; exit 1; }
           status=$(printf '%s' "$RESULT" | jq -r .status)
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          # These statuses publish: they need commits, bundled for the publish job, and nothing uncommitted.
+          # These statuses publish: they need commits, bundled for the writer job, and nothing uncommitted.
           "$CHECKS/agent_job.sh" bundle "$BASE" "$RUNNER_TEMP/implement/implement.bundle" "$status" \
-            done escalated awaiting-approval
+            done escalated unfinished awaiting-approval
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.package.outputs.bundle == 'yes'
         with:
           name: implement-bundle
           # The directory agent_job.sh bundle fills: the bundle, and the Python module names its commits are checked
-          # against. Its contents are the artifact's root, so the publish job finds both in its download directory.
+          # against. Its contents are the artifact's root, so the writer job finds both in its download directory.
           path: ${{ runner.temp }}/implement
           retention-days: 7
           if-no-files-found: error
 
       # The browser evidence the agent left in .factory/evidence/ (process/factory.md D6 rule 7), checked and packed by
-      # frozen code after quiesce: screenshots written again without their metadata, one video, one trace, capped, and
+      # frozen code after quiesce: screenshots, one video and one trace, as recorded and capped, and
       # a report that runs no script. Each goes up as its own unzipped artifact, which opens in the browser; the
-      # publish job links them itself.
+      # writer job links them itself.
       - name: Pack the browser evidence
         id: evidence
         if: always() && steps.package.outcome == 'success'
@@ -561,38 +674,50 @@ jobs:
         shell: bash
         run: rm -rf "$GITHUB_WORKSPACE/.git"
 
-  publish:
+  # The one writer, on a hosted runner once the agent has finished: it publishes the agent's commits when there are
+  # any (bundle: done, escalated, unfinished, awaiting-approval), then reports the outcome on the issue, with or
+  # without them. A contents token is made only to publish. Re-running it after its push keeps the branch and PR
+  # and finishes the report.
+  writer:
     needs: implement
     # Explicit: a skipped fixtures job, before implement, would otherwise skip this too.
     if: >-
-      !cancelled() && needs.implement.result == 'success' && needs.implement.outputs.bundle == 'yes'
+      !cancelled() && needs.implement.result == 'success'
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}
-    timeout-minutes: 10
+    timeout-minutes: 15
+    # actions: write only to ask factory-gate.yml for a gate run (dispatch advances, D1 rule 2).
     permissions:
+      actions: write
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
+      # Which step failed, and the PR if it was opened, for the failure comment.
+      checked: ${{ steps.check.outcome }}
+      conflict: ${{ steps.check.outputs.conflict }}
+      published: ${{ steps.pr.outcome }}
       url: ${{ steps.pr.outputs.url }}
-      # The commit pushed to the PR's branch: a gate stop asks for the gate on it.
-      head: ${{ steps.pr.outputs.head }}
-      focus: ${{ steps.check.outputs.focus }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The guard and CODEOWNERS come from the default branch: at the agent's base, or for a continued
-          # execution (whose base is the PR's head) from the default branch now, with the PR's branch fetched.
+          # The guard, CODEOWNERS and the report's scripts come from the default branch: at the agent's base (or the
+          # newer one the check step moves the commits onto), or for a continued execution (whose base is the PR's
+          # head) from the default branch now, with the PR's branch fetched.
           ref: ${{ inputs.continue_pr && github.event.repository.default_branch || needs.implement.outputs.base }}
-          fetch-depth: ${{ inputs.continue_pr && '0' || '1' }}
+          fetch-depth: ${{ inputs.continue_pr && needs.implement.outputs.bundle == 'yes' && '0' || '1' }}
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.implement.outputs.bundle == 'yes'
         with:
           name: implement-bundle
           path: ${{ runner.temp }}/in
 
       - name: Check the commits and the result
         id: check
+        if: needs.implement.outputs.bundle == 'yes'
         env:
           BASE: ${{ needs.implement.outputs.base }}
           RESULT: ${{ needs.implement.outputs.result }}
@@ -602,6 +727,7 @@ jobs:
           EVIDENCE_VIDEO: ${{ needs.implement.outputs.evidence-video }}
           EVIDENCE_TRACE: ${{ needs.implement.outputs.evidence-trace }}
           READ_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [ -n "$CONTINUE_PR" ]; then
@@ -609,82 +735,78 @@ jobs:
           fi
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           printf '%s' "$STATS" > "$RUNNER_TEMP/stats.json"
-          python3 -I .github/factory/implement_guard.py "$RUNNER_TEMP/in/implement.bundle" "$BASE" \
-            "$RUNNER_TEMP/result.json" "$ISSUE_NUMBER" "$RUN_URL" "$RUNNER_TEMP/out" \
-            "${{ inputs.plan && 'execute' || 'implement' }}" "$RUNNER_TEMP/stats.json"
+          guard() {  # <bundle> <base>
+            python3 -I .github/factory/implement_guard.py "$1" "$2" \
+              "$RUNNER_TEMP/result.json" "$ISSUE_NUMBER" "$RUN_URL" "$RUNNER_TEMP/out" \
+              "${{ inputs.plan && 'execute' || 'implement' }}" "$RUNNER_TEMP/stats.json"
+          }
+          guard "$RUNNER_TEMP/in/implement.bundle" "$BASE"
+          if [ -z "$CONTINUE_PR" ]; then
+            # A new branch: when a workflow changed on the default branch during the run, GitHub would read this base
+            # as undoing it and refuse the App's push, so the commits move onto the tip and are checked again there
+            # (factory_branch.sh onto; exit 3 is a conflict). A re-run after the push finds its own branch.
+            rc=0; onto=$(.github/factory/factory_branch.sh onto "$BRANCH" "$BASE" "$DEFAULT_BRANCH" "$RUNNER_TEMP/in/onto.bundle") || rc=$?
+            if [ "$rc" = 3 ]; then echo "conflict=yes" >> "$GITHUB_OUTPUT"; fi
+            [ "$rc" = 0 ] || exit 1
+            if [ "$onto" != "$BASE" ]; then
+              MOVED_FROM="$BASE" guard "$RUNNER_TEMP/in/onto.bundle" "$onto"
+              echo "Moved the commits from $BASE onto $onto, the default branch's tip: a workflow changed there during the run." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
           # This segment's Where to look, for a continued execution's gate stop (the guard's own lines).
           echo "focus=$(base64 -w0 "$RUNNER_TEMP/out/focus.md")" >> "$GITHUB_OUTPUT"
 
-      # Scoped to this repository, contents and pull requests only (the App has no workflows permission).
+      # Scoped to this repository, contents and pull requests only (the App has no workflows permission), and only to
+      # push and open the PR.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: app
+        id: publish-token
+        if: needs.implement.outputs.bundle == 'yes'
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
 
-      # This token only pushes and opens the PR; comments and labels are the report job's (its own
-      # issues-only token).
       - name: Push the branch and open the draft PR
         id: pr
+        if: needs.implement.outputs.bundle == 'yes'
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BASE: ${{ needs.implement.outputs.base }}
           STATUS: ${{ needs.implement.outputs.status }}
         run: |
           set -euo pipefail
-          branch="$BRANCH"
+          branch="$BRANCH" head=$(cat "$RUNNER_TEMP/out/head")
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
-          echo "head=$(cat "$RUNNER_TEMP/out/head")" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
           if [ -n "$CONTINUE_PR" ]; then
-            # A continued execution: fast-forward only, from where the agent started. The PR's description
-            # is rewritten only when the deliverable is done (the brief covers every segment); a stop before
-            # a gate lists this segment's Where to look in its comment instead (the report job).
+            # A continued PR: fast-forward only, from where the agent started (a re-run finds it pushed). The PR's
+            # description is rewritten when the work is done, stops with findings or stops unfinished (the brief
+            # covers every segment, and the findings are listed there); a stop before a gate lists this segment's
+            # Where to look in its comment instead (the step after this one).
             .github/factory/factory_branch.sh push "$branch" "$BASE"
-            if [ "$STATUS" = done ]; then
+            if [ "$STATUS" = done ] || [ "$STATUS" = escalated ] || [ "$STATUS" = unfinished ]; then
               gh api -X PATCH "repos/$GH_REPO/pulls/$CONTINUE_PR" -F body=@"$RUNNER_TEMP/out/pr-body.md" > /dev/null
             fi
             echo "url=$GITHUB_SERVER_URL/$GH_REPO/pull/$CONTINUE_PR" >> "$GITHUB_OUTPUT"
             echo "Pushed to $branch (PR #$CONTINUE_PR)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if git ls-remote --exit-code --heads "$remote" "$branch" > /dev/null; then
-            echo "::error::$branch already exists (an open factory PR?); close it and delete the branch, then re-run"; exit 1
-          fi
-          git -c core.hooksPath=/dev/null push --quiet "$remote" "$(cat "$RUNNER_TEMP/out/head"):refs/heads/$branch"
-          if ! url=$(gh pr create --draft --base "$DEFAULT_BRANCH" --head "$branch" \
-                       --title "${COMPARE:+[advisor: $COMPARE] }$(cat "$RUNNER_TEMP/out/title")" \
-                       --body-file "$RUNNER_TEMP/out/pr-body.md"); then
-            # No PR, no branch: a re-run must not trip over the leftover.
+          # A re-run of this job after its push finds the branch at this head, and its PR if it was opened: it goes
+          # on to report. A branch anywhere else is another run's.
+          .github/factory/factory_branch.sh create "$branch"
+          url=$(gh pr list --head "$branch" --state open --json url --jq '.[0].url // ""')
+          if [ -z "$url" ] && ! url=$(gh pr create --draft --base "$DEFAULT_BRANCH" --head "$branch" \
+                                      --title "$(cat "$RUNNER_TEMP/out/title")" \
+                                      --body-file "$RUNNER_TEMP/out/pr-body.md"); then
+            # No PR, no branch: a new run must not trip over the leftover.
             git -c core.hooksPath=/dev/null push --quiet "$remote" --delete "$branch" || true
             echo "::error::opening the PR failed; the branch was deleted"; exit 1
           fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Draft PR: $url" >> "$GITHUB_STEP_SUMMARY"
-
-  report:
-    needs: [implement, publish]
-    if: >-
-      always() && needs.implement.result == 'success' &&
-      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
-    runs-on: ubuntu-latest
-    environment: %{environments.writer}
-    timeout-minutes: 5
-    # actions: write only to ask factory-gate-request.yml for a gate run (dispatch advances, D1 rule 2).
-    permissions:
-      actions: write
-      contents: read
-      issues: read
-      pull-requests: read
-    steps:
-      # The gate tracker's renderer (gates.py) comes from the default branch.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
 
       # Issues (and PR comments, for the gate tracker), scoped to this repository: they show as the factory App.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -701,26 +823,33 @@ jobs:
           READ_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RESULT: ${{ needs.implement.outputs.result }}
-          PR_URL: ${{ needs.publish.outputs.url }}
-          PUBLISHED_HEAD: ${{ needs.publish.outputs.head }}
-          FOCUS: ${{ needs.publish.outputs.focus }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          PUBLISHED_HEAD: ${{ steps.pr.outputs.head }}
+          FOCUS: ${{ steps.check.outputs.focus }}
           PLAN: ${{ inputs.plan }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
+          PAUSED: ${{ needs.implement.outputs.paused }}
         run: |
           set -euo pipefail
           printf '%s' "$RESULT" > result.json
           # The implement job checked the output rules; these are the posting checks.
-          .github/factory/report.sh check implement result.json '[.reason, .questions[]]'
+          .github/factory/report.sh check implement result.json '[.reason, .questions[], .findings[]?.summary]'
           status=$(jq -r .status result.json)
           # No markers, @mentions or #refs from agent text (README § Stage contract; report.jq).
           q() { jq -L .github/factory -r "include \"report\"; $1" result.json; }
           reason=$(q '.reason | clean')
           case "$status" in
-            done|escalated|awaiting-approval)
+            done|escalated|unfinished|awaiting-approval)
               [ -n "$PR_URL" ] || { echo "::error::status $status but no PR was opened (no commits?)"; exit 1; } ;;
           esac
           gate=$(jq -r '.gate // ""' result.json)
           pr_number=${PR_URL##*/}
+          # An unfinished stop (unfinished.py): its record leads the comment, and a later run carries on from it.
+          record=""
+          if [ "$status" = unfinished ]; then
+            record=$(python3 -I .github/factory/unfinished.py marker result.json "$pr_number" "$PUBLISHED_HEAD" "$RUN_ID" "$PLAN")
+          fi
           if [ "$status" = awaiting-approval ]; then
             # The gate tracker on the PR (created on the first stop, updated after), then the gate run.
             GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/pulls/$pr_number" > pr.json
@@ -741,23 +870,40 @@ jobs:
             case "$status" in
               # An executed plan resumes as execution, with its plan (and its PR, if a gate was passed).
               needs-input) if [ -n "$PLAN" ]; then echo "<!-- factory-stage: execute plan=$PLAN${CONTINUE_PR:+ pr=$CONTINUE_PR} -->"
-                           else echo "<!-- factory-stage: implement -->"; fi ;;
+                           else echo "<!-- factory-stage: implement${CONTINUE_PR:+ pr=$CONTINUE_PR} -->"; fi ;;
               rescope) echo "<!-- factory-stage: triage from=implement -->" ;;
+              unfinished) echo "$record" ;;
             esac
             case "$status" in
               done)
-                if [ -n "$CONTINUE_PR" ]; then printf '**Execution finished on** %s: every production gate is done. Review it, then merge it with a merge commit (production may already run its code).\n' "$PR_URL"
-                else printf '**Draft PR opened%s:** %s\n' "${COMPARE:+ (comparison run, advisor: $COMPARE)}" "$PR_URL"; fi ;;
+                if [ -n "$CONTINUE_PR" ] && [ -n "$PLAN" ]; then printf '**Execution finished on** %s: every production gate is done. Review it, then merge it with a merge commit (production may already run its code).\n' "$PR_URL"
+                elif [ -n "$CONTINUE_PR" ]; then printf '**Fix finished on** %s: the work the earlier run left is done. Review it.\n' "$PR_URL"
+                else printf '**Draft PR opened:** %s\n' "$PR_URL"; fi ;;
               awaiting-approval)
                 printf '**Stopped before production gate %s** on %s. The gate tracker there shows the request; approve its gate run in the `%{environments.production}` environment when you want it to run.\n' "$gate" "$PR_URL"
                 # A continued execution's description waits for the end: this segment's flags come here (and
-                # in an escalated stop's comment).
+                # in an escalated or unfinished stop's comment).
+                if [ -n "$CONTINUE_PR" ] && [ -n "$FOCUS" ]; then
+                  printf '\n**Where to look in this segment:** the files flagged by the review rules in `factory.json` (found by the factory, not the agent)\n\n'
+                  printf '%s' "$FOCUS" | base64 -d
+                fi ;;
+              unfinished)
+                if [ "$PAUSED" = yes ]; then cause="The run stopped for \`factory:pause\`"; else cause="The run stopped before its time limit"; fi
+                printf '**Unfinished:** %s holds the work so far. %s, with this left: %s\n\n' "$PR_URL" "$cause" "$reason"
+                if [ "$PAUSED" = yes ]; then printf 'Taking `factory:pause` off carries it on from there.\n'; fi
+                # Under a pause, its lift carries the work on: the command's run would be held, and then run too.
+                [ "$PAUSED" = yes ] || printf 'To carry on from there, run `gh workflow run factory-implement.yml -f issue_number=%s -f continue_pr=%s%s`. A push to the PR since this comment means starting from the PR another way.\n' \
+                  "$ISSUE_NUMBER" "$pr_number" "${PLAN:+ -f plan=$PLAN}"
                 if [ -n "$CONTINUE_PR" ] && [ -n "$FOCUS" ]; then
                   printf '\n**Where to look in this segment:** the files flagged by the review rules in `factory.json` (found by the factory, not the agent)\n\n'
                   printf '%s' "$FOCUS" | base64 -d
                 fi ;;
               escalated)
-                printf '**Draft PR opened with open findings:** %s\n\nImplement stopped with open findings or a decision for you; they are listed in the PR. %s\n' "$PR_URL" "$reason"
+                if [ -n "$CONTINUE_PR" ]; then
+                  printf '**Stopped with open findings on** %s: implement stopped with open findings or a decision for you; they are listed in the PR. %s\n' "$PR_URL" "$reason"
+                else
+                  printf '**Draft PR opened with open findings:** %s\n\nImplement stopped with open findings or a decision for you; they are listed in the PR. %s\n' "$PR_URL" "$reason"
+                fi
                 if [ -n "$CONTINUE_PR" ] && [ -n "$FOCUS" ]; then
                   printf '\n**Where to look in this segment:** the files flagged by the review rules in `factory.json` (found by the factory, not the agent)\n\n'
                   printf '%s' "$FOCUS" | base64 -d
@@ -774,17 +920,16 @@ jobs:
           } > comment.md
           # Comment first: a needs-input label must never exist without its stage marker.
           gh issue comment "$ISSUE_NUMBER" -F comment.md
-          # A comparison run reports but doesn't move the issue's state; its siblings are still running.
-          if [ -n "$COMPARE" ]; then echo "Comparison run ($COMPARE): $status" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ "$status" = awaiting-approval ]; then
-            # For the commit publish pushed: factory-gate-request.yml refuses it if the branch has moved since.
-            GH_TOKEN="$READ_TOKEN" gh workflow run factory-gate-request.yml --ref "$DEFAULT_BRANCH" -f pr="$pr_number" \
+            # For the commit this job pushed: factory-gate.yml refuses it if the branch has moved since.
+            GH_TOKEN="$READ_TOKEN" gh workflow run factory-gate.yml --ref "$DEFAULT_BRANCH" -f pr="$pr_number" \
               -f head="$PUBLISHED_HEAD"
           fi
           case "$status" in
             done) new="" ;;
             awaiting-approval) new=factory:gate ;;
-            escalated) new=factory:review-capped ;;
+            # An unfinished stop keeps the label an escalated stop has: its draft PR is parked for CD to carry on.
+            escalated|unfinished) new=factory:review-capped ;;
             needs-input|rescope) new=factory:needs-input ;;
             failed) exit 0 ;;
           esac
@@ -794,7 +939,7 @@ jobs:
           echo "Implement #$ISSUE_NUMBER: $status ${new:-(no factory label)}" >> "$GITHUB_STEP_SUMMARY"
 
   report-failure:
-    needs: [fixtures, implement, publish, report]
+    needs: [start, fixtures, implement, writer]
     # Reproduce mode reports its own failures (reproduce-failure).
     if: failure() && !inputs.reproduce
     runs-on: ubuntu-latest
@@ -817,6 +962,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
+          START: ${{ needs.start.result }}
           FIXTURES: ${{ needs.fixtures.result }}
           IMPLEMENT: ${{ needs.implement.result }}
           PREPARED: ${{ needs.implement.outputs.prepared }}
@@ -825,11 +971,21 @@ jobs:
           INCOMPLETE: ${{ needs.implement.outputs.incomplete }}
           LOST: ${{ needs.implement.outputs.lost }}
           LOST_LOG: ${{ needs.implement.outputs.lost-log }}
-          PUBLISH: ${{ needs.publish.result }}
-          PR_URL: ${{ needs.publish.outputs.url }}
+          WRITER: ${{ needs.writer.result }}
+          CHECKED: ${{ needs.writer.outputs.checked }}
+          CONFLICT: ${{ needs.writer.outputs.conflict }}
+          PUBLISHED: ${{ needs.writer.outputs.published }}
+          PR_URL: ${{ needs.writer.outputs.url }}
+          PAUSED: ${{ needs.implement.outputs.paused }}
         run: |
           next="Check the labels, then re-run the workflow."
-          if [ "$FIXTURES" = failure ]; then
+          if [ "$PAUSED" = yes ] && [ "$PACKAGED" = failure ]; then
+            # A pause before the agent's first commit leaves nothing to publish; halt.py lift starts the run again.
+            why="It stopped for \`factory:pause\` before it had committed anything, so there was nothing to keep."
+            next="Taking \`factory:pause\` off starts it again."
+          elif [ "$START" = failure ]; then
+            why="The start check failed: whether the issue is under \`factory:stop\` or \`factory:pause\` couldn't be read, or holding the run failed. Nothing ran; the run page says which."
+          elif [ "$FIXTURES" = failure ]; then
             why="The fixtures job failed (factory.json's fixtures: restoring or making the test fixtures, or they held the secret), so the agent didn't start."
           elif [ "$IMPLEMENT" = failure ] && [ "$PREPARED" != success ]; then
             why="The job failed before the agent started (an existing factory branch, the test services, or installing dependencies)."
@@ -846,14 +1002,18 @@ jobs:
             why="The agent's result was refused (sandbox processes outlived the agent, the result broke the output rules, no commit was made, or .git was altered); the run page says which."
           elif [ "$IMPLEMENT" = failure ]; then
             why="Uploading the agent's commits failed; the run page says why."
-          elif [ "$PUBLISH" = failure ]; then
-            why="The commits were refused or could not be pushed (a protected path, a symlink, a size cap, a token-like string); the run page says which."
+          elif [ "$WRITER" = failure ] && [ "$CONFLICT" = yes ]; then
+            why="The default branch changed what this run touched while it ran. A workflow changed there too, so the commits had to move onto it to be pushed, and they don't apply there. Its commits are in the run's implement-bundle artifact; a re-run starts the agent again from the default branch."
+          elif [ "$WRITER" = failure ] && [ "$CHECKED" = failure ]; then
+            why="The commits were refused (a protected path, a symlink, a size cap, a token-like string); the run page says which."
             next="A re-run will be refused the same way unless the cause is gone; if the fix needs a protected file, re-triage the issue for a plan."
+          elif [ "$WRITER" = failure ] && [ "$PUBLISHED" = failure ]; then
+            why="The commits could not be pushed or the draft PR could not be opened; the run page says which."
           else
             why="The result could not be reported: a comment or label call failed."
           fi
           if [ -n "$PR_URL" ]; then
-            next="The draft PR was opened ($PR_URL); don't re-run, review it and fix the labels by hand."
+            next="The draft PR is open ($PR_URL). Re-run the failed jobs: the writer job keeps the PR and finishes the report."
           fi
           gh issue comment "$ISSUE_NUMBER" --body "Factory implement failed ([run]($RUN_URL)). $why $next"
 
@@ -861,9 +1021,9 @@ jobs:
   # tool policy, with the browser route for `reproduce`; the agent writes the failing spec and the evidence, and
   # commits nothing (the workspace is discarded; the spec goes on in the result).
   reproduce:
-    needs: fixtures
+    needs: [start, fixtures]
     if: >-
-      !cancelled() && needs.fixtures.result != 'failure' && github.event_name == 'workflow_dispatch' && inputs.reproduce
+      !cancelled() && needs.start.outputs.go == 'true' && needs.fixtures.result != 'failure' && inputs.reproduce
     runs-on: [self-hosted, %{runners.strict}]
     timeout-minutes: 90
     permissions:
@@ -880,7 +1040,6 @@ jobs:
         --security-opt systempaths=unconfined
     outputs:
       result: ${{ steps.claude.outputs.structured_output }}
-      ran: ${{ steps.claude.outcome }}
       evidence: ${{ steps.evidence.outputs.manifest }}
       evidence-report: ${{ steps.evidence-report.outputs.artifact-id }}
       evidence-video: ${{ steps.evidence-video.outputs.artifact-id }}

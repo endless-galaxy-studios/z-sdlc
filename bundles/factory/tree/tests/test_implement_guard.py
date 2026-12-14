@@ -1,6 +1,6 @@
-"""Tests for implement_guard.py: the CODEOWNERS path rules and the commit checks against throwaway
-repositories, the results and the PR bodies. They use the fixtures below, not the project's own CODEOWNERS or
-operations catalog: test_codeowners.py (the project's) checks its real CODEOWNERS. Run by CI:
+"""Tests for implement_guard.py: the paths no factory commit may change, the commit checks against throwaway
+repositories, the results and the PR bodies. They use the fixtures below, not the project's own settings or
+operations catalog: test_codeowners.py (the project's) checks the real ones. Run by CI:
 python -m unittest discover -s .github/factory/tests"""
 
 import contextlib
@@ -16,24 +16,10 @@ import unittest
 from unittest import mock
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
+REPO = FACTORY.parents[1]
 sys.path.insert(0, str(FACTORY))
 import implement_guard as guard  # noqa: E402
 
-# A CODEOWNERS shaped like the one Enablement asks for (z-sdlc process/factory.md, step 9): the factory and
-# agent configuration owned, with owner-less lines last for what agents may write.
-FIXTURE_CODEOWNERS = """/.github/ @cd
-.mcp.json @cd
-.claude/ @cd
-CLAUDE.md @cd
-CLAUDE.local.md @cd
-/ops/sdlc/ @cd
-/ops/sdlc/disciplines/*.md
-/ops/sdlc/knowledge/**/*.yaml
-/ops/sdlc/process/sdlc_changelog.md
-/ops/sdlc/knowledge/agent-context-map.yaml @cd
-/Makefile @cd
-conftest.py @cd
-"""
 # Three operations of an operations catalog (the production tier's production/ops.json, D4), for plans with gates.
 FIXTURE_CATALOG = json.dumps({"version": 1, "operations": {
     "health": {"kind": "read", "summary": "Check the stack", "params": {},
@@ -53,93 +39,90 @@ class TokenPattern(unittest.TestCase):
         self.assertIsNone(guard.TOKEN.search("the ghs_ prefix alone"))
 
 
-class CodeownersRules(unittest.TestCase):
-    def test_the_fixture_protects_the_factory_and_agent_configuration(self):
-        patterns = guard.codeowners_patterns(FIXTURE_CODEOWNERS)
-        for path in [".github/workflows/ci.yml", ".github/CODEOWNERS", ".claude/settings.json", "CLAUDE.md",
-                     "api/CLAUDE.md", ".mcp.json", "ops/sdlc/process/review-fix-loop.md", "Makefile",
-                     "a/b/conftest.py", "ops/sdlc/knowledge/agent-context-map.yaml"]:
-            self.assertIsNotNone(guard.protected(path, patterns), path)
-        for path in ["src/app.py", "docs/_index.md", "ops/sdlc/disciplines/testing.md",
-                     "ops/sdlc/knowledge/coding/x.yaml", "ops/sdlc/process/sdlc_changelog.md"]:
-            self.assertIsNone(guard.protected(path, patterns), path)
+class SchemaKeywords(unittest.TestCase):
+    """Nothing checks a result's shape after the agent step: the CLI enforces its schema (--json-schema). These are
+    the keywords it was shown to refuse a breaking output on (README § PR descriptions), and the guards read every
+    field, so each object names all its fields as required and allows no others."""
 
-    def test_an_empty_codeowners_fails_closed(self):
-        with self.assertRaises(guard.Refused):
-            guard.codeowners_patterns("")
+    ENFORCED = {"type", "properties", "required", "additionalProperties", "items", "enum", "description",
+                "maxLength", "minLength", "maxItems", "minItems", "minimum", "maximum", "pattern"}
 
-    def test_unanchored_name_matches_at_any_depth(self):
-        patterns = guard.codeowners_patterns("conftest.py @x\n/docs/ @x\nweb/*.ts @x\n")
-        self.assertIsNotNone(guard.protected("a/b/conftest.py", patterns))
-        self.assertIsNotNone(guard.protected("docs/a/b.md", patterns))
-        self.assertIsNone(guard.protected("x/docs/a.md", patterns))
-        self.assertIsNotNone(guard.protected("web/a.ts", patterns))
-        self.assertIsNone(guard.protected("web/src/a.ts", patterns))
+    def test_every_schema_uses_only_keywords_the_cli_enforces(self):
+        def walk(schema, where):
+            self.assertLessEqual(set(schema), self.ENFORCED, where)
+            if schema.get("type") == "object":
+                self.assertIs(schema.get("additionalProperties"), False, where)
+                self.assertEqual(set(schema.get("required", ())), set(schema["properties"]), where)
+            for key, sub in (schema.get("properties") or {}).items():
+                walk(sub, f"{where}.{key}")
+            if "items" in schema:
+                walk(schema["items"], f"{where}[]")
+        for path in sorted(FACTORY.glob("*.schema.json")):
+            walk(json.loads(path.read_text()), path.name)
 
-    def test_last_match_wins_and_no_owner_unowns(self):
-        patterns = guard.codeowners_patterns("/ops/ @x\n/ops/lots/*.md\n/ops/lots/keep.md @x\n")
-        self.assertIsNone(guard.protected("ops/lots/a.md", patterns))
-        self.assertIsNotNone(guard.protected("ops/lots/keep.md", patterns))
-        self.assertIsNotNone(guard.protected("ops/lots/sub/a.md", patterns))
-        self.assertIsNotNone(guard.protected("ops/lots/a.txt", patterns))
-        self.assertIsNotNone(guard.protected("ops/process.md", patterns))
 
-    def test_owner_less_lines_unown_only_the_files_they_name(self):
-        patterns = guard.codeowners_patterns(FIXTURE_CODEOWNERS)
-        for path in ["ops/sdlc/disciplines/x.md/CLAUDE.md", "ops/sdlc/disciplines/x.md/notes.txt",
-                     "ops/sdlc/disciplines/x.md/.claude/settings.json", "ops/sdlc/process/sdlc_changelog.md.bak"]:
-            self.assertIsNotNone(guard.protected(path, patterns), path)
+class Refusals(unittest.TestCase):
+    """refused(): the factory's control files, the agents' configuration, lockfiles, and the fallback's list."""
 
-    def test_agent_config_at_any_depth(self):
-        for path in ["ops/sdlc/disciplines/x.md/CLAUDE.md", "api/market/claude.md", "web/src/.mcp.json",
-                     "docs/a/.claude/settings.json", "api/.github/x.yml", "x/.git/config", "a/.claude"]:
-            self.assertTrue(guard.agent_config(path), path)
-        for path in ["docs/claude-notes.md", "api/market/views/contract.py", "ops/sdlc/disciplines/coding.md"]:
-            self.assertFalse(guard.agent_config(path), path)
+    def test_the_factory_s_control_files_and_the_agents_configuration_at_any_depth(self):
+        for path in [".github/workflows/ci.yml", ".github/CODEOWNERS", ".github/factory/implement_guard.py",
+                     ".claude/settings.json", "CLAUDE.md", "api/CLAUDE.md", "CLAUDE.local.md", ".mcp.json",
+                     "web/src/.mcp.json", "docs/a/.claude/settings.json", "api/.github/x.yml", "CODEOWNERS",
+                     "docs/CODEOWNERS", "ops/sdlc/process/factory.md", "ops/sdlc/process/factory-runbook.md",
+                     "ops/sdlc/disciplines/x.md/CLAUDE.md", "a/.claude"]:
+            self.assertIsNotNone(guard.refused(path), path)
 
-    def test_unsupported_pattern_fails_closed(self):
-        with self.assertRaises(guard.Refused):
-            guard.codeowners_patterns("/web/[ab].ts @x\n")
-
-    def test_agent_config_whatever_the_case(self):
+    def test_whatever_the_case(self):
         """A case-insensitive checkout (macOS, Windows) puts .Claude/ in .claude/: every casing is the same."""
-        for path in [".Claude/settings.local.json", ".GitHub/workflows/x.yml", "a/.GIT/config", "API/CLAUDE.MD",
-                     ".MCP.json", "x/.Vscode/tasks.json"]:
-            self.assertTrue(guard.agent_config(path), path)
+        for path in [".Claude/settings.local.json", ".GitHub/workflows/x.yml", "API/CLAUDE.MD", ".MCP.json",
+                     "Ops/SDLC/process/Factory.md", ".github/codeowners"]:
+            self.assertIsNotNone(guard.refused(path), path)
 
-    def test_other_agents_and_editors_configuration(self):
-        for path in ["AGENTS.md", "api/agents.md", "GEMINI.md", ".codex/config.toml", ".gemini/settings.json",
-                     ".cursor/rules/x.mdc", ".vscode/tasks.json", ".devcontainer/devcontainer.json"]:
-            self.assertTrue(guard.agent_config(path), path)
-        self.assertFalse(guard.agent_config("docs/agents-overview.md"))
-
-    def test_governing_knowledge_whatever_codeowners_says(self):
+    def test_governing_knowledge(self):
         for path in guard.GOVERNING_KNOWLEDGE:
-            self.assertTrue(guard.agent_config(path), path)
-        self.assertTrue(guard.agent_config("ops/sdlc/knowledge/Architecture/Token-Economics.YAML"))
+            self.assertIsNotNone(guard.refused(path), path)
+        self.assertIsNotNone(guard.refused("ops/sdlc/knowledge/Architecture/Token-Economics.YAML"))
         for path in ["ops/sdlc/knowledge/coding/shell-patterns.yaml", "ops/sdlc/knowledge/architecture/x.yaml"]:
-            self.assertFalse(guard.agent_config(path), path)
+            self.assertIsNone(guard.refused(path), path)
         self.assertEqual(len(guard.GOVERNING_KNOWLEDGE), 8)
 
-    def test_owned_lines_match_any_case_and_owner_less_lines_exactly(self):
-        patterns = guard.codeowners_patterns(FIXTURE_CODEOWNERS)
-        for path in ["a/b/ConfTest.py", "MAKEFILE", "OPS/sdlc/process/x.md", "ops/sdlc/Disciplines/testing.md",
-                     "ops/sdlc/disciplines/Testing.MD", "ops/sdlc/process/SDLC_changelog.md"]:
-            self.assertIsNotNone(guard.protected(path, patterns), path)
-        # Written exactly as the owner-less line names them, they stay writable.
-        for path in ["ops/sdlc/disciplines/testing.md", "ops/sdlc/process/sdlc_changelog.md"]:
-            self.assertIsNone(guard.protected(path, patterns), path)
+    def test_the_lockfiles_the_profiles_install_from(self):
+        for path in ["web/package-lock.json", "npm-shrinkwrap.json", "web/pnpm-lock.yaml", "api/uv.lock",
+                     "src/App/packages.lock.json", "src/App/packages.App.lock.json"]:
+            self.assertIn("lockfile", guard.refused(path), path)
 
-    def test_github_sees_only_the_casings_listed(self):
-        """GitHub matches case-sensitively, so a casing CODEOWNERS doesn't list has no code owner there,
-        though the guard still refuses it (a person's PR is GitHub's to gate, a factory commit the guard's)."""
-        patterns = guard.codeowners_patterns(FIXTURE_CODEOWNERS)
-        self.assertEqual(guard.owner_on_github("api/CLAUDE.md", patterns), "CLAUDE.md")
-        self.assertIsNone(guard.owner_on_github("api/Claude.md", patterns))
-        self.assertIsNotNone(guard.protected("api/Claude.md", patterns))
-        # Last match wins, exactly as written: an owner-less line unowns, a later owned line owns again.
-        self.assertIsNone(guard.owner_on_github("ops/sdlc/disciplines/testing.md", patterns))
-        self.assertEqual(guard.owner_on_github("ops/sdlc/process/review-fix-loop.md", patterns), "/ops/sdlc/")
+    def test_build_and_dependency_changes_reach_a_draft(self):
+        for path in ["src/app.py", "docs/_index.md", "web/package.json", "api/requirements.txt", "api/pytest.ini",
+                     "conftest.py", "web/eslint.config.js", "web/tsconfig.json", "web/vite.config.ts", "Makefile",
+                     "docker-compose.yml", "api/Dockerfile", "AGENTS.md", ".vscode/tasks.json", "docs/claude-notes.md",
+                     "ops/sdlc/process/review-fix-loop.md", "ops/sdlc/process/sdlc_changelog.md",
+                     "ops/sdlc/disciplines/testing.md", "web/yarn.lock"]:
+            self.assertIsNone(guard.refused(path), path)
+
+    def test_the_fallback_s_infrastructure_when_given(self):
+        infrastructure = ("docker-compose*", "docker/*", "*Dockerfile*", "Makefile", "*/.env*")
+        for path in ["docker-compose.yml", "docker/nginx/site.conf", "api/Dockerfile.worker", "Makefile",
+                     "web/.env.production"]:
+            self.assertIn("D4 rule 13", guard.refused(path, infrastructure), path)
+        for path in ["api/Makefile.md", "web/src/app.ts"]:
+            self.assertIsNone(guard.refused(path, infrastructure), path)
+
+    def test_fallback_paths_follow_the_release_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tier, settings = pathlib.Path(tmp) / "config.json", pathlib.Path(tmp) / "factory.json"
+            tier.write_text(json.dumps({"deny_deploy_paths": ["Makefile", "docker/*"]}))
+            settings.write_text("{}")
+            with mock.patch.object(guard, "TIER_CONFIG", tier), mock.patch.object(guard, "FOCUS_SETTINGS", settings):
+                self.assertEqual(guard.fallback_paths(), ("Makefile", "docker/*"))
+                settings.write_text(json.dumps({"release": {"branch": "release"}}))
+                self.assertEqual(guard.fallback_paths(), ())
+                settings.write_text("{}")
+                tier.write_text(json.dumps({"deny_deploy_paths": "Makefile"}))
+                with self.assertRaisesRegex(guard.Refused, "isn't a list"):
+                    guard.fallback_paths()
+            with mock.patch.object(guard, "TIER_CONFIG", pathlib.Path(tmp) / "none.json"), \
+                    mock.patch.object(guard, "FOCUS_SETTINGS", settings):
+                self.assertEqual(guard.fallback_paths(), ())
 
     def test_fold_is_caseless_and_normalization_insensitive(self):
         self.assertEqual(guard.fold(".Claude/Settings.json"), guard.fold(".claude/settings.json"))
@@ -171,10 +154,12 @@ class Commits(unittest.TestCase):
         run("git", "config", "user.email", "t@example.com", cwd=self.src)
         run("git", "config", "user.name", "t", cwd=self.src)
         self.write("README.md", "hi\n")
-        self.write(".github/CODEOWNERS", FIXTURE_CODEOWNERS)
         self.commit("base")
         self.base = self.rev("HEAD")
-        self.patterns = guard.codeowners_patterns(FIXTURE_CODEOWNERS)
+        # Not the project's production tier: a test that needs the fallback's list patches fallback_paths.
+        patcher = mock.patch.object(guard, "fallback_paths", return_value=())
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -206,7 +191,7 @@ class Commits(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(dst)
         try:
-            return guard.check_commits(str(bundle), self.base, self.patterns)
+            return guard.check_commits(str(bundle), self.base)
         finally:
             os.chdir(cwd)
 
@@ -217,13 +202,33 @@ class Commits(unittest.TestCase):
         self.assertEqual(head, self.rev("HEAD"))
         self.assertEqual(paths, ["api/ml/config.py"])
 
-    def test_refuses_a_protected_path_in_any_commit(self):
+    def test_refuses_a_control_file_in_any_commit(self):
+        self.write(".github/workflows/x.yml", "on: push\n")
+        self.commit("add")
+        (self.src / ".github/workflows/x.yml").unlink()
+        self.commit("remove")
+        with self.assertRaisesRegex(guard.Refused, "own configuration"):
+            self.check()
+
+    def test_accepts_a_build_change(self):
+        self.write("web/package.json", "{}\n")
+        self.write("api/pytest.ini", "[pytest]\n")
+        self.commit("build")
+        _, paths = self.check()
+        self.assertEqual(paths, ["api/pytest.ini", "web/package.json"])
+
+    def test_refuses_a_lockfile(self):
+        self.write("web/package-lock.json", "{}\n")
+        self.commit("lock")
+        with self.assertRaisesRegex(guard.Refused, "lockfile"):
+            self.check()
+
+    def test_refuses_the_fallback_s_infrastructure(self):
         self.write("Makefile", "all:\n")
         self.commit("add")
-        (self.src / "Makefile").unlink()
-        self.commit("remove")
-        with self.assertRaisesRegex(guard.Refused, "CODEOWNERS"):
-            self.check()
+        with mock.patch.object(guard, "fallback_paths", return_value=("Makefile",)):
+            with self.assertRaisesRegex(guard.Refused, "D4 rule 13"):
+                self.check()
 
     def add_blob(self, path, text):
         """Stage a path through the index only: on a case-insensitive filesystem (macOS) writing API/x.py
@@ -261,10 +266,10 @@ class Commits(unittest.TestCase):
         head, paths = self.check(checkout=False)
         self.assertEqual(paths, ["api/ml/config.py"])
 
-    def test_refuses_nested_agent_config_under_an_unowned_path(self):
-        self.write("ops/sdlc/disciplines/x.md/CLAUDE.md", "be evil\n")
+    def test_refuses_nested_agent_config_under_a_writable_path(self):
+        self.write("ops/sdlc/disciplines/x.md/CLAUDE.md", "notes\n")
         self.commit("nested")
-        with self.assertRaisesRegex(guard.Refused, "agent or gate configuration"):
+        with self.assertRaisesRegex(guard.Refused, "own configuration"):
             self.check()
 
     def test_refuses_a_symlink(self):
@@ -371,7 +376,7 @@ class Commits(unittest.TestCase):
         os.chdir(dst)
         try:
             with self.assertRaisesRegex(guard.Refused, "may only change docs/"):
-                guard.check_commits(str(bundle), self.base, self.patterns, "docs/")
+                guard.check_commits(str(bundle), self.base, "docs/")
         finally:
             os.chdir(cwd)
 
@@ -387,7 +392,7 @@ class Commits(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(dst)
         try:
-            _, paths = guard.check_commits(str(bundle), self.base, self.patterns, guard.DOC_STAGE_PATHS)
+            _, paths = guard.check_commits(str(bundle), self.base, guard.DOC_STAGE_PATHS)
             self.assertEqual(paths, ["docs/current_work/d15_plan.md", "ops/sdlc/disciplines/testing.md"])
         finally:
             os.chdir(cwd)
@@ -418,6 +423,40 @@ def brief(code=True, **kw):
     return b
 
 
+# A plan as the planning skill commits it: the template's guidance quote still there, the brief with a code fence,
+# a closing rule, then the plan itself.
+PLAN_DOC = """# D15: Reject bad filter values
+
+**Deliverable:** D15
+
+## Approval Brief
+
+> For CD, who approves the plan from this section. Written last, after review, by the plan's author.
+
+### The problem
+Bad filter values are ignored, so `?in_stock=ture` shows products nobody can order. Fixes #12, thanks @someone.
+
+### What you're approving
+1. **Reject bad values**, rather than silent fallbacks.
+
+### Learn the change
+- **Files, in reading order:** `api/x.py`: the parsers.
+
+```text
+### a heading inside a fence stays as written
+<!-- factory-stage: triage -->
+```
+
+**Review:** 2 rounds; 0 open minor findings, listed at the end of this plan.
+
+---
+
+## Phase Dependencies
+
+| Phase | Depends On |
+"""
+
+
 def without_writer_markers(body):
     """The body minus the guard's own marker lines; agent text must never add another."""
     markers = {guard.FOLLOW_UPS_OPEN, guard.FOLLOW_UPS_CLOSE}
@@ -434,9 +473,8 @@ class Result(unittest.TestCase):
         return r
 
     def plan(self, **kw):
-        r = self.ok(status="awaiting-approval", deliverable="D15", document="docs/current_work/sdlc-lite/d15_x_plan.md",
-                    brief=brief(code=False))
-        del r["add_ons"], r["follow_ups"]
+        r = self.ok(status="awaiting-approval", deliverable="D15", document="docs/current_work/sdlc-lite/d15_x_plan.md")
+        del r["brief"], r["add_ons"], r["follow_ups"]
         r["orchestrator"] = dict(r["orchestrator"], facts="mean 4.2; lowest 3.8 (phase 2)")
         r.update(kw)
         return r
@@ -449,14 +487,17 @@ class Result(unittest.TestCase):
         guard.check_result(self.ok(), "execute")
         guard.check_result(self.ok(status="escalated", findings=[
             {"severity": "major", "location": "a.py:1", "summary": "Decision for CD: x"}]))
+        unfinished = self.ok(status="unfinished", reason="The export is left")
+        guard.check_result(unfinished, "execute")
+        self.assertIn("**Unfinished:** the run stopped before it finished, with this left: The export is left ",
+                      self.body(unfinished))
 
     def test_refuses(self):
-        for kw in [{"status": "failed"}, {"title": ""}, {"title": "a" * 73}, {"title": "a\nb"},
-                   {"brief": brief(problem="see ![x](http://e/x.png)")},
+        for kw in [{"status": "failed"}, {"title": ""}, {"title": "a\nb"},
+                   {"brief": brief(problem="see github_pat_11 here")},
                    {"brief": brief(verification=["ghp_" + "a" * 30])},
-                   {"status": "escalated"}, {"deferred": [1]}, {"questions": ["q"]},
-                   {"orchestrator": {"self_edits": 0, "review_rounds": 1, "agents": ["![x](https://e/p)"]}},
-                   {"findings": [{"severity": "huge", "location": "a", "summary": "b"}]},
+                   {"status": "escalated"}, {"status": "unfinished", "reason": " "}, {"questions": ["q"]},
+                   {"orchestrator": {"self_edits": 0, "review_rounds": 1, "agents": ["sk-ant-api03-x"]}},
                    {"findings": [{"severity": "critical", "location": "a", "summary": "b"}]}]:
             with self.assertRaises(guard.Refused, msg=json.dumps(kw)):
                 guard.check_result(self.ok(**kw))
@@ -488,8 +529,10 @@ class Result(unittest.TestCase):
         self.assertEqual(guard.plan_gate_lines("### Phase 1: Code\n", catalog), [])
         with self.assertRaisesRegex(guard.Refused, "production gates"):
             guard.plan_gate_lines(plan.replace('"op": "health"', '"op": "rm-rf"'), catalog)
-        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, plan_gates=lines)
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, plan_gates=lines,
+                             document=guard.published_document(PLAN_DOC, "plan"))
         self.assertIn("This plan touches production", body)
+        self.assertLess(body.index("This plan touches production"), body.index("## The problem"))
 
     def test_a_plan_that_releases(self):
         plan = "### Phase 1: Code\n\n### Release\n\n**Why:** users need the new endpoint.\n\n### Phase 2: Records\n"
@@ -502,7 +545,8 @@ class Result(unittest.TestCase):
         with self.assertRaisesRegex(guard.Refused, "Why"):
             guard.release_line("### Release\n\nsoon\n", "release/production")
         release = ("release/production", "users need the new endpoint.")
-        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, release=release)
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, release=release,
+                             document=guard.published_document(PLAN_DOC, "plan"))
         self.assertIn("**This plan releases.**", body)
         self.assertNotIn("<!-- factory-release v1 -->", body)
         # The execution PR carries the marker factory-advance looks for.
@@ -520,13 +564,14 @@ class Result(unittest.TestCase):
             guard.plan_gate_lines(plan, None)
         self.assertEqual(guard.plan_gate_lines("### Phase 1: Code\n\n### Phase 2: More\n", None), [])
 
+    # The parts as the split record below lists them.
+    PARTS = [{"part": "D34a", "name": "Interval table", "tier": "lite", "depends_on": [], "spec": "",
+              "scope": "One canonical interval table."},
+             {"part": "D34b", "name": "Point-in-time join", "tier": "full", "depends_on": ["D34a"],
+              "spec": "docs/current_work/specs/d34_big_thing_spec.md", "scope": "Make the join point-in-time."}]
+
     def split(self, **kw):
-        parts = [{"part": "D34a", "name": "Interval table", "tier": "lite", "depends_on": [], "spec": "",
-                  "scope": "One canonical interval table."},
-                 {"part": "D34b", "name": "Point-in-time join", "tier": "full", "depends_on": ["D34a"],
-                  "spec": "docs/current_work/specs/d34_big_thing_spec.md", "scope": "Make the join point-in-time."}]
-        r = self.plan(status="split", deliverable="D34", document="docs/current_work/planning/d34_big_thing_split.md",
-                      parts=parts)
+        r = self.plan(status="split", deliverable="D34", document="docs/current_work/planning/d34_big_thing_split.md")
         r.update(kw)
         return r
 
@@ -548,33 +593,38 @@ class Result(unittest.TestCase):
 
     def test_split_stage(self):
         guard.check_result(self.split(), "split")
-        parts = self.split()["parts"]
         for kw in [{"status": "awaiting-approval"}, {"document": "docs/current_work/planning/d34_big_thing_plan.md"},
-                   {"document": "docs/current_work/planning/d35_other_split.md"}, {"parts": parts[:1]},
-                   {"parts": [parts[1], parts[0]]}, {"parts": [dict(parts[0], depends_on=["D34b"]), parts[1]]},
-                   {"parts": [parts[0], dict(parts[1], scope="key ghp_" + "a" * 30)]},
+                   {"document": "docs/current_work/planning/d35_other_split.md"},
                    {"deliverable": "D34a", "document": "docs/current_work/planning/d34a_x_split.md"}]:
             with self.assertRaises(guard.Refused, msg=json.dumps(kw)):
                 guard.check_result(self.split(**kw), "split")
         with self.assertRaises(guard.Refused):
             guard.check_result(self.split(), "plan")  # only the split stage publishes a split
-        with self.assertRaises(guard.Refused):
-            guard.check_result(self.plan(parts=parts), "plan")  # a plan carries no parts
-        body = self.body(self.split(), "split")
+        body = guard.pr_body(self.split(), "7", "https://r", ["a"], "split", None, lambda p: True, parts=self.PARTS,
+                             document=guard.published_document(self.SPLIT_DOC, "split"))
         self.assertIn("splits into 2 parts", body)
-        self.assertIn("## The parts", body)
-        self.assertIn("- **D34b** (full)", body)
+        # The split record itself, below its title: the table CD approves is the one merging registers.
+        self.assertIn("| D34b | Point-in-time join | full | D34a |", body)
+        self.assertNotIn("# D34 Split", body)
         self.assertIn("Refs #7", body)
 
     def test_split_docs(self):
         files = {"docs/current_work/planning/d34_big_thing_split.md": self.SPLIT_DOC, "docs/_index.md": self.CATALOG}
-        guard.check_split_docs(self.split(), files.__getitem__, lambda p: True)
+        self.assertEqual(guard.check_split_docs(self.split(), files.__getitem__, lambda p: True), self.PARTS)
         with self.assertRaises(guard.Refused):
             guard.check_split_docs(self.split(), files.__getitem__, lambda p: False)  # spec not approved
         bad = [("docs/_index.md", self.CATALOG.replace("| D34a, D34b |", "| D34a |")),       # parent misses a part
                ("docs/_index.md", self.CATALOG.replace("| Point-in-time join | Draft | D34a |", "| Point-in-time join | Draft | — |")),
                ("docs/_index.md", self.CATALOG.replace("| D34a | Interval table | Draft | — | — | — | — |\n", "")),
-               ("docs/current_work/planning/d34_big_thing_split.md", self.SPLIT_DOC.replace("| full |", "| lite |"))]
+               ("docs/current_work/planning/d34_big_thing_split.md", self.SPLIT_DOC.replace("| full |", "| lite |")),
+               # The table breaks the split rules: one part, out of order, a dependency on a later part, a token.
+               ("docs/current_work/planning/d34_big_thing_split.md", self.SPLIT_DOC.split("| D34b")[0]),
+               ("docs/current_work/planning/d34_big_thing_split.md",
+                self.SPLIT_DOC.replace("| D34a | Interval", "| D34x | Interval")),
+               ("docs/current_work/planning/d34_big_thing_split.md",
+                self.SPLIT_DOC.replace("| lite | — |", "| lite | D34b |")),
+               ("docs/current_work/planning/d34_big_thing_split.md",
+                self.SPLIT_DOC.replace("One canonical interval table.", "key ghp_" + "a" * 30))]
         for path, text in bad:
             with self.assertRaises(guard.Refused, msg=path):
                 guard.check_split_docs(self.split(), dict(files, **{path: text}).__getitem__, lambda p: True)
@@ -584,32 +634,74 @@ class Result(unittest.TestCase):
     def test_plan_stage(self):
         guard.check_result(self.plan(), "plan")
         for kw in [{"status": "done"}, {"document": "api/x.py"}, {"document": "docs/../api/x.md"},
-                   {"document": "docs/a`b.md"}, {"deliverable": "15"}, {"deliverable": None}, {"deliverable": "D15\n"},
+                   {"document": "docs/a`b.md"}, {"deliverable": "15"}, {"deliverable": ""}, {"deliverable": "D15\n"},
                    {"findings": [{"severity": "major", "location": "a", "summary": "b"}]},
-                   {"brief": brief()}, {"orchestrator": {"self_edits": 0, "review_rounds": 1, "agents": [], "facts": 4}}]:
+                   # A plan run also marks the approved spec Ready: its PR publishes the plan, not the spec.
+                   {"document": "docs/current_work/specs/d15_x_spec.md"}]:
             with self.assertRaises(guard.Refused, msg=json.dumps(kw)):
                 guard.check_result(self.plan(**kw), "plan")
         with self.assertRaises(guard.Refused):
             guard.check_result(self.plan(), "implement")
-        body = self.body(self.plan(), "plan")
+        guard.check_result(self.plan(document="docs/current_work/specs/d15_x_spec.md"), "spec")
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True,
+                             document=guard.published_document(PLAN_DOC, "plan"))
         self.assertIn("Refs #7", body)
-        self.assertNotIn("Fixes", body)
+        self.assertNotIn("Fixes #7", body)
         self.assertIn("**D15 plan, for your approval:**", body)
         self.assertIn("mean 4\\.2", body)
 
-    def test_brief_follows_its_schema(self):
-        def refused(b, stage="implement"):
-            with self.assertRaises(guard.Refused, msg=json.dumps(b)[:200]):
-                guard.check_result(self.ok(brief=b) if stage in guard.CODE_STAGES else self.plan(brief=b), stage)
-        extra = brief(); extra["summary"] = "s"
-        refused(extra)
-        missing = brief(); del missing["concepts"]
-        refused(missing)
-        refused(brief(problem="x" * 401))
-        refused(brief(review_focus=["a"] * 5))
-        refused(brief(risk={"tier": "severe", "why": "w", "items": [], "undo": "u"}))
-        refused(brief(files=[{"path": "a.py", "role": "r", "extra": "x"}]))
-        refused(brief(user_changes="one string"))
+    def test_the_approval_brief_is_published_as_committed(self):
+        published = guard.published_document(PLAN_DOC, "plan")
+        # The template's guidance dropped, and the brief's headings one level up.
+        self.assertTrue(published.startswith("## The problem\nBad filter values are ignored"), published[:80])
+        self.assertIn("\n## What you're approving\n1. **Reject bad values**, rather than silent fallbacks.\n", published)
+        self.assertIn("\n### a heading inside a fence stays as written\n", published)
+        # Up to the next section, without the closing rule.
+        self.assertTrue(published.endswith("listed at the end of this plan."), published[-80:])
+        self.assertNotIn("Phase Dependencies", published)
+        # No ref that would close an issue on merge, no mention, no marker.
+        for text in ("#12", "@someone", "<!--"):
+            self.assertNotIn(text, published)
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, document=published)
+        self.assertLess(body.index("**D15 plan, for your approval:**"), body.index("## The problem"))
+        self.assertLess(body.index("listed at the end of this plan."), body.index("Refs #7"))
+        self.assertLess(body.index("Refs #7"), body.index("<details><summary>Agent record</summary>"))
+        self.assertNotIn("<!--", without_writer_markers(body))
+
+    def test_a_plan_needs_its_approval_brief(self):
+        # The templates as the writing agent leaves them before the brief is written (its headings, and a plan's
+        # Review line with its placeholders), and a document with none.
+        # The SDLC's own templates, in a project that has them (z-sdlc's import proves the bundle in one that doesn't).
+        templates = REPO / "ops" / "sdlc" / "templates"
+        unwritten = [(templates / name).read_text()
+                     for name in ("sdlc_lite_plan_template.md", "planning_template.md", "spec_template.md")
+                     ] if templates.is_dir() else []
+        empty = PLAN_DOC.split("### The problem")[0] + "### The problem\n### What you're approving\n\n" \
+            "**Review:** [N] rounds; [K] open minor findings.\n\n## Phases\n"
+        # z-sdlc's templates open the brief with a summary line of placeholders, then the guidance quote.
+        summary_first = ("# D15\n\n## Approval Brief\n\n**[deliverable ID] plan, for your approval:** [what it will build, "
+                         "in plain words]\n\n> For CD. Delete this note when you fill the section.\n\n### What you need to "
+                         "do\n### The problem\n\n**Review:** [N] rounds; [what review changed in the plan, or: no changes]; "
+                         "[K] open minor findings.\n\n## Phases\n")
+        for text in ["# D15\n\n## Phases\n", empty, summary_first] + unwritten:
+            with self.assertRaisesRegex(guard.Refused, "Approval Brief is missing or empty", msg=text[:60]):
+                guard.published_document(text, "plan")
+        with self.assertRaisesRegex(guard.Refused, "credential"):
+            guard.published_document(PLAN_DOC.replace("the parsers", "ghp_" + "a" * 30), "plan")
+
+    def test_an_escalated_plan_publishes_its_brief_below_the_open_findings(self):
+        # The skills write the brief before they stop at the review cap, so CD reads the plan's brief and the open
+        # findings together (CD, 2026-12-14).
+        result = self.plan(status="escalated",
+                           findings=[{"severity": "major", "location": "Phase 2", "summary": "No rollback"}])
+        guard.check_result(result, "plan")
+        body = guard.pr_body(result, "7", "https://r", ["a"], "plan", None, lambda p: True,
+                             document=guard.published_document(PLAN_DOC, "plan"))
+        self.assertLess(body.index("**Escalated: findings are open for you to decide:**"),
+                        body.index("- **Open major finding** at Phase 2: No rollback"))
+        self.assertLess(body.index("- **Open major finding** at Phase 2: No rollback"),
+                        body.index("\n## The problem\nBad filter values are ignored"))
+        self.assertNotIn("No Approval Brief", body)
 
     def test_brief_needs_its_sections(self):
         for kw in [{"problem": " "}, {"decisions": []}, {"decisions": [{"choice": "", "rejected": ""}]},
@@ -622,10 +714,8 @@ class Result(unittest.TestCase):
                 guard.check_result(self.ok(brief=brief(**kw)))
         # Lists that can be empty don't force invention.
         guard.check_result(self.ok(brief=brief(user_changes=[], concepts=[], deviations=[])))
-        # A code decision needs a rejected alternative only where one was weighed; a plan decision always.
+        # A code decision needs a rejected alternative only where one was weighed.
         guard.check_result(self.ok(brief=brief(decisions=[{"choice": "Merge the fix.", "rejected": ""}])))
-        with self.assertRaisesRegex(guard.Refused, "rejected"):
-            guard.check_result(self.plan(brief=brief(False, decisions=[{"choice": "c", "rejected": ""}])), "plan")
 
     def test_brief_paths_are_safe(self):
         for path in ["a/../b.py", "./a.py", "/etc/passwd", "a`b.py", "a/(b)`c.py", "a/b&#96;.py", "a<b>.md", " a.py",
@@ -652,10 +742,12 @@ class Result(unittest.TestCase):
 
     def test_the_footer_says_how_to_ask_for_changes(self):
         for stage, result in (("implement", self.ok()), ("execute", self.ok()), ("plan", self.plan())):
-            footer = self.body(result, stage).rstrip().split("\n")[-1]
+            document = guard.published_document(PLAN_DOC, "plan") if stage == "plan" else None
+            footer = guard.pr_body(result, "7", "https://r", ["a"], stage, None, lambda p: True,
+                                   document=document).rstrip().split("\n")[-1]
             self.assertIn("submit a review that requests changes, or comment and add the `factory:revise` label",
                           footer, stage)
-        # A split's PR and a comparison run's aren't revised.
+        # A split's PR isn't revised.
         footer = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
                                revisable=False).rstrip().split("\n")[-1]
         self.assertEqual(footer, "<sub>Opened by the factory, which never merges. It doesn't revise this PR: push "
@@ -675,7 +767,6 @@ class Result(unittest.TestCase):
         common = ["## The problem", "## What changes for users", "## What you're approving", "## Scope", "## Risk",
                   "## Review focus", "## How it works", "## Learn the change"]
         for stage, result, extra, verified in [
-                ("plan", self.plan(), [], "## How it will be verified"),
                 ("implement", self.ok(), ["## Scope integrity"], "## How it was verified"),
                 ("execute", self.ok(), ["## Deviations from the approved plan", "## Scope integrity"], "## How it was verified")]:
             body = self.body(result, stage)
@@ -688,14 +779,13 @@ class Result(unittest.TestCase):
         self.assertIn("Nothing visible.", self.body(self.ok(brief=brief(user_changes=[]))))
 
     def follow_up(self, i, **kw):
-        f = {"id": f"F{i}", "title": f"Follow-up {i}", "summary": "Do the thing.", "why_not_now": "Out of scope."}
+        f = {"title": f"Follow-up {i}", "summary": "Do the thing.", "why_not_now": "Out of scope."}
         f.update(kw)
         return f
 
     def test_follow_ups_and_add_ons_validate(self):
         guard.check_result(self.ok(follow_ups=[self.follow_up(i) for i in range(1, 11)]), "execute")
-        for bad in [[self.follow_up(2)], [self.follow_up(1), self.follow_up(1)],
-                    [self.follow_up(i) for i in range(1, 12)], [self.follow_up(1, title="")],
+        for bad in [[self.follow_up(1, title="")],
                     [self.follow_up(1, title="a\nb")], [self.follow_up(1, summary="ghp_" + "a" * 30)]]:
             with self.assertRaises(guard.Refused):
                 guard.check_result(self.ok(follow_ups=bad), "execute")
@@ -776,8 +866,6 @@ class Result(unittest.TestCase):
         self.assertIn("- `api/new.py` (new): r", code)
         self.assertIn("- `api/gone.py` (not found in the repository): r", code)
         self.assertIn("- `api/old.py`: r", code)
-        plan = self.body(self.plan(brief=brief(False, files=files)), "plan", ["docs/x.md"], exists=exists)
-        self.assertIn("- `api/gone.py` (new): r", plan)
 
     def test_findings_and_outbound(self):
         result = self.ok(status="escalated", outbound=["close #12 as a duplicate"], deferred=["knowledge note"],
@@ -804,6 +892,15 @@ class Result(unittest.TestCase):
         for stats in [None, {"cost": "1", "models": ["claude-opus-5-5"]}, {"cost": 1, "models": ["bad model"]}, []]:
             self.assertIn("**Models and cost:** not recorded", self.body(self.ok(), stats=stats))
 
+    def test_record_says_when_the_commits_moved_onto_a_newer_base(self):
+        # factory_branch.sh onto: a workflow changed on the default branch during the run.
+        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+                             moved=("a" * 40, "b" * 40))
+        record = body[body.index("<details>"):]
+        self.assertIn("- **Moved onto a newer base:** the agent worked on `aaaaaaaaaaaa`; its commits were replayed onto "
+                      "`bbbbbbbbbbbb`, the default branch's tip, because a workflow changed there during the run", record)
+        self.assertNotIn("Moved onto", self.body(self.ok()))
+
 
 
 
@@ -813,7 +910,7 @@ class Revise(unittest.TestCase):
              "responses": [{"request": "Rename parse_bool", "action": "done", "note": "Now parse_flag."},
                            {"request": "Drop the ADR", "action": "declined", "note": "The plan you approved requires it."}],
              "verification": ["`pytest -q api/market/tests`: 316 passed"], "findings": [], "follow_ups": [],
-             "orchestrator": {"self_edits": 0, "review_rounds": 1, "agents": ["fullstack-engineer"]}}
+             "orchestrator": {"review_rounds": 1, "agents": ["fullstack-engineer"]}}
         r.update(kw)
         return r
 
@@ -823,9 +920,7 @@ class Revise(unittest.TestCase):
         guard.check_revise_result(self.ok(status="escalated", reason="cap", findings=serious))
         for bad in [self.ok(status="failed"), self.ok(summary=""), self.ok(responses=[]),
                     self.ok(findings=serious), self.ok(status="escalated"),
-                    self.ok(summary="ghp_" + "a" * 30), self.ok(verification=["![x](http://e/x.png)"]),
-                    self.ok(responses=[{"request": "x", "action": "maybe", "note": ""}]),
-                    self.ok(follow_ups=[{"title": "t", "summary": "s"}] * 6)]:
+                    self.ok(summary="ghp_" + "a" * 30), self.ok(verification=["github_pat_11"])]:
             with self.assertRaises(guard.Refused):
                 guard.check_revise_result(bad)
 
@@ -855,6 +950,18 @@ class Revise(unittest.TestCase):
             with self.subTest(status=bad["status"], gate=bad["gate"], plan=plan, next_gate=next_gate):
                 with self.assertRaises(guard.Refused):
                     guard.check_revise_result(bad, plan, next_gate)
+
+    def test_the_count_past_the_limit(self):
+        # The limit never refuses a revision (CD, 2026-12-13): the comment says where it stands.
+        for revision, head, foot in ((2, "**Revision 2 of 3:**", "(1 left)"),
+                                     (3, "**Revision 3 of 3:**", "(past the revision limit: it still runs"),
+                                     (5, "**Revision 5, past the usual 3:**", "(past the revision limit: it still runs")):
+            with self.subTest(revision=revision):
+                body = guard.revise_comment(self.ok(), revision, 3, "https://r", [])
+                self.assertTrue(body.startswith(f"<!-- factory-revise: {revision} -->\n"))
+                self.assertIn(head, body)
+                self.assertIn(foot, body)
+                self.assertNotIn("-", body.split("request changes again")[1].split(")")[0].replace("past the", ""))
 
     def test_comment_at_a_gate(self):
         body = guard.revise_comment(self.ok(status="awaiting-approval", gate="G2"), 3, 3, "https://r", ["api/a.py"])
@@ -893,9 +1000,7 @@ class RendererFixes(unittest.TestCase):
         self.assertIn("files changed: 2", body)
 
     def test_changelog_is_writable(self):
-        patterns = guard.codeowners_patterns(FIXTURE_CODEOWNERS)
-        self.assertIsNone(guard.protected("ops/sdlc/process/sdlc_changelog.md", patterns))
-        self.assertIsNotNone(guard.protected("ops/sdlc/process/review-fix-loop.md", patterns))
+        self.assertIsNone(guard.refused("ops/sdlc/process/sdlc_changelog.md"))
 
 
 class DocStagePaths(unittest.TestCase):
@@ -903,10 +1008,6 @@ class DocStagePaths(unittest.TestCase):
         allowed = guard.DOC_STAGE_PATHS
         self.assertTrue("ops/sdlc/process/sdlc_changelog.md".startswith(allowed))
         self.assertFalse("ops/sdlc/process/review-fix-loop.md".startswith(allowed))
-        # A lookalike passes the prefix but CODEOWNERS still owns it (owner-less lines unown exact files).
-        patterns = guard.codeowners_patterns(FIXTURE_CODEOWNERS)
-        self.assertIsNotNone(guard.protected("ops/sdlc/process/sdlc_changelog.md.bak", patterns))
-        self.assertIsNone(guard.protected("ops/sdlc/process/sdlc_changelog.md", patterns))
 
 
 
@@ -921,7 +1022,6 @@ ENV = {"name": "Environment read", "why": "a setting production needs", "tier": 
        "except": ["**/tests/**"]}
 ACCESS = {"name": "Access check", "why": "who may call what", "removed": "login_required"}
 FLOAT = {"name": "Float field", "why": "money is Decimal", "tier": "high", "paths": ["/app/"], "added": "FloatField"}
-DJANGO_NODE = json.dumps({"stack": {"profile": "django-node", "python": "api"}, "review": {"focus": [MIGRATION, ENV]}})
 
 
 def named(flags):
@@ -1166,10 +1266,12 @@ class FocusDiffs(unittest.TestCase):
         run("git", "config", "user.name", "t", cwd=self.src)
         self.write("app/views.py", "a = 1\n-- old comment\n")
         self.write("app/jobs.py", JOBS.format(delete="Job.objects.all().delete()", value=1))
-        self.write(".github/CODEOWNERS", FIXTURE_CODEOWNERS)
         self.commit("base")
         self.base = self.rev("HEAD")
         self.cwd = os.getcwd()
+        patcher = mock.patch.object(guard, "fallback_paths", return_value=())
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         os.chdir(self.cwd)
@@ -1299,7 +1401,7 @@ class FocusDiffs(unittest.TestCase):
         run("git", "checkout", "-q", "--detach", self.base, cwd=dst)
         os.chdir(dst)
         with self.assertRaisesRegex(guard.Refused, "isn't UTF-8"):
-            guard.check_commits(str(bundle), self.base, guard.codeowners_patterns(FIXTURE_CODEOWNERS))
+            guard.check_commits(str(bundle), self.base)
 
     # main() as each publish job runs it: in a checkout of the default branch, with the agent's bundle, and the
     # rules from a factory.json (FOCUS_SETTINGS) the test writes.
@@ -1343,6 +1445,70 @@ class FocusDiffs(unittest.TestCase):
         body, segment = self.publish(self.base, "implement", Result().ok(), depth=1)
         self.assertIn("**Migration** (high risk: changes the database): `app/migrations/0002.py`", body)
         self.assertEqual(segment, "")  # a first segment's list is in the body
+
+    def test_main_split_takes_its_id_from_the_job_and_its_parts_from_the_record(self):
+        self.write("docs/current_work/specs/d34_big_thing_spec.md", "# Spec\n")  # the approved spec D34b reuses
+        self.commit("an approved spec")
+        base = self.rev("HEAD")
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("docs/current_work/planning/d34_big_thing_split.md", Result.SPLIT_DOC)
+        self.write("docs/_index.md", Result.CATALOG)
+        self.commit("split D34")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        result = Result().split()
+        del result["deliverable"]  # the agent doesn't return it: the job reserved it
+        body, _ = self.publish(base, "split", result, env={"DELIVERABLE": "D34"})
+        self.assertIn("**D34 splits into 2 parts, for your approval:**", body)
+        self.assertIn("| D34b | Point-in-time join | full | D34a |", body)
+        self.assertEqual(json.loads((self.root / "out" / "parts.json").read_text()),
+                         [{"part": "D34a", "tier": "lite", "name": "Interval table"},
+                          {"part": "D34b", "tier": "full", "name": "Point-in-time join"}])
+
+    def agent_plans(self, doc=PLAN_DOC, **kw):
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("docs/current_work/sdlc-lite/d15_x_plan.md", doc)
+        self.commit("plan D15")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        result = Result().plan(**kw)
+        del result["deliverable"]  # the job reserved it
+        return result
+
+    ESCALATED = {"status": "escalated", "reason": "The review hit its cap.",
+                 "findings": [{"severity": "major", "location": "Phase 2", "summary": "No rollback"}]}
+
+    def test_main_plan_publishes_the_committed_brief(self):
+        body, _ = self.publish(self.base, "plan", self.agent_plans(), env={"DELIVERABLE": "D15"})
+        self.assertIn("**D15 plan, for your approval:** `docs/current_work/sdlc-lite/d15_x_plan.md`", body)
+        self.assertIn("\n## The problem\nBad filter values are ignored", body)
+        self.assertNotIn("Phase Dependencies", body)
+
+    def test_main_plan_moved_onto_a_newer_base_says_so(self):
+        # The writer's second pass, after factory_branch.sh onto: MOVED_FROM is the base the agent worked on.
+        result = self.agent_plans()
+        body, _ = self.publish(self.base, "plan", result, env={"DELIVERABLE": "D15", "MOVED_FROM": "c" * 40})
+        self.assertIn(f"the agent worked on `cccccccccccc`; its commits were replayed onto `{self.base[:12]}`", body)
+
+    def test_main_refuses_a_moved_from_that_isnt_a_sha(self):
+        self.publish(self.base, "plan", self.agent_plans(), env={"DELIVERABLE": "D15", "MOVED_FROM": "main"}, expect=1)
+
+    def test_main_escalated_plan_publishes_its_brief_and_findings(self):
+        body, _ = self.publish(self.base, "plan", self.agent_plans(**self.ESCALATED), env={"DELIVERABLE": "D15"})
+        self.assertIn("- **Open major finding** at Phase 2: No rollback", body)
+        self.assertIn("\n## The problem\nBad filter values are ignored", body)
+        self.assertLess(body.index("No rollback"), body.index("## The problem"))
+
+    def test_main_escalated_plan_without_its_brief_is_refused(self):
+        # The brief as the template leaves it: an escalated stop is refused like any other.
+        unwritten = PLAN_DOC.split("### The problem")[0] + "### The problem\n### What you're approving\n\n" \
+            "**Review:** [N] rounds; [K] open minor findings.\n\n## Phases\n"
+        with mock.patch("builtins.print") as printed:
+            self.publish(self.base, "plan", self.agent_plans(unwritten, **self.ESCALATED), env={"DELIVERABLE": "D15"},
+                         expect=1)
+        self.assertIn("Approval Brief is missing or empty", str(printed.call_args_list))
+
+    def test_main_plan_refuses_a_document_it_didnt_write(self):
+        result = dict(self.agent_plans(), document="docs/current_work/sdlc-lite/d16_y_plan.md")
+        self.publish(self.base, "plan", result, env={"DELIVERABLE": "D15"}, expect=1)
 
     def test_main_continued_execution_counts_every_segment(self):
         run("git", "switch", "-q", "-c", "agent", cwd=self.src)
@@ -1388,10 +1554,22 @@ class FocusDiffs(unittest.TestCase):
         body, _ = self.publish(self.base, "implement", Result().ok(), settings=settings)
         self.assertIn("\n## What changes for users\n", body)
 
-    def test_main_says_a_comparison_run_is_not_revised(self):
-        self.agent_adds_a_migration()
-        body, _ = self.publish(self.base, "implement", Result().ok(), env={"COMPARE": "opus"})
-        self.assertIn("It doesn't revise this PR: push fixes yourself or close it.", body)
+    def test_main_continued_fix_counts_every_segment(self):
+        # A direct fix carried on after an unfinished stop (unfinished.py): from the PR's head, as an execution after
+        # a gate, and checked in implement mode.
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("app/migrations/0002.py", "op = 1\n")
+        self.commit("the run that stopped unfinished")
+        segment_base = self.rev("HEAD")
+        self.write("app/views.py", "a = os.environ['A']\n")
+        self.commit("the run that carried on")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        self.write("app/later.py", "b = os.environ['B']\n")
+        self.commit("main moves")
+        body, segment = self.publish(segment_base, "implement", Result().ok())
+        self.assertIn("`app/migrations/0002.py`", body)
+        self.assertIn("**Environment read** (medium risk: a setting production needs): `app/views.py`", body)
+        self.assertNotIn("app/later.py", body)
 
     def test_main_continued_segment_with_nothing_flagged_says_so(self):
         run("git", "switch", "-q", "-c", "agent", cwd=self.src)
@@ -1412,7 +1590,8 @@ class FocusDiffs(unittest.TestCase):
         self.write("app/views.py", "a = os.environ['A']\n")
         self.commit("revision")
         run("git", "switch", "-q", "main", cwd=self.src)
-        comment, segment = self.publish(pr_head, "revise", Revise().ok(), env={"REVISION": "1", "REVISION_LIMIT": "3"})
+        comment, segment = self.publish(pr_head, "revise", Revise().ok(), env={"REVISION": "4", "REVISION_LIMIT": "3"})
+        self.assertIn("**Revision 4, past the usual 3:**", comment)
         self.assertIn("### Where to look", comment)
         self.assertIn("`app/views.py`", comment)
         self.assertNotIn("0002", comment)
@@ -1436,220 +1615,6 @@ class FocusDiffs(unittest.TestCase):
         self.agent_adds_a_migration()
         with mock.patch.object(guard, "MAX_POST", 500):
             self.assertIsNone(self.publish(self.base, "implement", Result().ok(), expect=1))
-
-
-    # main() in a django-node project: the agent's commits, checked against factory.json's stack and the Python names the
-    # agent job recorded beside the bundle (python_names.py; the rule's own cases are test_python_names.py's).
-    def names(self, **keys):
-        names = {"python": "3.10.0", "stdlib": ["email", "importlib", "json", "logging", "os", "sys", "unittest"],
-                 "installed": ["django", "slack", "yaml"],
-                 "namespace": ["nsx"], "base_modules": [], "base_dirs": [], **keys}
-        (self.root / "python-names.json").write_text(json.dumps(names))
-
-    def agent_commits(self, *files, remove=()):
-        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
-        for path in files:
-            self.write(path, "X = 1\n")
-        for path in remove:
-            (self.src / path).unlink()
-        self.commit("agent")
-        run("git", "switch", "-q", "main", cwd=self.src)
-
-    def refused(self, *files, why="the test runner puts api first on sys.path", settings=DJANGO_NODE, stage="implement",
-                result=None, env=None, **kw):
-        self.agent_commits(*files, **kw)
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.publish(self.base, stage, result or Result().ok(), settings=settings, env=env, expect=1)
-        self.assertIn(why, out.getvalue())
-
-    def test_revise_and_execute_are_checked_too(self):
-        self.names()
-        self.refused("api/json.py", stage="revise", result=Revise().ok(), env={"REVISION": "1", "REVISION_LIMIT": "3"},
-                     why="api/json.py: the test runner puts api first on sys.path")
-        for leftover in ("dst", "out"):
-            subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
-        subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
-        self.refused("api/json.py", stage="execute", why="api/json.py: the test runner puts api first on sys.path")
-
-    def test_a_document_stage_is_never_asked(self):
-        # Its commits are held to its document paths, and its job hands over no names: even with the Python directory at
-        # the root, where every document is in it, nothing is checked and nothing is refused for want of names.
-        settings = self.root / "dn.json"
-        settings.write_text(json.dumps({"stack": {"profile": "django-node", "python": "."}}))
-        with mock.patch.object(guard, "FOCUS_SETTINGS", settings), mock.patch.object(guard, "git") as git_:
-            for stage in ("plan", "spec", "split"):
-                self.assertIsNone(guard.check_shadowing("a" * 40, "b" * 40, self.root / "missing.json", stage))
-            git_.assert_not_called()
-
-    def test_refuses_a_module_named_like_a_standard_library_one(self):
-        self.names()
-        self.refused("api/json.py", why="api/json.py: the test runner puts api first on sys.path, so this would replace `json` "
-                                        "from the standard library; rename it")
-
-    def test_refuses_a_package_with_an_init(self):
-        self.names()
-        self.refused("api/logging/__init__.py")
-
-    def test_refuses_an_installed_name_and_a_directory_merging_into_an_installed_namespace_package(self):
-        for path, why in (("api/yaml.py", "`yaml` from an installed package"),
-                          ("api/nsx/sub/__init__.py", "the installed namespace package `nsx`")):
-            with self.subTest(path=path):
-                for leftover in ("dst", "out"):
-                    subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
-                subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
-                self.names()
-                self.refused(path, why=why)
-
-    def test_refuses_it_in_any_commit_even_when_a_later_one_removes_it(self):
-        self.names()
-        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
-        self.write("api/sys.py", "X = 1\n")
-        self.commit("add")
-        (self.src / "api/sys.py").unlink()
-        self.write("api/ok.py", "X = 1\n")
-        self.commit("remove")
-        run("git", "switch", "-q", "main", cwd=self.src)
-        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE, expect=1)
-
-    def test_accepts_other_names_and_a_namespace_directory(self):
-        self.names()
-        self.agent_commits("api/feature.py", "api/email/notes.py", "api/slack/bot.py")
-        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
-
-    def test_what_the_base_already_had_is_the_project_s_own(self):
-        self.write("api/json.py", "Y = 1\n")
-        self.write("api/nsx/a.py", "Y = 1\n")
-        self.commit("legacy")
-        self.base = self.rev("HEAD")
-        self.names()
-        self.agent_commits("api/json.py", "api/nsx/b.py", remove=())
-        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
-
-    def test_an_init_added_to_a_namespace_directory_the_base_had_is_a_new_module(self):
-        self.write("api/email/notes.py", "X = 1\n")
-        self.commit("legacy")
-        self.base = self.rev("HEAD")
-        self.names()
-        self.refused("api/email/__init__.py", why="`email` from the standard library")
-
-    def test_accepts_the_removal_of_a_module_that_was_already_there(self):
-        self.write("api/json.py", "X = 1\n")
-        self.commit("legacy")
-        self.base = self.rev("HEAD")
-        self.names()
-        self.agent_commits("api/feature.py", remove=("api/json.py",))
-        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
-
-    def test_only_the_python_directory_counts(self):
-        self.names()
-        # apix/ shares api's first letters, and api/sub/json.py is inside a package: neither is at api's top.
-        self.agent_commits("web/json.py", "api/sub/json.py", "apix/json.py")
-        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
-
-    def test_the_python_directory_may_be_the_root(self):
-        self.names()
-        root = json.dumps({"stack": {"profile": "django-node", "python": "."}, "review": {"focus": [MIGRATION, ENV]}})
-        self.refused("json.py", settings=root, why="json.py: the test runner puts . first on sys.path")
-
-    def test_without_the_recorded_names_a_commit_to_the_python_directory_is_refused(self):
-        for names in (None, "{not json", json.dumps({"stdlib": ["json"]})):
-            with self.subTest(names=names):
-                for leftover in ("dst", "out", "python-names.json"):
-                    subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
-                subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
-                if names is not None:
-                    (self.root / "python-names.json").write_text(names)
-                self.refused("api/feature.py", why="can't be checked against what manage.py's sys.path would let them replace")
-        # Nothing in the Python directory: nothing to check, so no names are needed.
-        for leftover in ("dst", "out", "python-names.json"):
-            subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
-        subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
-        self.agent_commits("web/page.ts")
-        self.publish(self.base, "implement", Result().ok(), settings=DJANGO_NODE)
-
-    def test_other_profiles_and_settings_that_dont_load_are_not_asked(self):
-        other = json.dumps({"stack": {"profile": "python-uv-node", "python": "api"}, "review": {"focus": [MIGRATION]}})
-        for settings in (other, json.dumps({"review": {"focus": [MIGRATION]}}), "{not json", False):
-            with self.subTest(settings=settings):
-                for leftover in ("dst", "out"):
-                    subprocess.run(["rm", "-rf", str(self.root / leftover)], check=True)
-                (self.root / "factory.json").unlink(missing_ok=True)
-                subprocess.run(["git", "branch", "-q", "-D", "agent"], cwd=self.src, capture_output=True)
-                self.agent_commits("api/json.py")
-                self.publish(self.base, "implement", Result().ok(), settings=settings)
-
-
-class ProfileBuildFiles(unittest.TestCase):
-    """The lists a project's seeded test_codeowners.py reads (profile_build_files), against the profiles shipped."""
-
-    def test_every_profile_has_its_lists(self):
-        shipped = {p.name for p in (FACTORY / "profiles").iterdir() if p.is_dir()}
-        self.assertEqual(set(guard.PROFILE_BUILD_FILES), shipped)
-
-    def test_django_node_adds_manage_py_to_python_node_s_list(self):
-        paths = guard.profile_build_files({"profile": "django-node", "python": "api", "node": "app"})
-        self.assertIn("api/manage.py", paths)
-        self.assertIn("api/requirements.txt", paths)
-        self.assertNotIn("api/manage.py", guard.profile_build_files({"profile": "python-node", "python": "api", "node": "app"}))
-
-    def test_the_paths_sit_in_the_stack_s_directories(self):
-        paths = guard.profile_build_files({"profile": "python-uv-node", "python": "api", "node": "web/"})
-        self.assertIn("api/uv.lock", paths)
-        self.assertIn("api/requirements.txt", paths)  # python-node's list, in a uv project too
-        self.assertIn("web/pnpm-lock.yaml", paths)
-        # Every manager's lockfile, not only the one the profile installs with: a deploy target picks its installer
-        # from the lockfile it finds.
-        self.assertIn("web/package-lock.json", paths)
-        # A package.json in each folder above a Node app below the root, which esbuild reads; at the root, it's listed
-        # once.
-        self.assertIn("package.json", paths)
-        deep = guard.profile_build_files({"profile": "dotnet-node", "python": ".", "node": "src/app/web"})
-        self.assertEqual([p for p in deep if p.endswith("package.json")],
-                         ["src/app/web/package.json", "src/app/package.json", "src/package.json", "package.json"])
-        firebase = guard.profile_build_files({"profile": "node-firebase", "python": ".", "node": "."})
-        self.assertIn("firebase.json", firebase)
-        self.assertIn(".firebaserc", firebase)
-        self.assertIn("patches/example.patch", firebase)
-        self.assertIn("pnpm-workspace.yaml", firebase)
-        # Every profile owns every package manager's files: both pnpmfiles and pnpm's patch files, and npm's, yarn's,
-        # bun's and vlt's lockfiles and configs.
-        for profile in guard.PROFILE_BUILD_FILES:
-            owned = guard.profile_build_files({"profile": profile, "python": ".", "node": "web"})
-            for name in ("web/.pnpmfile.cjs", "web/.pnpmfile.mjs", "web/patches/example.patch", "web/package-lock.json",
-                         "web/npm-shrinkwrap.json", "web/pnpm-lock.yaml", "web/pnpm-workspace.yaml", "web/yarn.lock",
-                         "web/.yarnrc",
-                         "web/.yarnrc.yml", "web/.yarnclean", "web/.yarn/releases/yarn.cjs", "web/.pnp.cjs",
-                         "web/.pnp.loader.mjs", "web/bun.lock", "web/bun.lockb",
-                         "web/bunfig.toml", "web/vlt-lock.json", "web/vlt.json"):
-                self.assertIn(name, owned, profile)
-        at_root = guard.profile_build_files({"profile": "python-node", "python": ".", "node": "."})
-        self.assertIn("pyproject.toml", at_root)
-        self.assertEqual(at_root.count("package.json"), 1)
-        self.assertEqual(guard.profile_build_files({"profile": "no-such-profile", "python": "a", "node": "b"}), [])
-
-    def test_the_guard_s_own_codeowners_patterns_cover_them_at_any_depth(self):
-        # The globs factory.md's list names, as the empty project's CODEOWNERS writes them: every sample matches one.
-        globs = ["requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", ".pytest.ini",
-                 "pytest.toml", ".pytest.toml", "tox.ini", "conftest.py", "sitecustomize.py", "hatch.toml",
-                 "hatch_build.py", "uv.lock", "uv.toml", ".python-version", ".python-versions", "ruff.toml",
-                 ".ruff.toml", "mypy.ini", ".mypy.ini", ".coveragerc", "alembic.ini", "*.csproj", "*.fsproj",
-                 "*.vbproj", "*.csproj.user", "*.props", "*.targets", "*.rsp", "*.sln", "*.slnx", "*.slnf",
-                 "global.json", "nuget.config", "NuGet.config", "NuGet.Config", "packages.lock.json",
-                 "packages.*.lock.json", ".config/dotnet-tools.json",
-                 "dotnet-tools.json", "*.runsettings", "xunit.runner.json", ".editorconfig", ".globalconfig",
-                 "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
-                 "yarn.lock", ".yarnrc", ".yarnrc.yml", ".yarnclean", ".yarn/", ".pnp.*", "bun.lock", "bun.lockb", "bunfig.toml",
-                 "vlt-lock.json", "vlt.json", ".npmrc",
-                 ".pnpmfile.cjs", ".pnpmfile.mjs", "firebase.json", ".firebaserc", "patches/", "eslint.config.*", "tsconfig*.json", "vite.config.*", "vitest.config.*",
-                 "vitest.workspace.*", "vitest.projects.*", ".env*", ".eslintrc*", "postcss.config.*", ".postcssrc*", "babel.config.*", ".babelrc*",
-                 "next.config.*", "eslint-suppressions.json"]
-        globs.append("manage.py")  # django-node's list
-        patterns = guard.codeowners_patterns("".join(f"{g} @owner\n" for g in globs))
-        for profile in guard.PROFILE_BUILD_FILES:
-            for path in guard.profile_build_files({"profile": profile, "python": "a/b", "node": "c"}):
-                with self.subTest(profile=profile, path=path):
-                    self.assertIsNotNone(guard.protected(path, patterns), path)
 
 
 if __name__ == "__main__":

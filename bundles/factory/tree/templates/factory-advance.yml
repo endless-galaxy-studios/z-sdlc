@@ -1,8 +1,12 @@
-# Factory advance (phase 3). CD approves a document by merging its PR (F17); this starts the next stage.
-# A merged spec (full tier) dispatches factory-plan, which writes the plan from it. A merged plan
-# dispatches factory-implement with it, which runs /sdlc-lite-execute or /sdlc-execute on the strict tier
-# and opens the draft code PR. A merged split (factory/<n>-split) dispatches factory-split, which files the
-# parts. Dispatch advances (D1 rule 2): these jobs write nothing but the dispatch.
+# Factory advance (phase 3). CD approves a document by merging its PR (F17); this starts what comes next. A factory
+# PR merged into the default branch runs one job, which works out the route from the PR's branch once and dispatches
+# factory-merged.yml on the default branch with what the route needs (the PR, its issue, the route, and for an impl PR
+# its follow-up checklist as merged and whether its plan releases). factory-merged lifts a halt on the issue, says
+# what comes next and starts it, as the factory App. This job holds no environment and posts nothing: an
+# environment's branch rule checks a pull_request run by the PR's merge ref (refs/pull/<n>/merge), even after the
+# merge, so the main-only writer environment, where the App key is, refuses it.
+# A release gate's release PR merged into the release branch only dispatches too: factory-gate lifts the
+# halt itself. Dispatch advances (D1 rule 2).
 name: factory-advance
 run-name: "factory-advance: ${{ github.event.pull_request.head.ref }}"
 
@@ -13,160 +17,76 @@ on:
 permissions: {}
 
 jobs:
-  execute:
-    # A merged factory plan PR: head branch factory/<issue>-plan, from this repository.
+  advance:
     if: >-
       github.event.pull_request.merged == true &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
       startsWith(github.event.pull_request.head.ref, 'factory/') &&
-      endsWith(github.event.pull_request.head.ref, '-plan')
+      !startsWith(github.event.pull_request.head.ref, 'factory/release/')
     runs-on: ubuntu-latest
+    # No environment: a pull_request run's ref is the PR's merge ref, which the writer environment refuses.
     timeout-minutes: 5
-    # Comments as github-actions, the one factory surface that does: a pull_request event's ref is
-    # refs/pull/<n>/merge, which the main-only %{environments.writer} environment (the App key) refuses.
     permissions:
+      # Dispatches factory-merged (D1 rule 2).
       actions: write
       contents: read
-      pull-requests: read
-      issues: write
     steps:
-      - name: Start execution of the approved plan
+      # follow_ups.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Route the merge
+        id: route
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR: ${{ github.event.pull_request.number }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          [[ $HEAD_REF =~ ^factory/([0-9]+)-plan$ ]] || { echo "::error::not a factory plan branch: $HEAD_REF"; exit 1; }
-          issue=${BASH_REMATCH[1]}
-          # The plan the PR added (the plan stage may only change docs/): lite or full tier.
-          plan=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate \
-                 --jq '.[] | select(.status == "added") | .filename
-                       | select(test("^docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\\.md$"))' | head -1)
-          [ -n "$plan" ] || { echo "::error::PR #$PR added no plan"; exit 1; }
-          gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue" -f plan="$plan"
-          gh issue comment "$issue" --body "Plan approved (#$PR merged): execution started. <sub>factory advance · [run]($RUN_URL)</sub>"
-          echo "Started execution of $plan for #$issue" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $HEAD_REF =~ ^factory/([0-9]+)-(spec|plan|split|impl)$ ]]; then
+            echo "issue=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+            echo "route=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not a factory stage's branch: $HEAD_REF, so nothing comes next."
+          fi
 
-  plan-from-spec:
-    # A merged factory spec PR (full tier): factory-plan finds the approved spec and writes the plan.
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'factory/') &&
-      endsWith(github.event.pull_request.head.ref, '-spec')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      issues: write
-    steps:
-      - name: Start planning from the approved spec
+      # The merge event is the only place the body is as merged: what an impl route needs from it goes now.
+      - name: Hand the merge on
+        if: steps.route.outputs.route != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR: ${{ github.event.pull_request.number }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          [[ $HEAD_REF =~ ^factory/([0-9]+)-spec$ ]] || { echo "::error::not a factory spec branch: $HEAD_REF"; exit 1; }
-          issue=${BASH_REMATCH[1]}
-          gh workflow run factory-plan.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue"
-          gh issue comment "$issue" --body "Spec approved (#$PR merged): planning started. <sub>factory advance · [run]($RUN_URL)</sub>"
-
-  split:
-    # A merged factory split PR: factory-split.yml files the parts as the factory App (this pull_request
-    # event can't use %{environments.writer}, whose key only default-branch runs may use).
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'factory/') &&
-      endsWith(github.event.pull_request.head.ref, '-split')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: File the parts of the approved split
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR: ${{ github.event.pull_request.number }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          [[ $HEAD_REF =~ ^factory/([0-9]+)-split$ ]] || { echo "::error::not a factory split branch: $HEAD_REF"; exit 1; }
-          gh workflow run factory-split.yml --ref "$DEFAULT_BRANCH" -f pr="$PR"
-          echo "Filing the parts of #${BASH_REMATCH[1]}'s split (PR #$PR)" >> "$GITHUB_STEP_SUMMARY"
-
-  follow-ups:
-    # A merged factory code PR (factory/<issue>-impl, this repository). factory-follow-ups.yml decides
-    # whether it files anything (execute PRs only) from the PR body as it was at merge, passed here.
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'factory/') &&
-      endsWith(github.event.pull_request.head.ref, '-impl')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch follow-up filing
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          ROUTE: ${{ steps.route.outputs.route }}
+          ISSUE: ${{ steps.route.outputs.issue }}
           PR: ${{ github.event.pull_request.number }}
           BODY: ${{ github.event.pull_request.body }}
+          RELEASE_BRANCH: "%{release.branch?}"
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          grep -qF '<!-- factory-follow-ups v1 -->' <<< "$BODY" || { echo "No follow-up checklist in PR #$PR."; exit 0; }
-          b64=$(printf '%s' "$BODY" | base64 -w0)
-          # workflow_dispatch inputs carry at most 65,535 characters in total.
-          [ "${#b64}" -lt 60000 ] || { echo "::error::PR #$PR's body is too large to pass; file its follow-ups by hand"; exit 1; }
-          gh workflow run factory-follow-ups.yml --ref "$DEFAULT_BRANCH" -f pr="$PR" -f body_b64="$b64"
-
-
-  release:
-    # A merged factory code PR whose plan has a Release section (its body carries the publish guard's
-    # <!-- factory-release v1 --> marker), in a project whose production follows a release branch (D4 rule
-    # 13): factory-release-pr.yml opens the release PR as the factory App (this pull_request event can't use
-    # %{environments.writer}). CD's merge of that PR is the deploy.
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'factory/') &&
-      endsWith(github.event.pull_request.head.ref, '-impl') &&
-      '%{release.branch?}' != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch the release PR
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          BODY: ${{ github.event.pull_request.body }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          grep -qF '<!-- factory-release v1 -->' <<< "$BODY" || { echo "PR #$PR's plan doesn't release."; exit 0; }
-          gh workflow run factory-release-pr.yml --ref "$DEFAULT_BRANCH" -f pr="$PR"
-          echo "Opening the release PR for #$PR" >> "$GITHUB_STEP_SUMMARY"
+          inputs=(-f pr="$PR" -f issue_number="$ISSUE" -f route="$ROUTE")
+          if [ "$ROUTE" = impl ]; then
+            # Only the checklist goes, as merged: the whole body could be larger than a dispatch's inputs hold.
+            checklist=$(python3 -I .github/factory/follow_ups.py excerpt <<< "$BODY")
+            if [ -n "$checklist" ]; then
+              inputs+=(-f checklist_b64="$checklist")
+            fi
+            # A plan with a Release section (the publish guard's marker), where production follows a release branch
+            # (D4 rule 13): factory-release-pr opens the release PR, and CD's merge of it is the deploy.
+            if [ -n "$RELEASE_BRANCH" ] && grep -qF '<!-- factory-release v1 -->' <<< "$BODY"; then
+              inputs+=(-f release=true)
+            fi
+          fi
+          gh workflow run factory-merged.yml --ref "$DEFAULT_BRANCH" "${inputs[@]}"
+          echo "Handed the merge of #$PR ($ROUTE, issue #$ISSUE) to factory-merged" >> "$GITHUB_STEP_SUMMARY"
 
   release-gate:
     # CD merged a release gate's release PR into the release branch (D4 rule 13): the merge deployed, so ask
-    # factory-gate-request.yml for the gate run, which checks production serves the release. The PR is the
-    # App's, from a pinned factory/release/<pr>-<gate>-<commit> branch; the request job checks all of it again.
+    # factory-gate.yml for the gate run, which checks production serves the release. The PR is the App's, from a
+    # pinned factory/release/<pr>-<gate>-<commit> branch; the gate run's prepare job checks all of it again, and
+    # lifts a halt on the issue as CD's start (this run has the release branch's ref, which the writer environment
+    # refuses, so it posts nothing itself).
     if: >-
       github.event.pull_request.merged == true &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -192,6 +112,6 @@ jobs:
           [ "$AUTHOR" = "%{app.user_id}" ] || { echo "Not the factory's release PR."; exit 0; }
           [[ $HEAD_REF =~ ^factory/release/([0-9]+)-G[1-9][0-9]?-([0-9a-f]{12})$ ]] || { echo "Not a release gate's branch."; exit 0; }
           [ "${HEAD_SHA:0:12}" = "${BASH_REMATCH[2]}" ] || { echo "::error::$HEAD_REF isn't at the commit its name pins"; exit 1; }
-          gh workflow run factory-gate-request.yml --ref "$DEFAULT_BRANCH" -f pr="${BASH_REMATCH[1]}" -f head="$HEAD_SHA" \
+          gh workflow run factory-gate.yml --ref "$DEFAULT_BRANCH" -f pr="${BASH_REMATCH[1]}" -f head="$HEAD_SHA" \
             -f released="$RELEASE_PR"
           echo "Asked for the gate run of PR #${BASH_REMATCH[1]} at ${HEAD_SHA:0:12}" >> "$GITHUB_STEP_SUMMARY"

@@ -4,7 +4,7 @@
 # stopped) finds what stop-at-gate was given from what the run left on GitHub. The plan and next gate are the
 # revise gate's. The App's last revision comment must say it stopped before that gate, and the branch's last
 # push must be the App's push of the PR's head, from before that comment. stop-at-gate (gate_stop.sh) then
-# posts the gate tracker, sets factory:gate, and asks factory-gate-request.yml for the gate run CD approves,
+# posts the gate tracker, sets factory:gate, and asks factory-gate.yml for the gate run CD approves,
 # on that commit. No agent runs and no revision is counted.
 # Stage contract: .github/factory/README.md.
 name: factory-gate-stop
@@ -62,7 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: %{environments.writer}
     timeout-minutes: 5
-    # actions: write only to ask factory-gate-request.yml for a gate run (dispatch advances, D1 rule 2).
+    # actions: write only to ask factory-gate.yml for a gate run (dispatch advances, D1 rule 2).
     permissions:
       actions: write
       contents: read
@@ -93,7 +93,5 @@ jobs:
           PLAN: ${{ needs.gate.outputs.plan }}
           NEXT_GATE: ${{ needs.gate.outputs.next_gate }}
           PUBLISHED_HEAD: ${{ needs.gate.outputs.head }}
-          # gate_stop.sh reads only the result's gate: a gate ID revise_gate.sh checked before it output it.
-          RESULT: '{"gate": "${{ needs.gate.outputs.next_gate }}"}'
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: .github/factory/gate_stop.sh

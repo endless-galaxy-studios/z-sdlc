@@ -1,7 +1,7 @@
 """The daily drift check during a mid-plan release gate (z-sdlc process/factory.md D4 rule 13). A release gate's release PR
 merges its pinned commit, on the execution PR's branch and not in main until CD merges that PR, into the release branch.
 That is the state rule 13 allows, so the check accepts a first-parent merge whose second parent is a pinned commit when the
-broker's ledger holds a verified release-gate finish for that merge commit (the gate checked it against GitHub) and its
+broker's ledger holds a release-gate finish for that merge commit (the gate checked it against GitHub) and its
 subject names factory/release/<pr>-G<n>-<first 12 of it> in this repository, and doesn't count the code that commit brought
 as code main lacks. A subject alone proves nothing (a branch can be named after its commit), and a pin still not in main
 14 days after its gate is named as such and no longer counts. Anything else stays an alarm."""
@@ -24,17 +24,16 @@ class PinnedReleaseDriftTest(GateBase):
 
     def drift(self):
         svc = fo.Services(self.gh(), self.repo.git, lambda run: self.env.sandbox)
-        return fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, lambda c, t: svc, now_dt=self.clock.now())
+        return fo.drift_check(self.cfg, self.env.cat, lambda c, t: svc, now_dt=self.clock.now())
 
-    def record_gate(self, merge, at=RECENT, secret=None, kind="release"):
+    def record_gate(self, merge, at=RECENT, kind="release"):
         """The finish line execute() writes for a release gate whose release PR's merge commit is `merge`."""
         base = {"repo": self.cfg["repo"], "pr": 7, "issue": 3, "gate": "G1", "kind": kind, "attempt": 1, "digest": "d" * 64,
                 "head": "a" * 40, "run": f"run-{merge[:8]}", "github_run": 55}
         receipt = {**base, "v": 1, "status": "done", "steps": [], "rollback": [], "at": at, "release_head": merge,
                    "release_gate": {"release_pr": 41, "merge": merge, "wait": {}}}
         fo.ledger_append(self.cfg["ledger"], {**base, "event": "finish", "at": at, "status": "done", "outputs": {},
-                                              "state_signed": None, "plan_blob": "b" * 40, "gate_def": "def",
-                                              "signed": gates.sign_receipt(secret or self.env.secret, receipt)})
+                                              "state": None, "plan_blob": "b" * 40, "gate_def": "def", "receipt": receipt})
 
     def execution_commit(self, files, branch="factory/3-impl"):
         """The execution PR's branch, from main, with one commit: the gate's pinned commit."""
@@ -72,10 +71,9 @@ class PinnedReleaseDriftTest(GateBase):
         self.assertIn(f"release {merge[:12]} merged a branch that is not in main", line)
         self.assertIn("production carries code main lacks", line)
 
-    def test_a_record_that_doesnt_verify_or_isnt_a_release_gates_doesnt_count(self):
+    def test_a_record_that_isnt_a_release_gates_doesnt_count(self):
         pin = self.execution_commit({"docs/plan-result.md": "x"})
         merge = self.release_merge(pin)
-        self.record_gate(merge, secret=bytes(range(60, 92)))  # signed by another key
         self.record_gate(merge, kind="ops")
         self.record_gate("f" * 40)  # another merge's
         self.assertIn(f"release {merge[:12]} merged a branch that is not in main", self.drift()[1])

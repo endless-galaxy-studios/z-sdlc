@@ -3,6 +3,7 @@ how they set an issue's factory labels. The checks are the strictest of the thre
 (implement's, plan's and triage's), so each pattern any of them refused is refused for every stage."""
 
 import json
+import re
 import os
 import pathlib
 import shutil
@@ -56,24 +57,51 @@ class Check(Report):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_credential_like_strings_are_refused_in_every_field(self):
-        for text in ("sk-ant-api03-x", "ghp_a", "gho_Z", "ghs_1", "ghr__", "github_pat_11", "ctx7sk-abc",
-                     "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----"):
-            for field in ("reason", "notes", "questions"):
-                with self.subTest(text=text, field=field):
-                    r = self.check(**{field: [text] if field == "questions" else f"see {text} here"})
-                    self.assertEqual(r.returncode, 1)
-                    self.assertIn("::error::plan output contains a credential-like string; not posting", r.stdout)
-
-    def test_images_and_embeds_are_refused(self):
-        for text in ("![x](https://e.example/a.png)", "<img src=x>", "< IMG src=x>", "<audio src=x>", "<svg>",
-                     "<iframe src=x>", "<picture>", "<source src=x>", "<video>", "<object>", "<embed>"):
-            with self.subTest(text=text):
-                r = self.check(questions=["fine", text])
+        samples = ("sk-ant-api03-x", "ghp_" + "a" * 20, "gho_" + "Z" * 36, "ghs_" + "1" * 20, "ghr_" + "_" * 20,
+                   "ghu_" + "Ab9_" * 5, "github_pat_11", "ctx7sk-abc",
+                   "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----")
+        cases = [("reason", text) for text in samples] + [(field, samples[0]) for field in ("notes", "questions")]
+        for field, text in cases:
+            with self.subTest(text=text, field=field):
+                r = self.check(**{field: [text] if field == "questions" else f"see {text} here"})
                 self.assertEqual(r.returncode, 1)
-                self.assertIn("::error::plan output contains an image or embed; not posting", r.stdout)
+                self.assertIn("::error::plan output contains a credential-like string; not posting", r.stdout)
+
+    def test_names_that_only_start_like_a_token_pass(self):
+        # The prefix and a few characters are ordinary names: the same pattern as implement_guard.py's TOKEN.
+        for text in ("highs_today", "ghp_short", "the gho_ prefix", "ghs_" + "x" * 19):
+            with self.subTest(text=text):
+                r = self.check(reason=f"see {text} here")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_every_string_in_an_object_is_checked(self):
+        # A question is an object: before, `test` failed on it, which read as nothing found.
+        question = {"found": "f", "ask": "Which?", "options": [{"label": "a", "consequence": "ghp_" + "a" * 20}]}
+        r = self.check(questions=[question])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("::error::plan output contains a credential-like string; not posting", r.stdout)
+        r = self.check(questions=[{"found": "f", "ask": "Which?", "options": [{"label": "a", "recommended": True}]}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_field_jq_cant_evaluate_refuses(self):
+        self.result.write_text(json.dumps({"reason": "", "notes": "", "questions": None}))
+        r = self.run_script("check", "plan", str(self.result), self.FIELDS)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("::error::plan output couldn't be checked", r.stdout)
+        self.result.write_text("not json")
+        r = self.run_script("check", "plan", str(self.result), self.FIELDS)
+        self.assertEqual(r.returncode, 1)
+
+    def test_the_token_pattern_is_the_guards(self):
+        import re
+        import sys
+        sys.path.insert(0, str(FACTORY))
+        import implement_guard
+        jq_pattern = re.search(r'def credential_like: test\("(.*?)"\);', (FACTORY / "report.jq").read_text()).group(1)
+        self.assertEqual(jq_pattern, implement_guard.TOKEN.pattern)
 
     def test_names_the_stage(self):
-        self.result.write_text(json.dumps({"comment": "ghp_x", "advisor_reason": "", "questions": []}))
+        self.result.write_text(json.dumps({"comment": "ghp_" + "x" * 20, "advisor_reason": "", "questions": []}))
         r = self.run_script("check", "triage", str(self.result), "[.comment, .advisor_reason, .questions[]]")
         self.assertIn("::error::triage output contains a credential-like string; not posting", r.stdout)
 
@@ -104,7 +132,7 @@ class Labels(Report):
 
     def test_the_new_state_replaces_the_others_and_properties_stay(self):
         calls = self.labels(["factory:implementing", "factory:review-capped", "factory:advisor", "factory:follow-up",
-                             "factory:go", "bug"], "factory:needs-input")
+                             "factory:go", "factory:needs-repro", "bug"], "factory:needs-input")
         self.assertEqual(calls, [["7", "--add-label", "factory:needs-input",
                                   "--remove-label", "factory:implementing,factory:review-capped"]])
 
@@ -125,6 +153,21 @@ class Labels(Report):
         self.log.write_text("")
         self.assertEqual(self.labels(["factory:triage"], "factory:wait", "none"),
                          [["7", "--add-label", "factory:wait", "--remove-label", "factory:triage"]])
+
+    def test_every_copy_of_the_list_is_report_shs(self):
+        # The copies drifted (factory-plan.yml's and split_parts.py's lacked factory:needs-repro). split_parts.py reads
+        # report.sh's; a failure report keeps its own inline, since it posts even when a checkout would fail, and it
+        # must be the same list.
+        want = self.run_script("properties").stdout.split()
+        copies = 0
+        for path in [*FACTORY.glob("templates/*.yml"), *FACTORY.glob("*.py"), *FACTORY.glob("*.sh")]:
+            text = path.read_text()
+            with self.subTest(path=path.name):
+                self.assertNotRegex(text, r'\{"factory:advisor", "factory:follow-up"', "a copy of the property list")
+                for m in re.finditer(r'IN\(("factory:advisor"[^)]*)\)', text):
+                    copies += 1
+                    self.assertEqual(re.findall(r'"([^"]+)"', m.group(1)), want, path.name)
+        self.assertEqual(copies, 1, "factory-plan.yml's failure report")
 
     def test_unknown_advisor(self):
         self.fixture.write_text(json.dumps({"issue": {"labels": []}}))

@@ -1,0 +1,40 @@
+{
+  "_doc": "The bundle's defaults for factory.json. Bundle code: every migration replaces this file, and a project never edits it. settings.py merges the project's factory.json over it, key by key at any depth, so a project sets a key in factory.json only to change it. A setting the bundle adds gets its default here, so no migration has to ask for it. What only a project or its organization has (the App, the job image, the echo service, the stack, the review rules) has no default: a factory.json without it still refuses to render. Optional settings whose absence turns something off (runners.ci, release, fixtures, browser, evidence, ci, limits.command_minutes) have none either.",
+  "runners": {
+    "strict": "factory",
+    "planning": "factory-plan",
+    "production": "factory-prod",
+    "general": "factory-general",
+    "general_replies": "factory-general-replies",
+    "groups": {
+      "shared": "factory-pool",
+      "ci": "factory-ci"
+    }
+  },
+  "environments": {
+    "writer": "factory-writer",
+    "planning": "factory-planning",
+    "production": "factory-production"
+  },
+  "models": {
+    "triage": {"default": "claude-sonnet-5-5", "options": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]},
+    "implement": {"default": "claude-sonnet-5-5", "options": ["claude-sonnet-5-5", "claude-opus-5-5"]},
+    "plan": {"default": "claude-opus-5-5", "options": ["claude-opus-5-5", "claude-sonnet-5-5"]},
+    "revise": "claude-sonnet-5-5",
+    "revise_doc": "claude-opus-5-5",
+    "improve": "claude-opus-5-5",
+    "smoke": {"default": "claude-sonnet-5-5", "options": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]},
+    "probe": "claude-haiku-5-5"
+  },
+  "limits": {
+    "agent_minutes": 240,
+    "code_revisions": 3,
+    "doc_revisions": 5
+  },
+  "improve": {
+    "cron": "23 22 * * 0"
+  },
+  "smoke": {
+    "host_probes": ""
+  }
+}

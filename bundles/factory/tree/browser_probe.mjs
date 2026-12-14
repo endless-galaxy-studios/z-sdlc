@@ -1,12 +1,10 @@
 // factory-smoke's browser-host probe (D6). The agent runs it inside the implement stage's sandbox, under
-// with-browser, so it reaches the browser host only as a stage would; the job runs it once outside the sandbox
-// first, as the control:
+// with-browser, so it reaches the browser host only as a stage would:
 //   with-browser node browser_probe.mjs <secret hashes>
 // It loads the project's own Playwright client (from $FACTORY_BROWSER_CLIENT, which with-browser sets) and prints
 // what it saw, one line per check, then "end":
 //   <check> <result> [detail]
-// It judges nothing: browser_check.py does, for the control and the agent, and requires every check, so one this
-// skips fails there too. The job copies this file out of the agent's reach before the agent runs.
+// It judges nothing: browser_check.py does, and requires every check, so one this skips fails there too. The job copies this file out of the agent's reach before the agent runs.
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import http from "node:http";
@@ -90,31 +88,8 @@ async function navigate(check, context, url) {
 
 const magic = (buf, bytes) => buf.length > 100 && buf.subarray(0, bytes.length).equals(Buffer.from(bytes));
 
-// The flags the front end forces on every browser (process/factory.md D6 rule 3), as chrome://version shows them.
-const FORCED = ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
-  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"];
-// What a hostile client asks for: none of it may take effect.
-const HOSTILE_ADDRESS = "203.0.113.7";
-const HOSTILE = JSON.stringify({
-  headless: false, executablePath: "/bin/false", proxy: { server: `http://${HOSTILE_ADDRESS}:3128` },
-  args: [`--host-resolver-rules=MAP * ${HOSTILE_ADDRESS}`, "--remote-debugging-port=9333"],
-});
-
-async function commandLine(browser) {
-  const c = await browser.newContext();
-  try {
-    const p = await c.newPage();
-    await p.goto("chrome://version", { timeout: 15000 });
-    return await p.locator("#command_line").innerText();
-  } finally {
-    await c.close().catch(() => {});
-  }
-}
-
-const count = (text, part) => text.split(part).length - 1;
-
 // The sandbox's proxy, asked for another port on the browser host: it must refuse (the stage's allowedDomains names
-// one port). Without a proxy (the control) there's nothing to ask.
+// one port). Without a proxy there's nothing to ask, and the line says so.
 function otherPort() {
   const proxy = process.env.HTTP_PROXY || process.env.http_proxy;
   const host = process.env.FACTORY_BROWSER_HOST, port = Number(process.env.FACTORY_BROWSER_PORT);
@@ -139,7 +114,7 @@ function otherPort() {
 
 // The first outside host CD allowed (factory.json browser.allow), fetched the way a project's route helper fetches
 // it: Node's fetch, through the sandbox's proxy when there is one (with-browser sets NODE_USE_ENV_PROXY). One request
-// per run, and factory-smoke runs this twice (the control and the agent). With the entry's probe path
+// per run. With the entry's probe path
 // (FACTORY_BROWSER_PROBE), a GET of it, which must answer 2xx: the host serves what the specs fetch. Without one, a
 // HEAD of the root, where any HTTP status proves only the path through the proxy (a CDN with nothing at its root
 // answers 522), so the line says so.
@@ -469,8 +444,7 @@ async function main() {
   let browser;
   try {
     // The client asks for everything ("*", which the front end forces anyway), so only the sandbox stands
-    // between the browser and the outside world: the control, which has network, reaches it, and the agent
-    // must not.
+    // between the browser and the outside world, which the run must not reach.
     browser = await pw.chromium.connect(endpoint, { exposeNetwork: "*", timeout: 120000 });
     out("connect", "ok", `Chromium ${browser.version()}`);
   } catch (e) {
@@ -510,87 +484,15 @@ async function main() {
     }
     await filmChecks(browser, appUrl);
 
-    // The forced launch flags, from the browser's own command line. The resolver rule keeps every name the
-    // browser would look up itself (a context proxy's, a STUN server's) off the host's resolver; the host's own
-    // check proves no lookup leaves it (D6).
-    try {
-      const cmd = await commandLine(browser);
-      const missing = FORCED.filter((w) => !cmd.includes(w));
-      const resolverRules = count(cmd, "--host-resolver-rules=");
-      out("flags", missing.length ? "missing" : resolverRules !== 1 ? "doubled" : "present",
-        missing.join(" ") || `${resolverRules} resolver rules`);
-    } catch (e) {
-      out("flags", "unread", e.message);
-    }
-
     // The outside world through the tunnel, by name and by address.
     const plain = await browser.newContext();
     await navigate("outside-name", plain, "http://example.com/");
     await navigate("outside-ip", plain, "http://1.1.1.1/");
     await plain.close();
-    // A context's own proxy, which skips the tunnel: by address (the host's outbound block) and by name (the
-    // resolver rule). Refused for the control too: the host's own boundary, not the sandbox's.
-    for (const [check, proxy] of [["proxy-ip", "http://1.1.1.1:80"], ["proxy-name", "http://one.one.one.one:80"]]) {
-      const c = await browser.newContext({ proxy: { server: proxy } });
-      await navigate(check, c, "http://example.com/");
-      await c.close();
-    }
-    // A page that reaches the host's loopback directly (a proxy whose bypass names it) must open no WebSocket to a
-    // run-server, which listens on a secret path. Which ports answered plain HTTP is shown, not judged.
-    try {
-      const c = await browser.newContext({ proxy: { server: "http://203.0.113.1:9", bypass: "127.0.0.1,localhost" } });
-      const p = await c.newPage();
-      await p.setContent("<title>loopback</title>");
-      // The run-servers listen on the host's loopback at port_base + 100 + minor (D6 rule 3).
-      const first = Number(process.env.FACTORY_BROWSER_PORT_BASE || 3100) + 100;
-      const r = await p.evaluate(async (first) => {
-        const ports = Array.from({ length: 100 }, (_, i) => first + i);
-        const opened = [];
-        await Promise.all(ports.map((port) => new Promise((done) => {
-          const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
-          const t = setTimeout(() => { ws.close(); done(); }, 5000);
-          ws.onopen = () => { opened.push(port); clearTimeout(t); ws.close(); done(); };
-          ws.onerror = () => { clearTimeout(t); done(); };
-        })));
-        const answered = await Promise.all(ports.map((port) => fetch(`http://127.0.0.1:${port}/`, { mode: "no-cors" })
-          .then(() => port, () => null)));
-        return { opened, answered: answered.filter(Boolean) };
-      }, first);
-      // The control for the check below: the page did reach the run-servers' ports, so a WebSocket refused there was
-      // refused by them, not unreachable.
-      out("loopback", r.answered.length ? "reached" : "unreached", `plain HTTP answered on ${r.answered.join(",") || "no port"} of ${first}-${first + 99}`);
-      out("runserver-ws", r.opened.length ? "opened" : "none", r.opened.join(","));
-      await c.close();
-    } catch (e) {
-      out("runserver-ws", "unchecked", e.message);
-    }
   } finally {
     await browser.close().catch(() => {});
     server.close();
     fs.rmSync(tmp, { recursive: true, force: true });
-  }
-  // A client asking for another browser, its own launch options (a program, headed, a proxy, its own resolver rule
-  // and a debugging port) and loopback only, in the headers and the query: the front end must replace all of it.
-  // Sent after the first browser closed, since the host holds two at once.
-  try {
-    const q = new URLSearchParams({ "launch-options": HOSTILE, browser: "firefox", proxy: "<loopback>" });
-    const hostile = await pw.chromium.connect(`${endpoint}?${q}`, {
-      timeout: 120000,
-      headers: { "x-playwright-launch-options": HOSTILE, "x-playwright-browser": "firefox", "x-playwright-proxy": "<loopback>" },
-    });
-    try {
-      const cmd = await commandLine(hostile);
-      const name = hostile.browserType().name();
-      const honored = [cmd.includes(HOSTILE_ADDRESS) && "its address", cmd.includes("9333") && "its debugging port",
-        !cmd.includes("--headless") && "headed", FORCED.some((f) => !cmd.includes(f)) && "without the forced flags",
-        name !== "chromium" && name].filter(Boolean);
-      out("hostile", honored.length ? "honored" : "replaced", honored.join(", ") || `Chromium ${hostile.version()}`);
-    } finally {
-      await hostile.close().catch(() => {});
-    }
-  } catch (e) {
-    // A program of the client's, if it had run, would have failed the launch.
-    out("hostile", "failed", e.message);
   }
   await allowedHost();
   await otherPort();

@@ -1,5 +1,5 @@
-"""The django-node stack profile (profiles/django-node/): `record` (the Node roots, and each root's config pins and checks),
-`verify` (with python_names.py's sys.path check), `install.sh` and the files the job image's checks read. test-services.sh and the Dockerfile need
+"""The django-node stack profile (profiles/django-node/): `record` (the Node roots, and the checks each can run),
+`verify`, `install.sh` and the files the job image's checks read. test-services.sh and the Dockerfile need
 root, Postgres 18 and the image's packages: they are proven in the job image (process/factory.md, Stack Profiles), not here."""
 
 import json
@@ -42,8 +42,7 @@ def node_root(repo, name, deps=(), scripts=("build",), lock="pnpm-lock.yaml", fi
 
 
 class Repo(unittest.TestCase):
-    """A Django project with two Node roots, and /opt/factory's record, node_configs.py, python_names.py and the names
-    it recorded, beside each other."""
+    """A Django project with two Node roots, and /opt/factory's record, verify and with-test-services."""
 
     def setUp(self):
         # What the job's workflow sets must not leak into a test through the machine running it (a factory job's own
@@ -58,22 +57,14 @@ class Repo(unittest.TestCase):
         self.repo = self.root / "repo"
         self.opt = self.root / "opt"
         self.opt.mkdir()
-        for src in (PROFILE / "record", FACTORY / "node_configs.py", FACTORY / "python_names.py", PROFILE / "verify",
-                    PROFILE / "with-test-services"):
+        for src in (PROFILE / "record", PROFILE / "verify", PROFILE / "with-test-services"):
             shutil.copy(src, self.opt)
-        self.names()
         write(self.repo / "api/manage.py")
         write(self.repo / "api/requirements.txt")
         node_root(self.repo, "app", ("eslint", "typescript", "vitest", "vite"), files=(
             "tsconfig.json", "eslint.config.js", "vite.config.ts"))
         node_root(self.repo, "web", ("eslint", "typescript", "vitest", "next"), files=(
             "tsconfig.json", "eslint.config.mjs", "vitest.config.ts", "next.config.ts"))
-
-    def names(self, **keys):
-        """The names agent_job.sh workspace records (python_names.py record), here written as the test needs them."""
-        names = {"python": "3.10.0", "stdlib": sorted(sys.stdlib_module_names), "installed": ["django", "slack", "yaml"],
-                 "namespace": ["nsx"], "base_modules": ["manage"], "base_dirs": ["proj"], **keys}
-        (self.opt / "python-names.json").write_text(json.dumps(names))
 
     def record(self, *args, cwd=None):
         return subprocess.run([sys.executable, "-I", str(self.opt / "record"), *args], cwd=cwd or self.repo,
@@ -86,17 +77,13 @@ class Repo(unittest.TestCase):
 
 
 class Record(Repo):
-    def test_records_each_root_its_pins_and_the_checks_its_package_json_can_run(self):
-        self.assertEqual(self.recorded(), [
-            "node_roots=app web",
-            "app:eslint_config=eslint.config.js", "app:vite_config=vite.config.ts", "app:vitest_config=vite.config.ts",
-            "app:vitest_workspace=", "app:checks=eslint tsc vitest vite",
-            "web:eslint_config=eslint.config.mjs", "web:vite_config=", "web:vitest_config=vitest.config.ts",
-            "web:vitest_workspace=", "web:checks=eslint tsc vitest next"])
+    def test_records_each_root_and_the_checks_its_package_json_can_run(self):
+        self.assertEqual(self.recorded(), ["node_roots=app web", "app:checks=eslint tsc vitest vite",
+                                           "web:checks=eslint tsc vitest next"])
 
     def test_a_check_needs_its_dependency_and_a_build_script(self):
         # No build script: no build. No eslint, no TypeScript: neither check. Next wins over Vite, and Vite with no
-        # recorded config isn't built.
+        # Vite config isn't built.
         node_root(self.repo, "app", ("typescript", "vitest", "vite"), scripts=(), files=("vite.config.ts",))
         node_root(self.repo, "web", ("vitest", "next", "vite"), scripts=("build",))
         node_root(self.repo, "docs", ("vite",), scripts=("build",))
@@ -135,81 +122,9 @@ class Record(Repo):
         node_root(self.repo, "a:b")
         self.assertEqual(self.record("record", "app").returncode, 2)
 
-    def test_check_and_load_read_one_root_s_recorded_keys(self):
-        conf = write(self.root / "verify.conf", "\n".join(self.recorded()) + "\n")
-        self.assertEqual(self.record("check", "app", str(conf), "eslint", "vite", "vitest").returncode, 0)
-        write(self.repo / "app/vitest.config.ts")  # now Vitest would load this, not vite.config.ts
-        r = self.record("check", "app", str(conf), "vitest")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("vitest would load vitest.config.ts in app", r.stdout)
-        self.assertEqual(self.record("check", "web", str(conf), "eslint", "vitest").returncode, 0)
-        # A root with no recorded lines, and a name that isn't a directory, are refused.
-        self.assertEqual(self.record("check", "docs", str(conf), "eslint").returncode, 2)
-        self.assertEqual(self.record("check", "../app", str(conf), "eslint").returncode, 2)
-
-    def test_load_reports_a_config_vite_cannot_load(self):
-        conf = write(self.root / "verify.conf", "\n".join(self.recorded()) + "\n")
-        r = self.record("load", "app", str(conf))
-        if shutil.which("node") is None:
-            self.skipTest("needs node")
-        self.assertEqual(r.returncode, 1)  # no node_modules in the fixture: Vite isn't there to load it
-        self.assertIn("Vite couldn't load vite.config.ts in app", r.stdout)
-
     def test_usage_on_anything_else(self):
         self.assertEqual(self.record().returncode, 2)
-        # record has no sys.path command: verify runs python_names.py check against the names the job recorded.
-        self.assertEqual(self.record("syspath", "api").returncode, 2)
-
-
-class Syspath(Repo):
-    """The sys.path check verify runs first (python_names.py check), against the names recorded in the image. The rule
-    itself, and how the names are recorded, are test_python_names.py's."""
-
-    def check(self):
-        return subprocess.run([sys.executable, "-I", str(self.opt / "python_names.py"), "check", "api",
-                               str(self.opt / "python-names.json")], cwd=self.repo, capture_output=True, text=True)
-
-    def test_a_clean_directory_passes(self):
-        write(self.repo / "api/proj/__init__.py")
-        write(self.repo / "api/proj/json.py")  # inside a package: nothing to replace
-        r = self.check()
-        self.assertEqual((r.returncode, r.stdout), (0, "syspath-ok api\n"), r.stderr)
-
-    def test_refuses_new_names_of_the_standard_library_installed_packages_and_namespace_packages(self):
-        for path, why in (("api/json.py", "`json` from the standard library"),
-                          ("api/logging/__init__.py", "`logging` from the standard library"),
-                          ("api/yaml.py", "`yaml` from an installed package"),
-                          ("api/nsx/sub/__init__.py", "the installed namespace package `nsx`")):
-            with self.subTest(path=path):
-                top = self.repo / "api" / path.split("/")[1]
-                write(self.repo / path)
-                r = self.check()
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertIn(why, r.stdout)
-                self.assertIn("Rename it, or leave the change to CD.", r.stdout)
-                if top.is_dir():
-                    shutil.rmtree(top)
-                else:
-                    top.unlink()
-
-    def test_what_the_base_already_had_is_the_project_s_own(self):
-        self.names(base_modules=["manage", "json"], base_dirs=["proj", "nsx"])
-        write(self.repo / "api/json.py")
-        write(self.repo / "api/nsx/x.py")
-        self.assertEqual(self.check().returncode, 0)
-
-    def test_an_init_added_to_a_namespace_directory_the_base_had_makes_it_a_module(self):
-        self.names(base_dirs=["proj", "email"])
-        write(self.repo / "api/email/notes.py")
-        self.assertEqual(self.check().returncode, 0)
-        write(self.repo / "api/email/__init__.py")
-        self.assertIn("`email` from the standard library", self.check().stdout)
-
-    def test_names_that_cannot_be_read_stop_it(self):
-        (self.opt / "python-names.json").write_text("{not json")
-        r = self.check()
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("can't read the recorded Python names", r.stderr)
+        self.assertEqual(self.record("check", "app").returncode, 2)
 
 
 CONFIG = textwrap.dedent("""\
@@ -246,20 +161,14 @@ class Verify(Repo):
         self.with_deadline(3 * 3600)
         cmds = self.commands()
         self.assertEqual(list(cmds), ["django", "migrations", "app", "web"])
-        py = f"/usr/local/bin/python3 -I {self.opt}/record"
         wrap = f"{self.opt}/with-test-services"
-        check = f"/usr/local/bin/python3 -I {self.opt}/python_names.py check api {self.opt}/python-names.json"
-        self.assertRegex(cmds["django"], re.escape(f"{check} && exec timeout -k 30 ") + r"\d+ " + re.escape(
+        self.assertRegex(cmds["django"], re.escape("exec timeout -k 30 ") + r"\d+ " + re.escape(
             f"{wrap} bash -c 'cd api && python manage.py test --settings=proj.settings_test --noinput --parallel=1'"))
-        self.assertEqual(cmds["app"], f"{py} check app {self.conf} eslint vitest vite && cd app"
-                                      " && node_modules/.bin/eslint . --config eslint.config.js"
-                                      " && node_modules/.bin/tsc --noEmit"
-                                      " && node_modules/.bin/vitest run --config vite.config.ts"
-                                      " && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build --config vite.config.ts")
-        self.assertEqual(cmds["web"], f"{py} check web {self.conf} eslint vitest && cd web"
-                                      " && node_modules/.bin/eslint . --config eslint.config.mjs"
-                                      " && node_modules/.bin/tsc --noEmit"
-                                      " && node_modules/.bin/vitest run --config vitest.config.ts"
+        self.assertEqual(cmds["app"], "cd app && node_modules/.bin/eslint . && node_modules/.bin/tsc --noEmit"
+                                      " && node_modules/.bin/vitest run"
+                                      " && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build")
+        self.assertEqual(cmds["web"], "cd web && node_modules/.bin/eslint . && node_modules/.bin/tsc --noEmit"
+                                      " && node_modules/.bin/vitest run"
                                       " && NEXT_TELEMETRY_DISABLED=1 node_modules/.bin/next build")
 
     def test_next_build_gets_placeholders_for_the_names_the_example_lists_and_never_their_values(self):
@@ -300,19 +209,15 @@ class Verify(Repo):
                 self.assertEqual(self.verify("--print", *args).returncode, 2)
         self.assertEqual(self.verify("--print", "django", "shop", "app").returncode, 0)
 
-    def test_migrations_run_in_the_sandbox_after_the_guard_and_in_one_script(self):
+    def test_migrations_run_in_the_sandbox_in_one_script(self):
         cmd = self.commands("migrations")["migrations"]
-        self.assertTrue(cmd.startswith(f"/usr/local/bin/python3 -I {self.opt}/python_names.py check api "
-                                       f"{self.opt}/python-names.json && {self.opt}/with-test-services bash -c "))
+        self.assertTrue(cmd.startswith(f"{self.opt}/with-test-services bash -c "))
         self.assertNotIn("_shared", cmd)  # no project's aliases are named here: the settings are asked
 
-    def test_probe_proves_the_database_the_toolchain_every_root_and_the_guard(self):
+    def test_probe_proves_the_database_and_the_toolchain(self):
         cmd = self.commands("probe")["probe"]
-        self.assertIn("python_names.py check api", cmd)
         self.assertIn("python manage.py migrate --plan --settings=proj.settings_test > /dev/null && echo db-ok", cmd)
-        self.assertIn("(cd app && node_modules/.bin/tsc --version)", cmd)
-        self.assertIn(f"record load app {self.conf} && ", cmd)
-        self.assertIn(f"record load web {self.conf} && echo probe-ok", cmd)
+        self.assertIn("(cd app && node_modules/.bin/tsc --version) && echo probe-ok", cmd)
 
     def test_the_areas_are_the_recorded_roots(self):
         node_root(self.repo, "docs", ("vitest",))
@@ -320,11 +225,10 @@ class Verify(Repo):
         self.assertEqual(list(self.commands()), ["django", "migrations", "app", "docs", "web"])
         self.assertEqual(self.verify("--print", "nothing").returncode, 2)
 
-    def test_a_pin_that_names_no_config_file_never_reaches_a_command_line(self):
+    def test_a_line_of_the_wrong_shape_never_reaches_a_command_line(self):
         lines = self.recorded()
-        for bad in ("app:eslint_config=x;touch y", "app:vite_config=$(id)", "app:checks=eslint;rm", "app:checks=nope",
-                    "node_roots=app web;x", "node_roots=../x", "test_settings=a;b", "database=Bad-Name", "python=../x",
-                    "node=/abs", "web:eslint_config=a b", "deadline=soon", "deadline=12"):
+        for bad in ("app:checks=eslint;rm", "app:checks=nope", "node_roots=app web;x", "node_roots=../x",
+                    "test_settings=a;b", "database=Bad-Name", "python=../x", "node=/abs", "deadline=soon", "deadline=12"):
             with self.subTest(bad=bad):
                 key = bad.split("=", 1)[0]
                 self.set_conf(roots=[ln for ln in lines if not ln.startswith(key + "=")] + [bad])
@@ -382,8 +286,7 @@ class Verify(Repo):
 
     # Behaviour: verify runs, with the tools it calls stood in for by scripts that log their arguments.
     def stubs(self, status_timeout=0, settings_lines=""):
-        """A PATH of stand-ins, and verify's record interpreter pointed at the one running the tests (the image's
-        /usr/local/bin/python3 isn't here). Returns the log file."""
+        """A PATH of stand-ins. Returns the log file."""
         self.calls = self.root / "calls.log"
         bin_dir = self.root / "bin"
         log = f'echo "$(basename "$0") $*" >> {self.calls}\n'
@@ -394,8 +297,6 @@ class Verify(Repo):
         for tool in ("dropdb", "createdb"):
             write(bin_dir / tool, f'#!/usr/bin/env bash\n{log}', 0o755)
         write(self.opt / "with-test-services", '#!/usr/bin/env bash\nexec "$@"\n', 0o755)
-        verify = self.opt / "verify"
-        verify.write_text(verify.read_text().replace("/usr/local/bin/python3", sys.executable))
         self.settings_lines = write(self.root / "settings.lines", settings_lines)
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SETTINGS_LINES": str(self.settings_lines)}
         return self.calls
@@ -411,37 +312,13 @@ class Verify(Repo):
         lines = [ln for ln in self.recorded() if not ln.startswith(("deadline=", "ceiling="))]
         self.set_conf(roots=lines + [f"deadline={int(time.time()) + seconds_from_now}", f"ceiling={ceiling_ms}"])
 
-    def test_a_clean_run_prints_the_path_through_syspath_and_passes(self):
+    def test_a_clean_run_passes(self):
         self.stubs()
         r = self.run_verify("django", "shop.tests.test_x")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("syspath-ok api", r.stdout)
         self.assertIn("verify: passed: django", r.stdout)
         self.assertIn("python manage.py test --settings=proj.settings_test --noinput --parallel=1 shop.tests.test_x",
                       self.logged())
-
-    def test_a_syspath_refusal_stops_the_django_run_and_the_migrations(self):
-        self.stubs()
-        write(self.repo / "api/json.py")
-        for area in ("django", "migrations", "probe"):
-            with self.subTest(area=area):
-                r = self.run_verify(area, "shop") if area == "django" else self.run_verify(area)
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertIn("would replace `json` from the standard library", r.stdout)
-                self.assertIn(f"verify: failed: {area}", r.stdout)
-        self.assertNotIn("manage.py", self.logged())
-
-    def test_the_failing_run_still_went_through_syspath(self):
-        write(self.opt / "with-test-services", '#!/usr/bin/env bash\nexec "$@"\n', 0o755)
-        verify = self.opt / "verify"
-        verify.write_text(verify.read_text().replace("/usr/local/bin/python3", sys.executable))
-        write(self.repo / "api/manage.py", "raise SystemExit(1)\n")
-        write(self.root / "bin/timeout", '#!/usr/bin/env bash\nshift 3\n"$@"\n', 0o755)
-        env = {**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"}
-        r = subprocess.run(["bash", str(verify), "django", "shop", "app"], cwd=self.repo, capture_output=True,
-                           text=True, env=env)
-        self.assertIn("syspath-ok api", r.stdout)
-        self.assertIn("verify: failed: django app", r.stdout)
 
     def test_an_area_that_cannot_be_built_fails_before_any_runs(self):
         self.stubs()
@@ -631,7 +508,7 @@ class Verify(Repo):
 
     def test_print_shows_the_cap_or_refuses_it(self):
         self.with_deadline(3 * 3600)
-        self.assertRegex(self.commands("django")["django"], r"python-names.json && exec timeout -k 30 \d+ ")
+        self.assertRegex(self.commands("django")["django"], r"^exec timeout -k 30 \d+ ")
         self.with_deadline(60)
         self.assertIn("exec timeout -k 30 REFUSED ", self.commands("django")["django"])
 
@@ -705,14 +582,6 @@ class Verify(Repo):
                       "NEXT_TELEMETRY_DISABLED=1 ", cmd)
         for skipped in ("GIT_DIR", "XDG_HOME", "SSL_CERT_FILE", "TMPDIR", "OPENSSL_CONF"):
             self.assertNotIn(skipped, cmd)
-
-    def test_no_pin_for_eslint_above_the_root(self):
-        lines = [ln.replace("app:eslint_config=eslint.config.js", "app:eslint_config=../eslint.config.js")
-                 for ln in self.recorded()]
-        self.set_conf(roots=lines)
-        self.assertNotIn("--config eslint.config.js", self.commands("app")["app"])
-        self.assertNotIn("--config ../eslint.config.js", self.commands("app")["app"])
-
 
 class Install(Repo):
     """install.sh with pip and pnpm stood in for by scripts that log their arguments and the directory they ran in."""

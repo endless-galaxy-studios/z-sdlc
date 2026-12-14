@@ -1,0 +1,135 @@
+# Factory merged (phase 3): what follows CD's merge of a factory PR into the default branch (F17). factory-advance
+# runs on the merge's pull_request event, whose merge ref the main-only writer environment refuses, so it only works
+# out the route from the PR's branch and dispatches this on the default branch. As the factory App, this lifts a halt
+# on the issue (CD's merge is CD starting something), says what comes next, then starts it:
+# - spec (full tier): factory-plan writes the plan from the approved spec;
+# - plan: factory-implement executes the plan the PR added;
+# - split: factory-split files the parts;
+# - impl: factory-follow-ups gets the follow-up checklist as merged (it files only an executed plan's), and, when the
+#   plan releases, factory-release-pr opens the release PR.
+# The dispatches come last: a run that fails before them started nothing, so re-running it starts each stage once.
+# Dispatch advances (D1 rule 2).
+name: factory-merged
+run-name: "factory-merged: PR #${{ inputs.pr }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The merged factory PR
+        type: number
+        required: true
+      issue_number:
+        description: Its issue, from its factory/<n>-<route> branch
+        type: number
+        required: true
+      route:
+        description: What the PR's branch says it was
+        type: choice
+        options: [spec, plan, split, impl]
+        required: true
+      checklist_b64:
+        description: An impl PR's follow-up checklist at merge, base64 (follow_ups.py excerpt); empty when it has none
+        type: string
+        required: false
+      release:
+        description: An impl PR whose plan releases, where production follows a release branch (D4 rule 13)
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One run per PR at a time.
+concurrency:
+  group: factory-merged-${{ inputs.pr }}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      # Starts what comes next (D1 rule 2: dispatch advances).
+      actions: write
+      contents: read
+      # The plan a plan PR added.
+      pull-requests: read
+    steps:
+      # halt.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The lift's markers and labels, and the notice, as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      # Before the dispatch, so the stage it starts never meets the halt and holds itself: CD's merge lifts a halt on
+      # the issue and drops what it held (halt.py).
+      - name: Lift a halt
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ inputs.issue_number }}
+          PR: ${{ inputs.pr }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/factory/halt.py drop "$ISSUE" "you merged #$PR" > /dev/null
+
+      - name: Start what comes next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          ROUTE: ${{ inputs.route }}
+          ISSUE: ${{ inputs.issue_number }}
+          PR: ${{ inputs.pr }}
+          CHECKLIST_B64: ${{ inputs.checklist_b64 }}
+          RELEASE: ${{ inputs.release }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Worked out and said first, started last.
+          notice=""
+          case $ROUTE in
+            spec)
+              notice="Spec approved (#$PR merged): planning started." ;;
+            plan)
+              # The plan the PR added (the plan stage may only change docs/): lite or full tier.
+              plan=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate \
+                     --jq '.[] | select(.status == "added") | .filename
+                           | select(test("^docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\\.md$"))' | head -1)
+              [ -n "$plan" ] || { echo "::error::PR #$PR added no plan"; exit 1; }
+              notice="Plan approved (#$PR merged): execution started." ;;
+          esac
+          if [ -n "$notice" ]; then
+            GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "$notice <sub>factory advance · [run]($RUN_URL)</sub>"
+            echo "$notice" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          case $ROUTE in
+            spec)
+              gh workflow run factory-plan.yml --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE" ;;
+            plan)
+              gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE" -f plan="$plan" ;;
+            split)
+              gh workflow run factory-split.yml --ref "$DEFAULT_BRANCH" -f pr="$PR"
+              echo "Filing the parts of #$ISSUE's split (PR #$PR)" >> "$GITHUB_STEP_SUMMARY" ;;
+            impl)
+              if [ -n "$CHECKLIST_B64" ]; then
+                gh workflow run factory-follow-ups.yml --ref "$DEFAULT_BRANCH" -f pr="$PR" -f checklist_b64="$CHECKLIST_B64"
+              else
+                echo "No follow-up checklist in PR #$PR."
+              fi
+              if [ "$RELEASE" = true ]; then
+                gh workflow run factory-release-pr.yml --ref "$DEFAULT_BRANCH" -f pr="$PR"
+                echo "Opening the release PR for #$PR" >> "$GITHUB_STEP_SUMMARY"
+              fi ;;
+          esac

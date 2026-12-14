@@ -1,52 +1,45 @@
-# Factory gate (design rule D4): one production gate of an executing plan, approved by CD.
-# factory-gate-request.yml dispatches it with the request; the title carries the request's digest.
-#   prepare  (hosted) rebuilds the request from the plan on the default branch, the PR head and the
-#            earlier signed results, refuses a mismatch, shows the request in the run summary and on
-#            the PR.
+# Factory gate (design rule D4): one production gate of an executing plan, approved by CD. factory-implement asks for
+# it when execution stops at a gate, factory-revise when a revision does (both with the commit they pushed),
+# factory-gate-trigger.yml when CD adds factory:gate-retry, and factory-advance when CD merges a release gate's
+# release PR.
+#   prepare  (hosted) builds the request once, from the approved plan on the default branch, the PR's head and the
+#            earlier gates' results, shows it in the run summary and on the PR, and hands its identity (gate,
+#            attempt, kind, digest) to execute. It asks for nothing, and execute and report skip, when the issue is
+#            halted, the requester isn't CD, the PR has moved since the factory stopped, a run already waits for this
+#            request, or a release gate waits for CD's merge. A release gate (D4 rule 13) first pins the stopped commit
+#            on a branch nothing can move and opens a release PR from it into the release branch; CD's merge is the
+#            deploy, and the run factory-advance asks for after it is the one that checks production serves it.
 #   execute  (production runner) waits for CD's approval in environment %{environments.production}, then hands
-#            the run to the root broker (factory-op) over its socket. The broker re-checks everything with
-#            GitHub itself, runs an operation gate's steps (a CD gate has none: CD's approval is the gate),
-#            and returns a signed receipt either way.
-#   report   (hosted) verifies the receipt with production/receipt.pub, posts it, updates the tracker, and
-#            on success starts the next execution segment on the same PR.
+#            the run and the request's identity to the root broker (factory-op) over its socket. The broker re-checks
+#            everything with GitHub itself, runs an operation gate's steps (a CD gate has none: CD's approval is the
+#            gate), and returns its receipt either way.
+#   report   (hosted) checks the receipt answers this request, posts it, updates the tracker, and on
+#            success starts the next execution segment on the same PR.
 # The production runner group takes only this workflow, from the default branch.
 name: factory-gate
-run-name: "factory-gate #${{ inputs.pr }} ${{ inputs.gate }} a${{ inputs.attempt }} ${{ inputs.kind }} ${{ inputs.digest }}"
+run-name: "factory-gate #${{ inputs.pr }}"
 
 on:
   workflow_dispatch:
     inputs:
       pr:
-        description: The factory execution PR
+        description: The factory execution PR stopped at a gate
         type: number
         required: true
-      gate:
-        description: The gate (G1, G2, ...)
+      requester:
+        description: Who asked with factory:gate-retry (needs write access); empty when the factory asks
         type: string
-        required: true
-      attempt:
-        description: Attempt number for this gate
-        type: number
-        required: true
-      kind:
-        description: ops (the production runner runs it), cd (CD runs the runbook) or release (CD merged its release PR; the runner checks production serves it)
-        type: choice
-        options: [ops, cd, release]
-      digest:
-        description: The request's digest (sha256)
+        default: ""
+      head:
+        description: The commit the factory stopped at; no request if the PR has moved since. Empty for a retry
         type: string
-        required: true
-      request:
-        description: The request, base64 JSON (factory-gate-request.yml builds it)
+        default: ""
+      released:
+        description: The release PR whose merge asked for this (factory-advance), for a release gate; empty otherwise
         type: string
-        required: true
+        default: ""
 
 permissions: {}
-
-# One gate run per PR at a time; the broker also serializes every gate on the host.
-concurrency:
-  group: factory-gate-${{ inputs.pr }}
-  cancel-in-progress: false
 
 env:
   PR: ${{ inputs.pr }}
@@ -58,51 +51,330 @@ jobs:
     runs-on: ubuntu-latest
     environment: %{environments.writer}
     timeout-minutes: 10
+    # One request at a time for a PR, so each sees every earlier one on the PR. Not the whole run: a run waiting for
+    # approval would hold the next request back, which then couldn't replace it when it's stale. The broker also
+    # serializes every gate on the host.
+    concurrency:
+      group: factory-gate-prepare-${{ inputs.pr }}
     permissions:
+      actions: write
       contents: read
       issues: read
       pull-requests: read
     outputs:
-      kind: ${{ steps.check.outputs.kind }}
+      gate: ${{ steps.request.outputs.gate }}
+      attempt: ${{ steps.request.outputs.attempt }}
+      kind: ${{ steps.request.outputs.kind }}
+      digest: ${{ steps.request.outputs.digest }}
+      request: ${{ steps.request.outputs.request }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - name: Check the request against the plan, the PR and the earlier results
-        id: check
+      # Comments and labels on the PR, and a release gate's release PR, as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      # A release gate's pinned branch needs a contents token. It's minted only for a release gate, and used only in
+      # the step that pins: no step that parses the PR, its comments or the plan holds it.
+      # A halt on the PR's issue (halt.py). CD's factory:gate-retry lifts it, and drops what it held, and so does CD's
+      # merge of a release gate's release PR (factory-advance passes it as `released`: that run, on the release
+      # branch's ref, can't post as the App); the factory's own request is held, as this run, which lifting the halt
+      # re-runs from the start.
+      - name: Hold or lift a halt
+        id: halt
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # people.py's check, as every other caller makes it.
+          READ_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REQUESTER: ${{ inputs.requester }}
+          RELEASED: ${{ inputs.released }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Whether the requester is CD, asked once for the job: only CD's factory:gate-retry lifts a halt or asks
+          # again (R3). A failed check fails the job, which would otherwise go on under a halt or without an answer.
+          if [ -n "$REQUESTER" ]; then
+            code=0
+            GH_TOKEN="$READ_TOKEN" python3 -I .github/factory/people.py is-cd --login "$REQUESTER" || code=$?
+            case $code in
+              0) is_cd=yes ;;
+              1) is_cd=no ;;
+              *) echo "::error::whether @$REQUESTER is CD isn't known (people.py)"; exit 1 ;;
+            esac
+            echo "requester_is_cd=$is_cd" >> "$GITHUB_OUTPUT"
+          fi
+          ref=$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.ref)
+          # Not an execution PR: the request step below refuses it.
+          [[ $ref =~ ^factory/([0-9]+)-impl$ ]] || exit 0
+          issue=${BASH_REMATCH[1]}
+          if [ -n "$REQUESTER" ]; then
+            # Only CD's lifts it; the request step says why anyone else's does nothing.
+            if [ "$is_cd" = yes ]; then
+              python3 -I .github/factory/halt.py drop "$issue" "you added \`factory:gate-retry\` on #$PR" > /dev/null
+            fi
+          elif [ -n "$RELEASED" ]; then
+            python3 -I .github/factory/halt.py drop "$issue" "you merged #$RELEASED" > /dev/null
+          else
+            code=0
+            label=$(python3 -I .github/factory/halt.py halted "$issue") || code=$?
+            case $code in
+              0) python3 -I .github/factory/halt.py hold "$issue" factory-gate.yml "$PR" "$RUN_ID"
+                 echo "held=true" >> "$GITHUB_OUTPUT"
+                 echo "Held: #$issue is under $label." >> "$GITHUB_STEP_SUMMARY" ;;
+              1) ;;
+              *) exit 1 ;;
+            esac
+          fi
+
+      - name: Find a release gate's pinned branch
+        id: release
+        if: steps.halt.outputs.held != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          REQUEST: ${{ inputs.request }}
-          GATE: ${{ inputs.gate }}
-          ATTEMPT: ${{ inputs.attempt }}
-          KIND: ${{ inputs.kind }}
-          DIGEST: ${{ inputs.digest }}
+          RELEASE_BRANCH: "%{release.branch?}"
+          REQUESTER: ${{ inputs.requester }}
+          REQUESTER_IS_CD: ${{ steps.halt.outputs.requester_is_cd }}
+          STOPPED_HEAD: ${{ inputs.head }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          # Says nothing: the request step below makes the same checks and says why it stops.
+          pin="" head=""
+          if [ -n "$RELEASE_BRANCH" ]; then
+            allowed=yes
+            # Only CD's factory:gate-retry (R3, the halt step's answer).
+            if [ -n "$REQUESTER" ] && [ "$REQUESTER_IS_CD" != yes ]; then
+              allowed=""
+            fi
+            gh api "repos/$GH_REPO/pulls/$PR" > pin-pr.json
+            head=$(jq -r .head.sha pin-pr.json)
+            if [ -n "$STOPPED_HEAD" ] && [ "$head" != "$STOPPED_HEAD" ]; then allowed=""; fi
+            if [ -n "$allowed" ]; then
+              gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > pin-comments.ndjson
+              if plan=$(python3 -I .github/factory/gates.py plan-path --comments pin-comments.ndjson --app-id "$APP_ID" 2> /dev/null) &&
+                 gh api "repos/$GH_REPO/contents/$plan?ref=$DEFAULT_BRANCH" > pin-plan.json 2> /dev/null &&
+                 python3 -I .github/factory/gates.py release-gate --repo "$GH_REPO" --app-id "$APP_ID" \
+                   --factory-dir .github/factory --pr-json pin-pr.json --comments pin-comments.ndjson \
+                   --plan-meta pin-plan.json --out pin-gate.json > /dev/null 2>&1; then
+                pin=$(jq -r .pin pin-gate.json)
+              fi
+            fi
+          fi
+          # Only a pinned branch's own name and a commit SHA reach the next steps.
+          [[ $pin =~ ^factory/release/[0-9]+-G[1-9][0-9]?-[0-9a-f]{12}$ && $head =~ ^[0-9a-f]{40}$ ]] || pin=""
+          { echo "pin=$pin"; echo "head=${pin:+$head}"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: pin
+        if: steps.release.outputs.pin != ''
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # The pin: created once, at the exact commit the factory checked, and only where a ruleset keeps it there (D4
+      # rule 13). Without one, the pinned branch could move after CD reviewed it, and CD would merge another commit.
+      # It writes its outcome for the request step, which says it on the PR: this step holds no token that comments.
+      - name: Pin the release gate's commit
+        if: steps.release.outputs.pin != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN_TOKEN: ${{ steps.pin.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PIN: ${{ steps.release.outputs.pin }}
+          PIN_HEAD: ${{ steps.release.outputs.head }}
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/pin-result.txt"
+          if ! rules=$(gh api "repos/$GH_REPO/rules/branches/$PIN" --jq '[.[].type]' 2> /dev/null); then
+            echo "GitHub didn't say which rules cover \`$PIN\`, so the factory can't tell it's kept from moving. Add \`factory:gate-retry\` to try again." > "$result"; exit 0
+          fi
+          missing=$(jq -rn --argjson have "$rules" '["update", "non_fast_forward", "deletion"] - $have | join(", ")')
+          if [ -n "$missing" ]; then
+            echo "no ruleset keeps \`$PIN\` from moving (rules missing: $missing). Add the pinned branches' ruleset (\`factory/release/**\`, process/factory.md Enablement step 9; \`bootstrap.py\` checks it), then add \`factory:gate-retry\`." > "$result"; exit 0
+          fi
+          if gh api "repos/$GH_REPO/git/ref/heads/$PIN" > /dev/null 2>&1; then
+            echo ok > "$result"; exit 0  # the request step checks its commit
+          fi
+          if ! GH_TOKEN="$PIN_TOKEN" gh api "repos/$GH_REPO/git/refs" -f ref="refs/heads/$PIN" -f sha="$PIN_HEAD" > /dev/null 2> pin.err; then
+            echo "GitHub refused the pinned branch \`$PIN\` ($(head -c 300 pin.err | tr '\n' ' ')). Add \`factory:gate-retry\` once that's resolved." > "$result"; exit 0
+          fi
+          echo ok > "$result"
+
+      - name: Build the request
+        id: request
+        if: steps.halt.outputs.held != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_BRANCH: "%{release.branch?}"
+          PINNED: ${{ steps.release.outputs.pin }}
+          REQUESTER: ${{ inputs.requester }}
+          REQUESTER_IS_CD: ${{ steps.halt.outputs.requester_is_cd }}
+          STOPPED_HEAD: ${{ inputs.head }}
+          RELEASED: ${{ inputs.released }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          say() { GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" -f body="$1 <sub>factory gate request · [run]($RUN_URL)</sub>" > /dev/null; }
+          GH_TOKEN="$APP_TOKEN" gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/factory:gate-retry" > /dev/null 2>&1 || true
+          # Only CD's factory:gate-retry asks again (R3, the halt step's answer).
+          if [ -n "$REQUESTER" ] && [ "$REQUESTER_IS_CD" != yes ]; then
+            say "Not asked: only CD's \`factory:gate-retry\` asks for a gate run again."; exit 0
+          fi
           gh api "repos/$GH_REPO/pulls/$PR" > pr.json
+          # The factory asks for a gate on the commit it checked and pushed: a push since then is other code.
+          head=$(jq -r .head.sha pr.json)
+          # A release gate's PR merged at an older commit than the PR's head (a stale one, reopened): production runs
+          # that commit now. Said only once GitHub confirms the release PR is the App's, from this PR's pin at it.
+          if [ -n "$STOPPED_HEAD" ] && [ "$head" != "$STOPPED_HEAD" ] && [[ $RELEASED =~ ^[0-9]+$ ]] && [ -n "$RELEASE_BRANCH" ] &&
+             gh api "repos/$GH_REPO/pulls/$RELEASED" 2> /dev/null | jq -e --argjson app "$APP_ID" --arg repo "$GH_REPO" \
+               --arg base "$RELEASE_BRANCH" --arg sha "$STOPPED_HEAD" --arg prefix "factory/release/$PR-G" \
+               '.merged == true and .user.id == $app and .base.ref == $base and .head.sha == $sha and
+                .head.repo.full_name == $repo and (.head.ref | startswith($prefix)) and
+                (.head.ref | endswith("-" + $sha[:12]))' > /dev/null; then
+            say "**Release PR #$RELEASED deployed \`${STOPPED_HEAD:0:12}\`, not this PR's head \`${head:0:12}\`.** Production runs that older commit now. Check production, then roll back through the host and revert it in the release branch, or add \`factory:gate-retry\` to release the new commits."; exit 1
+          fi
+          if [ -n "$STOPPED_HEAD" ] && [ "$head" != "$STOPPED_HEAD" ]; then
+            say "Not asked for approval: the branch moved after the factory stopped before the gate (\`${STOPPED_HEAD:0:7}\` to \`${head:0:7}\`). Review the new commits, then add \`factory:gate-retry\` to ask for the gate on them."; exit 1
+          fi
           gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > comments.ndjson
           plan=$(python3 -I .github/factory/gates.py plan-path --comments comments.ndjson --app-id "$APP_ID")
           gh api "repos/$GH_REPO/contents/$plan?ref=$DEFAULT_BRANCH" > plan.json
-          printf '%s' "$REQUEST" | base64 -d > request.json
-          # A release gate's request names its release PR: rebuilt from GitHub's record of it, never the request's.
+          common=(--repo "$GH_REPO" --app-id "$APP_ID" --factory-dir .github/factory --pr-json pr.json
+                  --comments comments.ndjson --plan-meta plan.json)
           release=()
-          release_pr=$(jq -r '.release.pr // empty' request.json)
-          if [ -n "$release_pr" ]; then
-            [[ $release_pr =~ ^[0-9]+$ ]] || { echo "::error::the request's release PR isn't a number"; exit 1; }
-            gh api "repos/$GH_REPO/pulls/$release_pr" > release-pr.json
-            release=(--release-branch "%{release.branch?}" --release-pr release-pr.json)
+          if ! python3 -I .github/factory/gates.py release-gate "${common[@]}" --out release-gate.json > why.txt; then
+            say "Not asked for approval: $(sed 's/^::error:://' why.txt | head -c 400)"; exit 1
           fi
-          python3 -I .github/factory/gates.py verify-request --repo "$GH_REPO" --app-id "$APP_ID" --factory-dir .github/factory \
-            --pr-json pr.json --comments comments.ndjson --plan-meta plan.json --request-b64 "$REQUEST" \
-            --run-url "$RUN_URL" --out request-comment.md ${release[@]+"${release[@]}"}
-          jq -e --argjson pr "$PR" --arg gate "$GATE" --argjson attempt "$ATTEMPT" --arg kind "$KIND" --arg digest "$DIGEST" \
-            '.pr == $pr and .gate == $gate and .attempt == $attempt and .kind == $kind and .digest == $digest' request.json > /dev/null \
-            || { echo "::error::the run's title doesn't match its request"; exit 1; }
-          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
+          read -r rgate pin < <(jq -r '[.gate, .pin] | @tsv' release-gate.json)
+          if [ -n "$pin" ]; then
+            # A release gate (D4 rule 13): CD's merge of its release PR is the deploy; the gate run follows it.
+            if [ -z "$RELEASE_BRANCH" ]; then
+              say "Not asked for approval: $rgate is a release gate, but factory.json names no release branch (\`release.branch\`)."; exit 1
+            fi
+            # The pin, from the step before, which created it once at the exact commit the factory checked, and only
+            # under its ruleset. A branch of that name at any other commit was made by something else, and is never
+            # used: CD deletes it with its ruleset off.
+            if [ "$PINNED" != "$pin" ]; then
+              say "No release PR opened: the pinning step saw a different gate. Add \`factory:gate-retry\` to try again."; exit 1
+            fi
+            why=$(cat "$RUNNER_TEMP/pin-result.txt" 2> /dev/null || echo "the pinning step didn't finish.")
+            if [ "$why" != ok ]; then
+              say "No release PR opened: $why"; exit 1
+            fi
+            if ! at=$(gh api "repos/$GH_REPO/git/ref/heads/$pin" --jq .object.sha 2> /dev/null); then
+              say "No release PR opened: the pinned branch \`$pin\` isn't there. Add \`factory:gate-retry\` to try again."; exit 1
+            fi
+            if [ "$at" != "$head" ]; then
+              say "Not asked for approval: \`$pin\` already exists, at \`${at:0:12}\`, not the gate's commit \`${head:0:12}\`. The factory never uses a pinned branch it didn't create at its commit: delete it (with its ruleset off), then add \`factory:gate-retry\`."; exit 1
+            fi
+            # Only the App's own release PRs from the pin, in this repository, at this commit: any other PR from a
+            # branch of that name is someone else's, and merging it would deploy their code.
+            ours="select(.user.id == $APP_ID and .head.repo.full_name == \"$GH_REPO\" and .head.sha == \"$head\")"
+            gh api "repos/$GH_REPO/pulls?state=all&base=$RELEASE_BRANCH&head=${GH_REPO%%/*}:$pin&per_page=100" > release-prs.json
+            merged=$(jq -r "[.[] | $ours | select(.merged_at != null) | .number][0] // empty" release-prs.json)
+            if [ -z "$merged" ]; then
+              open=$(jq -r "[.[] | $ours | select(.state == \"open\") | .number][0] // empty" release-prs.json)
+              if [ -n "$open" ]; then
+                url="#$open"
+                say "**$rgate deploys when you merge** release PR #$open into \`$RELEASE_BRANCH\`; then approve the gate run that follows."
+              else
+                # GitHub allows one open PR per branch pair: someone else's would block the App's.
+                theirs=$(jq -r "[.[] | select(.state == \"open\") | .number][0] // empty" release-prs.json)
+                if [ -n "$theirs" ]; then
+                  say "No release PR opened: #$theirs, not the factory's, is open from \`$pin\` into \`$RELEASE_BRANCH\`, and GitHub allows one. Close it without merging, then add \`factory:gate-retry\`."; exit 1
+                fi
+                gh api "repos/$GH_REPO/compare/$RELEASE_BRANCH...$head" > compare-release.json
+                gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$head" > compare-default.json
+                if [ "$(jq -r .total_commits compare-release.json)" = 0 ]; then
+                  say "No release PR opened: \`$RELEASE_BRANCH\` already has \`${head:0:12}\`, so $rgate has nothing to release. Production may serve it already, through another release: decide by hand whether to close this PR or release it another way."; exit 1
+                fi
+                python3 -I .github/factory/gates.py release-pr "${common[@]}" --release-branch "$RELEASE_BRANCH" \
+                  --default-branch "$DEFAULT_BRANCH" --compare-release compare-release.json \
+                  --compare-default compare-default.json --run-url "$RUN_URL" --out release-pr.md
+                if ! url=$(GH_TOKEN="$APP_TOKEN" gh pr create --base "$RELEASE_BRANCH" --head "$pin" \
+                             --title "Release $rgate of #$PR" --body-file release-pr.md 2> create.err); then
+                  say "No release PR opened: GitHub refused it ($(head -c 300 create.err | tr '\n' ' ')). Add \`factory:gate-retry\` once that's resolved."; exit 1
+                fi
+                say "**$rgate deploys when you merge** $url into \`$RELEASE_BRANCH\`. Review it there: it lists every commit merging deploys. Then approve the gate run that follows."
+              fi
+              # This gate's release PRs and waiting gate runs at other commits are stale: they'd deploy or check
+              # code the gate isn't at. A retry that finds the release PR open cleans up too: the run that opened
+              # it may have failed here.
+              prefix="${pin%-*}-"
+              gh api "repos/$GH_REPO/pulls?state=open&base=$RELEASE_BRANCH&per_page=100" --paginate \
+                --jq ".[] | select(.user.id == $APP_ID and .head.repo.full_name == \"$GH_REPO\" and (.head.ref | startswith(\"$prefix\")) and .head.ref != \"$pin\") | .number" |
+                while read -r stale; do
+                  GH_TOKEN="$APP_TOKEN" gh pr close "$stale" --comment "Replaced by $url: $rgate of #$PR is now at \`${head:0:12}\`. <sub>factory gate request · [run]($RUN_URL)</sub>" > /dev/null
+                done
+              gh api "repos/$GH_REPO/actions/workflows/factory-gate.yml/runs?status=waiting&per_page=100" --paginate \
+                --jq ".workflow_runs[] | select(.display_title == \"factory-gate #$PR\" and .id != $GITHUB_RUN_ID) | .id" |
+                while read -r id; do
+                  gh api -X POST "repos/$GH_REPO/actions/runs/$id/cancel" > /dev/null
+                  echo "Cancelled stale gate run $id" >> "$GITHUB_STEP_SUMMARY"
+                done
+              echo "Release PR $url for $rgate" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            gh api "repos/$GH_REPO/pulls/$merged" > release-pr.json
+            release=(--release-branch "$RELEASE_BRANCH" --release-pr release-pr.json)
+          fi
+          if ! python3 -I .github/factory/gates.py request "${common[@]}" ${release[@]+"${release[@]}"} --run-url "$RUN_URL" \
+                 --out request.json --comment request-comment.md > why.txt; then
+            say "Not asked for approval: $(sed 's/^::error:://' why.txt | head -c 400)"; exit 1
+          fi
+          read -r gate attempt kind digest < <(jq -r '[.gate, .attempt, .kind, .digest] | @tsv' request.json)
+          # One gate run per PR at a time. This job takes one request at a time, so every earlier run that asked has
+          # posted its request on the PR, naming its run (gates.py run-digests); one that hasn't asked (queued behind
+          # this one, or finished without asking) is no gate run to wait for. One waiting for this same request: nothing
+          # to ask (an unanswered request asked again with nothing changed is that request, digest and all: gates.py).
+          # One waiting on an older request is stale: cancel it, since approving it would only be refused.
+          asked=$(python3 -I .github/factory/gates.py run-digests --comments comments.ndjson --app-id "$APP_ID")
+          active=$(for s in waiting queued in_progress pending requested; do
+                     gh api "repos/$GH_REPO/actions/workflows/factory-gate.yml/runs?status=$s&per_page=100" --paginate \
+                       --jq ".workflow_runs[] | select(.display_title == \"factory-gate #$PR\" and .id != $GITHUB_RUN_ID) | [.id, .status] | @tsv"
+                   done)
+          while IFS=$'\t' read -r id status; do
+            theirs=$(awk -v id="$id" '$1 == id {d = $2} END {print d}' <<< "$asked")
+            [ -n "$id" ] && [ -n "$theirs" ] || continue
+            if [ "$status" != waiting ]; then
+              say "A gate run is in progress ([run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id)); wait for its result."; exit 0
+            fi
+            if [ "$theirs" = "$digest" ]; then
+              say "Gate $gate already has a run waiting for your approval: [run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id)."; exit 0
+            fi
+            gh api -X POST "repos/$GH_REPO/actions/runs/$id/cancel" > /dev/null
+            echo "Cancelled stale gate run $id" >> "$GITHUB_STEP_SUMMARY"
+          done <<< "$active"
+          # What execute hands the broker, and the request report checks the receipt against: fixed before CD approves.
+          { echo "gate=$gate"; echo "attempt=$attempt"; echo "kind=$kind"; echo "digest=$digest"
+            echo "request=$(jq -c . request.json)"; } >> "$GITHUB_OUTPUT"
+
+      # What CD approves: the request in this run's summary, and on the PR, where the tracker links this run. Comments
+      # are display only: the broker rebuilds the request for itself.
+      - name: Show the request and update the tracker
+        if: steps.request.outputs.digest != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GATE: ${{ steps.request.outputs.gate }}
+          ATTEMPT: ${{ steps.request.outputs.attempt }}
+          DIGEST: ${{ steps.request.outputs.digest }}
+        run: |
+          set -euo pipefail
           {
             echo "## Gate $GATE (attempt $ATTEMPT), PR #$PR"
             echo
@@ -110,30 +382,13 @@ jobs:
             echo
             tail -n +2 request-comment.md
             echo
-            echo "<details><summary>The request (its sha256 is the digest in this run's title)</summary>"
+            echo "<details><summary>The request, digest <code>$DIGEST</code>: the production runner refuses it if the plan, the PR or the earlier results have changed since</summary>"
             echo
             echo '```json'
             jq . request.json
             echo '```'
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # Comments as the factory App; display only (the broker re-derives everything).
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: app
-        with:
-          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
-          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
-          permission-issues: write
-          permission-pull-requests: write
-
-      - name: Show the request on the PR and update the tracker
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          READ_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
           gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@request-comment.md > /dev/null
           GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > comments.ndjson
           python3 -I .github/factory/gates.py tracker --repo "$GH_REPO" --app-id "$APP_ID" --factory-dir .github/factory \
@@ -141,33 +396,10 @@ jobs:
           tracker=$(jq -r "select(.user.id == $APP_ID and (.body | startswith(\"<!-- factory-gate-tracker: \"))) | .id" comments.ndjson | head -1)
           gh api -X PATCH "repos/$GH_REPO/issues/comments/$tracker" -F body=@tracker.md > /dev/null
 
-  prepare-failure:
-    # The request didn't check out (the PR or the plan moved, or the inputs are wrong): say so on the PR.
-    needs: prepare
-    if: always() && needs.prepare.result == 'failure'
-    runs-on: ubuntu-latest
-    environment: %{environments.writer}
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: app
-        with:
-          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
-          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
-          permission-issues: write
-          permission-pull-requests: write
-
-      - name: Say why on the PR
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          GATE: ${{ inputs.gate }}
-        run: |
-          gh api "repos/$GH_REPO/issues/$PR/comments" -f body="**Gate $GATE: this gate run stopped before asking for approval.** Its request no longer matches the plan on main, this PR's head or the earlier results (something changed since it was built), or it couldn't be shown here; the run says which. Add \`factory:gate-retry\` for a fresh request. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
-
   execute:
     needs: prepare
+    # Only a run whose prepare job asked for approval.
+    if: needs.prepare.outputs.digest != ''
     runs-on: [self-hosted, %{runners.production}]
     # CD approves here (required reviewer; only the default branch may deploy to it).
     environment: %{environments.production}
@@ -181,20 +413,27 @@ jobs:
     outputs:
       receipt: ${{ steps.broker.outputs.receipt }}
     steps:
-      # No checkout, no actions: the run's read-only token goes to the broker, which checks the run, CD's
-      # approval and the request with GitHub itself. printf is a shell builtin: the token is never an argument.
+      # No checkout, no actions: the run's read-only token goes to the broker with the identity of the request CD
+      # approved (its gate, attempt, kind and digest, fixed by the prepare job before the approval). The broker checks
+      # the run and CD's approval with GitHub itself, and rebuilds the request, which must still have that digest.
+      # printf is a shell builtin: the token is never an argument.
       - name: Run the gate through the production broker
         id: broker
         env:
           GH_TOKEN: ${{ github.token }}
+          GATE: ${{ needs.prepare.outputs.gate }}
+          ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+          KIND: ${{ needs.prepare.outputs.kind }}
+          DIGEST: ${{ needs.prepare.outputs.digest }}
         run: |
           set -euo pipefail
-          receipt=$(printf '{"run_id":%s,"pr":%s,"token":"%s"}\n' "$GITHUB_RUN_ID" "$PR" "$GH_TOKEN" | /usr/local/bin/factory-op-request)
+          receipt=$(printf '{"run_id":%s,"pr":%s,"gate":"%s","attempt":%s,"kind":"%s","digest":"%s","token":"%s"}\n' \
+                      "$GITHUB_RUN_ID" "$PR" "$GATE" "$ATTEMPT" "$KIND" "$DIGEST" "$GH_TOKEN" | /usr/local/bin/factory-op-request)
           echo "receipt=$(printf '%s' "$receipt" | base64 -w0)" >> "$GITHUB_OUTPUT"
 
   report:
     needs: [prepare, execute]
-    if: always() && needs.prepare.result == 'success'
+    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.digest != ''
     runs-on: ubuntu-latest
     environment: %{environments.writer}
     timeout-minutes: 10
@@ -217,17 +456,18 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      - name: Verify the result, post it, and continue
+      - name: Check the result, post it, and continue
         env:
           GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          REQUEST: ${{ inputs.request }}
-          GATE: ${{ inputs.gate }}
+          REQUEST: ${{ needs.prepare.outputs.request }}
+          GATE: ${{ needs.prepare.outputs.gate }}
           RECEIPT: ${{ needs.execute.outputs.receipt }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          printf '%s' "$REQUEST" > request.json
           # Rejected in the deployment review, approved, or neither (cancelled, timed out, runner failure).
           rejected=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" --jq '[.[] | select(.state == "rejected")] | length')
           args=()
@@ -245,9 +485,9 @@ jobs:
           gh api "repos/$GH_REPO/contents/$plan?ref=$DEFAULT_BRANCH" > plan.json
           common=(--repo "$GH_REPO" --app-id "$APP_ID" --factory-dir .github/factory --pr-json pr.json --plan-meta plan.json)
           if ! status=$(python3 -I .github/factory/gates.py report "${common[@]}" --comments comments.ndjson \
-                          --request-b64 "$REQUEST" --run-url "$RUN_URL" --out result.md "${args[@]}"); then
+                          --request request.json --run-url "$RUN_URL" --out result.md "${args[@]}"); then
             GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" \
-              -f body="**Gate $GATE: the runner's result didn't verify**, so nothing was posted as its result and execution doesn't continue. Check the run and the host ledger. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
+              -f body="**Gate $GATE: the runner's result doesn't answer this request**, so nothing was posted as its result and execution doesn't continue. Check the run and the host ledger. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
             exit 1
           fi
           GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@result.md > /dev/null

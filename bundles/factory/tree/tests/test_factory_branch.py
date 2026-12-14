@@ -1,9 +1,11 @@
-"""Tests for factory_branch.sh: reading a factory branch in an agent job (fetch, check, switch) and
-fast-forwarding it in a writer job (push). Fixture repositories stand in for GitHub; push reaches the
-local remote through a url.insteadOf rewrite of the https URL it builds."""
+"""Tests for factory_branch.sh: reading a factory branch in an agent job (fetch, check, switch),
+fast-forwarding it in a writer job (push), and publishing a new one (onto, create). Fixture repositories stand
+in for GitHub; push and create reach the local remote through a url.insteadOf rewrite of the https URL they
+build."""
 
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,8 +15,8 @@ SCRIPT = FACTORY / "factory_branch.sh"
 IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@e"]
 
 
-def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+def git(*args, cwd, env=None):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
 
 
 def write(root, files):
@@ -22,6 +24,27 @@ def write(root, files):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+
+
+# The changelog and the catalog in their real shapes: entries added at the changelog's top, rows at the end of the
+# catalog's active table.
+CHANGELOG = "ops/sdlc/process/sdlc_changelog.md"
+LOG_TOP = "# SDLC Process Changelog\n\nA living record of how the process evolves.\n\n---\n\n"
+LOG_REST = ("## 2026-12-01: an older entry\n\n**Origin:** older.\n\n**Changes made:**\n\n1. **`old.py`:** older.\n\n"
+            "**Rationale:** older.\n\n---\n")
+CATALOG = "docs/_index.md"
+CATALOG_TOP = ("# Project Deliverable Catalog\n\n**Next ID:** D4\n\n## Active Deliverables\n\n| ID | Name | Status |\n"
+               "|----|------|--------|\n| D2 | Two | In progress |\n| D3 | Three | In progress |\n")
+CATALOG_REST = ("\n## Completed Deliverables\n\n| ID | Name | Chronicle Location |\n|----|------|-------------------|\n"
+                "| D1 | One | `docs/chronicle/one/` |\n")
+RUN_ROW = "| [D4](https://github.com/o/r/issues/9) | Four | Planned |\n"
+ATTRIBUTES = "*.bin binary\n"
+
+
+def entry(name, origin="it started"):
+    """A changelog entry in the house shape: two of them share every line but the ones naming them."""
+    return (f"## 2026-12-14: {name}\n\n**Origin:** {name}: {origin}.\n\n**Changes made:**\n\n1. **`{name}.py`:** "
+            f"{name} changed.\n\n**Rationale:** {name} explains.\n\n---\n\n")
 
 
 class FactoryBranch(unittest.TestCase):
@@ -91,28 +114,30 @@ class Fetch(FactoryBranch):
 
 
 class Check(FactoryBranch):
-    def test_a_clean_branch_passes_silently(self):
+    def test_a_clean_branch_passes_printing_its_merge_base(self):
         r = self.run_script("check", self.BRANCH, self.head, "code")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(r.stdout, "")
+        self.assertEqual(r.stdout, git("merge-base", "HEAD", self.head, cwd=self.ws) + "\n")
 
     def test_a_moved_branch_is_refused(self):
         r = self.run_script("check", self.BRANCH, "0" * 40, "code")
         self.assertEqual(r.returncode, 1)
-        self.assertIn(f"::error::{self.BRANCH} is at {self.head}, not {'0' * 40}", r.stdout)
+        self.assertIn(f"::error::{self.BRANCH} is at {self.head}, not {'0' * 40}", r.stderr)
+        self.assertEqual(r.stdout, "")
 
-    def test_owned_paths_and_agent_configuration_are_refused(self):
-        for path in (".claude/settings.json", "api/CLAUDE.md", ".github/workflows/x.yml", "ops/sdlc/process/p.md",
-                     "web/.mcp.json"):
+    def test_what_the_publish_guard_refuses_is_refused(self):
+        for path in (".claude/settings.json", "api/CLAUDE.md", ".github/workflows/x.yml", "ops/sdlc/process/factory.md",
+                     "web/.mcp.json", "web/package-lock.json"):
             with self.subTest(path=path):
                 self.add_to_branch({path: "changed\n"})
                 r = self.run_script("check", self.BRANCH, self.head, "code")
-                self.assertEqual(r.returncode, 1, r.stdout)
-                self.assertIn(path, r.stdout.splitlines())
-                self.assertIn("changes paths this stage may not", r.stdout)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(path, r.stderr.splitlines())
+                self.assertIn("changes paths this stage may not", r.stderr)
+                self.assertEqual(r.stdout, "")
 
-    def test_unowned_sdlc_hygiene_passes(self):
-        self.add_to_branch({"ops/sdlc/disciplines/testing.md": "entry\n"})
+    def test_sdlc_hygiene_and_build_config_pass(self):
+        self.add_to_branch({"ops/sdlc/disciplines/testing.md": "entry\n", "web/eslint.config.js": "export default []\n"})
         self.assertEqual(self.run_script("check", self.BRANCH, self.head, "code").returncode, 0)
 
     def test_a_document_branch_may_change_only_document_paths(self):
@@ -120,7 +145,7 @@ class Check(FactoryBranch):
         # The branch's first commit changed api/b.py, which a document stage may not.
         r = self.run_script("check", self.BRANCH, self.head, "doc")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("api/b.py", r.stdout.splitlines())
+        self.assertIn("api/b.py", r.stderr.splitlines())
         self.assertEqual(self.run_script("check", self.BRANCH, self.head, "code").returncode, 0)
 
     def test_unknown_kind(self):
@@ -170,6 +195,9 @@ class Push(FactoryBranch):
         r = self.run_script("push", self.BRANCH, self.head)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.remote_head(), self.new)
+        # The writer job re-run after its push: the branch is already there, and the job goes on to report.
+        r = self.run_script("push", self.BRANCH, self.head)
+        self.assertEqual((r.returncode, self.remote_head()), (0, self.new), r.stdout + r.stderr)
 
     def test_refuses_a_branch_that_moved(self):
         self.add_to_branch({"api/d.py": "d\n"})
@@ -178,6 +206,280 @@ class Push(FactoryBranch):
         self.assertEqual(r.returncode, 1)
         self.assertIn("moved since this run started", r.stdout)
         self.assertEqual(self.remote_head(), moved)
+
+
+class NewBranch(unittest.TestCase):
+    """onto and create, as a new branch's writer job runs them: in a checkout one commit deep at the agent's base,
+    with no git identity, holding the commits the guard accepted (refs/factory/head, out/head), while the default
+    branch may have moved on."""
+    BRANCH = "factory/9-plan"
+    # The agent's commits: its own identity and dates, which a replay must keep.
+    AGENT = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@e", "GIT_AUTHOR_DATE": "1690000000 -0500",
+             "GIT_COMMITTER_NAME": "factory-bot", "GIT_COMMITTER_EMAIL": "bot@e", "GIT_COMMITTER_DATE": "1700000000 +0100"}
+    WORKFLOW = ".github/workflows/ci.yml"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.src = self.root / "src"
+        self.src.mkdir()
+        git("init", "-q", "-b", "main", cwd=self.src)
+        write(self.src, {self.WORKFLOW: "on: push\n", "api/a.py": "a = 1\n", "docs/x.md": "x\n",
+                         CHANGELOG: LOG_TOP + LOG_REST, CATALOG: CATALOG_TOP + CATALOG_REST,
+                         ".gitattributes": ATTRIBUTES})
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", "base", cwd=self.src)
+        self.base = git("rev-parse", "HEAD", cwd=self.src)
+        self.remote = self.root / "remote.git"
+        git("clone", "-q", "--bare", str(self.src), str(self.remote), cwd=self.root)
+        # The base as a tag, so each writer checkout can be one commit deep at it whatever main does.
+        git("tag", "base", self.base, cwd=self.remote)
+        self.agent(({"api/b.py": "b = 1\n"}, "Add b\n\nRefs #9"), ({"docs/x.md": "x, revised\n"}, "Revise x"))
+        # No user or system git config for the script: the runner has no identity, and nothing of the developer's
+        # (signing, hooks) applies. The https URLs it builds reach the fixture remote.
+        gitconfig = self.root / "gitconfig"
+        gitconfig.write_text(f'[url "{self.remote}"]\n\tinsteadOf = https://x-access-token:app-token@github.com/o/r.git\n')
+        self.temp = self.root / "runner-temp"
+        self.env = {**os.environ, "GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1",
+                    "READ_TOKEN": "read-token", "RUNNER_TEMP": str(self.temp), "GH_TOKEN": "app-token", "GH_REPO": "o/r"}
+        self.writer()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def agent(self, *commits):
+        """The agent's commits on the base, (files, message) each, as the agent job bundles them."""
+        agent = self.root / f"agent{len(list(self.root.glob('agent[0-9]*')))}"
+        git("clone", "-q", str(self.remote), str(agent), cwd=self.root)
+        git("checkout", "-q", "-B", "work", self.base, cwd=agent)
+        env = {**os.environ, **self.AGENT}
+        for files, message in commits:
+            write(agent, files)
+            git("add", "-A", cwd=agent)
+            git("commit", "-q", "-m", message, cwd=agent, env=env)
+        self.head = git("rev-parse", "HEAD", cwd=agent)
+        self.agent_bundle = self.root / "agent.bundle"
+        git("bundle", "create", "-q", str(self.agent_bundle), f"{self.base}..HEAD", cwd=agent)
+
+    def plan_run(self):
+        """A plan run's commits, with a writer job to publish them: its changelog entry at the top, its catalog row
+        at the end with Next ID past it, an edit of x and the plan; then its entry revised."""
+        self.agent(({CHANGELOG: LOG_TOP + entry("the run") + LOG_REST,
+                     CATALOG: CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D5") + RUN_ROW + CATALOG_REST,
+                     "docs/x.md": "x, planned\n", "docs/plan.md": "plan\n"}, "Plan D4\n\nRefs #9"),
+                   ({CHANGELOG: LOG_TOP + entry("the run", "revised") + LOG_REST}, "Revise the changelog entry"))
+        self.writer()
+
+    def show(self, rev, path):
+        return subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.ws, check=True, capture_output=True,
+                              text=True).stdout
+
+    def writer(self):
+        """A writer job's start: a checkout one commit deep at the base, and the guard's first pass (the agent's
+        commits fetched from the bundle to refs/factory/head, their head in out/head)."""
+        self.ws = self.root / f"ws{len(list(self.root.glob('ws*')))}"
+        git("clone", "-q", "--depth", "1", "--branch", "base", f"file://{self.remote}", str(self.ws), cwd=self.root)
+        git("fetch", "-q", str(self.agent_bundle), "HEAD:refs/factory/head", cwd=self.ws)
+        shutil.rmtree(self.temp, ignore_errors=True)
+        (self.temp / "out").mkdir(parents=True)
+        (self.temp / "out/head").write_text(self.head + "\n")
+        (self.temp / "in").mkdir()  # the run's artifact: its bundle, and what the job handed over beside it
+
+    def move_main(self, files, message="main moves"):
+        git("checkout", "-q", "main", cwd=self.src)
+        git("pull", "-q", "--ff-only", str(self.remote), "main", cwd=self.src)
+        write(self.src, files)
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", message, cwd=self.src)
+        git("push", "-q", str(self.remote), "main", cwd=self.src)
+        return git("rev-parse", "HEAD", cwd=self.src)
+
+    def run_script(self, *args):
+        return subprocess.run(["bash", str(SCRIPT), *args], cwd=self.ws, env=self.env, capture_output=True, text=True)
+
+    def onto(self):
+        return self.run_script("onto", self.BRANCH, self.base, "main", str(self.temp / "in/onto.bundle"))
+
+    def guard_again(self, base):
+        """The guard's second pass, as far as this script's caller needs it: the bundle's commits, on <base>."""
+        bundle = self.temp / "in/onto.bundle"
+        git("bundle", "verify", "-q", str(bundle), cwd=self.ws)
+        git("fetch", "-q", str(bundle), "HEAD:refs/factory/head", cwd=self.ws)
+        head = git("rev-parse", "refs/factory/head", cwd=self.ws)
+        self.assertEqual(git("rev-parse", f"{head}~2", cwd=self.ws), base)
+        (self.temp / "out").mkdir()
+        (self.temp / "out/head").write_text(head + "\n")
+        return head
+
+    def remote_branch(self):
+        return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{self.BRANCH}"], cwd=self.remote,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commits(self, base, head):
+        return git("log", "--format=%an <%ae> %ad%n%cn <%ce> %cd%n%B", "--date=raw", f"{base}..{head}", cwd=self.ws)
+
+    def assert_unmoved(self):
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.ws), self.base)
+        self.assertEqual(git("rev-parse", "refs/factory/head", cwd=self.ws), self.head)
+        self.assertEqual((self.temp / "out/head").read_text(), self.head + "\n")
+        self.assertEqual(len(git("worktree", "list", "--porcelain", cwd=self.ws).split("\n\n")), 1)
+        self.assertFalse((self.temp / "in/onto.bundle").exists())
+
+    def test_a_new_branch_behind_a_workflow_change_is_replayed_onto_the_tip_and_pushed(self):
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n", "api/c.py": "c = 1\n"})
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+        # The checkout is the new base, for the guard's second pass, and nothing of its first pass is left.
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.ws), tip)
+        self.assertFalse((self.temp / "out").exists())
+        self.assertEqual(git("for-each-ref", "refs/factory", cwd=self.ws), "")
+        head = self.guard_again(tip)
+        # The same commits (author, committer, dates, message), with the tip's workflow and the agent's work.
+        self.assertEqual(self.commits(tip, head), self.commits(self.base, self.head))
+        self.assertEqual(git("show", f"{head}:{self.WORKFLOW}", cwd=self.ws), "on: [push, pull_request]")
+        self.assertEqual(git("show", f"{head}:api/b.py", cwd=self.ws), "b = 1")
+        self.assertEqual(git("show", f"{head}:docs/x.md", cwd=self.ws), "x, revised")
+        r = self.run_script("create", self.BRANCH)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.remote_branch(), head)
+
+    def test_a_rerun_after_the_push_leaves_the_branch_as_it_is(self):
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n"})
+        self.assertEqual(self.onto().stdout, tip + "\n")
+        pushed = self.guard_again(tip)
+        self.assertEqual(self.run_script("create", self.BRANCH).returncode, 0)
+        # The writer job re-run (its report failed): once as it is, then after another workflow change on main.
+        for files in ({}, {self.WORKFLOW: "on: [push]\n"}):
+            with self.subTest(main_moved=bool(files)):
+                if files:
+                    self.move_main(files)
+                self.writer()
+                r = self.onto()
+                self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+                self.assertEqual(self.guard_again(tip), pushed)
+                r = self.run_script("create", self.BRANCH)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.remote_branch(), pushed)
+
+    def test_a_conflict_refuses_and_changes_nothing(self):
+        cases = {"a conflict": {"docs/x.md": "x, elsewhere\n"},
+                 "a commit the default branch already made": {"api/b.py": "b = 1\n"}}
+        for case, files in cases.items():
+            with self.subTest(case):
+                self.move_main({self.WORKFLOW: f"on: push  # {case}\n", **files})
+                self.writer()
+                r = self.onto()
+                self.assertEqual((r.returncode, r.stdout), (3, ""), r.stderr)
+                self.assertIn("::error::the default branch changed what this run touched", r.stderr)
+                self.assertIn("re-run. The commits are in this run's bundle artifact.", r.stderr)
+                self.assert_unmoved()
+                self.assertEqual(self.remote_branch(), "")
+
+    def test_a_base_at_the_tip_is_pushed_as_before(self):
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, self.base + "\n"), r.stderr)
+        self.assert_unmoved()
+        r = self.run_script("create", self.BRANCH)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.remote_branch(), self.head)
+
+    def test_a_tip_with_no_workflow_change_keeps_the_base(self):
+        # Even one that would conflict: the PR merges it, as before, and the run isn't lost.
+        self.move_main({"docs/x.md": "x, elsewhere\n"})
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, self.base + "\n"), r.stderr)
+        self.assert_unmoved()
+        self.assertEqual(self.run_script("create", self.BRANCH).returncode, 0)
+        self.assertEqual(self.remote_branch(), self.head)
+
+    def test_an_existing_branch_is_untouched(self):
+        # Another run's branch, two commits on the base, and a workflow change on main since.
+        other = self.root / "other"
+        git("clone", "-q", str(self.remote), str(other), cwd=self.root)
+        for name in ("api/z.py", "api/y.py"):
+            write(other, {name: "z\n"})
+            git("add", "-A", cwd=other)
+            git(*IDENTITY, "commit", "-q", "-m", name, cwd=other)
+        git("push", "-q", "origin", f"HEAD:refs/heads/{self.BRANCH}", cwd=other)
+        theirs = self.remote_branch()
+        self.move_main({self.WORKFLOW: "on: [push, pull_request]\n"})
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, self.base + "\n"), r.stderr)
+        self.assert_unmoved()
+        r = self.run_script("create", self.BRANCH)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"::error::{self.BRANCH} already exists", r.stdout)
+        self.assertEqual(self.remote_branch(), theirs)
+
+    def test_a_replay_keeps_both_changelog_entries_whole_the_runs_above(self):
+        self.plan_run()
+        mains = entry("main's fix")
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n", CHANGELOG: LOG_TOP + mains + LOG_REST})
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+        pushed = self.guard_again(tip)
+        # The run's entry, with its second commit's revision, is above main's: newest first.
+        self.assertEqual(self.show(pushed, CHANGELOG), LOG_TOP + entry("the run", "revised") + mains + LOG_REST)
+        self.assertEqual(self.commits(tip, pushed), self.commits(self.base, self.head))
+        self.assertEqual(self.run_script("create", self.BRANCH).returncode, 0)
+        # The writer job re-run after its push replays to the same commits, and finds its own branch.
+        self.writer()
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+        self.assertEqual(self.guard_again(tip), pushed)
+
+    def test_a_replay_keeps_both_catalog_rows_mains_first(self):
+        self.plan_run()
+        # A split merged on main: its parts' rows, Next ID unchanged.
+        parts = "| D3a | Three, part a | Planned |\n| D3b | Three, part b | Planned |\n"
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n", CATALOG: CATALOG_TOP + parts + CATALOG_REST})
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+        head = self.guard_again(tip)
+        self.assertEqual(self.show(head, CATALOG),
+                         CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D5") + parts + RUN_ROW + CATALOG_REST)
+
+    def test_a_conflict_keep_both_cannot_settle_is_refused(self):
+        mains = LOG_TOP + entry("main's fix") + LOG_REST
+        cases = {
+            "main rewrote the changelog line below the run's entry":
+                {CHANGELOG: LOG_TOP + LOG_REST.replace("an older entry", "an older entry, retitled")},
+            # Two plans: the limit of keep-both, which keeps both only where both only added.
+            "both moved the catalog's Next ID":
+                {CATALOG: CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D6")
+                 + "| [D5](https://github.com/o/r/issues/8) | Five | Planned |\n" + CATALOG_REST},
+            "another file both changed, the changelog's entries aside": {CHANGELOG: mains, "docs/x.md": "x, elsewhere\n"},
+        }
+        for case, files in cases.items():
+            with self.subTest(case):
+                git("push", "-q", "-f", str(self.remote), f"{self.base}:refs/heads/main", cwd=self.src)
+                git("checkout", "-q", "-B", "main", self.base, cwd=self.src)
+                self.move_main({self.WORKFLOW: "on: [push, pull_request]\n", **files})
+                self.plan_run()
+                r = self.onto()
+                self.assertEqual((r.returncode, r.stdout), (3, ""), r.stderr)
+                self.assertIn("::error::the default branch changed what this run touched", r.stderr)
+                self.assert_unmoved()
+                self.assertEqual(self.remote_branch(), "")
+
+    def test_the_repositorys_attributes_and_its_own_cherry_picks_are_as_they_were(self):
+        self.plan_run()
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n",
+                              CHANGELOG: LOG_TOP + entry("main's fix") + LOG_REST})
+        self.assertEqual(self.onto().returncode, 0)
+        head = self.guard_again(tip)
+        # Nothing of keep-both is in the commits, the checkout or its configuration.
+        self.assertEqual(self.show(head, ".gitattributes"), ATTRIBUTES)
+        self.assertEqual((self.ws / ".gitattributes").read_text(), ATTRIBUTES)
+        self.assertFalse((self.ws / ".git/info/attributes").exists())
+        r = subprocess.run(["git", "config", "--get-regexp", r"^merge\.|^core\.attributesfile"], cwd=self.ws,
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        # A cherry-pick of the run's first commit outside the replay conflicts on the changelog, as it always did.
+        r = subprocess.run(["git", *IDENTITY, "cherry-pick", f"{self.head}~1"], cwd=self.ws, env=self.env,
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(git("diff", "--name-only", "--diff-filter=U", cwd=self.ws, env=self.env), CHANGELOG)
 
 
 class Usage(FactoryBranch):

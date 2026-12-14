@@ -15,9 +15,9 @@ import services as svc  # noqa: E402
 ENV = {"name": "sentry", "stages": ["plan", "spec"], "slot": "FACTORY_SVC_1", "attach": "env", "read_only": True,
        "domains": ["sentry.io", "*.sentry.io"], "auth": "Authorization: Bearer $FACTORY_SVC_1"}
 MCP = {"name": "linear", "stages": ["plan"], "slot": "FACTORY_SVC_2", "attach": "mcp", "read_only": True,
-       "url": "https://mcp.linear.app/mcp", "header": "Authorization", "prefix": "Bearer "}
+       "url": "https://mcp.linear.app/mcp", "prefix": "Bearer "}
 EXEC = {"name": "memory", "stages": ["implement", "execute", "revise"], "slot": "FACTORY_EXEC_SVC_1", "attach": "mcp",
-        "read_only": True, "url": "https://memory.example/mcp", "header": "Authorization", "prefix": "Bearer ",
+        "read_only": True, "url": "https://memory.example/mcp", "prefix": "Bearer ",
         "tools": ["memory_search", "memory_get"]}
 BASE = {"sandbox": {"network": {"allowedDomains": ["localhost"]}, "credentials": {"envVars": []}}}
 
@@ -41,11 +41,10 @@ class Validation(unittest.TestCase):
             with self.assertRaises(svc.Invalid, msg=bad):
                 load(bad)
 
-    def test_mcp_credentials_go_only_in_authorization(self):
-        # fetch drops Authorization on a cross-origin redirect and keeps any other header.
-        for header in ("X-Api-Key", "authorization", None):
-            with self.assertRaisesRegex(svc.Invalid, "Authorization", msg=header):
-                load([dict(MCP, header=header)])
+    def test_mcp_needs_an_https_url(self):
+        # The credential always goes in Authorization (mcp_servers), so an entry names no header.
+        with self.assertRaisesRegex(svc.Invalid, "unknown fields"):
+            load([dict(MCP, header="Authorization")])
         with self.assertRaises(svc.Invalid):
             load([dict(MCP, url="http://mcp.linear.app/mcp")])
 
@@ -158,7 +157,7 @@ class ContextAndMcp(unittest.TestCase):
         self.assertEqual(ctx["services"][0]["variable"], "FACTORY_SVC_1")
         self.assertEqual(svc.context(load([ENV]), "implement"), {"services": []})
         exec_ctx = svc.context(load([EXEC]), "revise")["services"][0]
-        self.assertEqual((exec_ctx["mcp_server"], exec_ctx["tools"]), ("memory", ["memory_search", "memory_get"]))
+        self.assertEqual((exec_ctx["name"], exec_ctx["tools"]), ("memory", ["memory_search", "memory_get"]))
         self.assertNotIn("variable", exec_ctx)
 
     def test_mcp_server_by_slot(self):

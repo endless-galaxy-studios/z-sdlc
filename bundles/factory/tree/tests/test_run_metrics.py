@@ -28,14 +28,14 @@ class Record(unittest.TestCase):
              "modelUsage": {"claude-opus-5-5": {}, "claude-haiku-5-5": {}, "<script>": {}},
              "permission_denials": [{"tool": "Read"}], "result": "agent words"}])
         env = {"EXEC": path, "RESULT": json.dumps({"status": "awaiting-approval", "reason": "words"}),
-               "INPUTS": json.dumps({"tier": "full", "advisor": "auto", "model": "claude-opus-5-5", "prompt": "x", "compare": True}),
+               "INPUTS": json.dumps({"tier": "full", "advisor": "auto", "model": "claude-opus-5-5", "prompt": "x", "reproduce": True}),
                "RUN_ID": "123", "RUN_ATTEMPT": "2", "WORKFLOW": "factory-plan"}
         r = rm.record("spec", "47", env)
         self.assertEqual(r, {
             "v": 1, "stage": "spec", "issue": 47, "workflow": "factory-plan", "run_id": 123, "run_attempt": 2,
             "status": "awaiting-approval", "end": "success", "lost": None, "cost": 4.25, "turns": 40, "duration_ms": 9000,
             "models": ["claude-haiku-5-5", "claude-opus-5-5"], "denials": 1,
-            "inputs": {"tier": "full", "advisor": "auto", "model": "claude-opus-5-5", "compare": "true"}})
+            "inputs": {"tier": "full", "advisor": "auto", "model": "claude-opus-5-5"}})
         self.assertNotIn("agent words", json.dumps(r))
         self.assertNotIn("words", json.dumps(r))
 

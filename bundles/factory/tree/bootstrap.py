@@ -31,6 +31,9 @@ import subprocess
 import sys
 import urllib.parse
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import settings as factory_settings  # noqa: E402
+
 # Every factory label (process/factory.md, Labels): name, colour, description.
 # The factory owns every label in its namespace, LABEL_PREFIX: a project's other label rules (github-provenance's
 # checkpoint labels) leave them to this list, process/factory.md § Labels.
@@ -43,7 +46,7 @@ LABELS = [
     ("factory:needs-input", "fbca04", "Waiting on CD; the question comment names the stage to restart"),
     ("factory:wait", "c5def5", "Triage: blocked by other work or a dependency; comment says what would change that"),
     ("factory:review-capped", "d93f0b", "Review cap hit; draft PR parked with open findings"),
-    ("factory:escalated", "b60205", "Revision limit hit; no more automatic runs, CD decides"),
+    ("factory:escalated", "b60205", "On a PR: past its revision limit; revisions still run, CD decides"),
     ("factory:advisor", "8e44ad", "Planning uses a Fable advisor (set by triage or CD; a property, not a state)"),
     ("factory:follow-up", "1d76db",
      "Filed by the factory from a merged plan's PR; triaged, then held until factory:go (a property)"),
@@ -53,6 +56,10 @@ LABELS = [
     ("factory:gate", "e99695",
      "Execution stopped before a production gate; its gate run waits for CD's approval (D4)"),
     ("factory:gate-retry", "fbca04", "On an execution PR: build a fresh gate request and start its gate run (D4)"),
+    ("factory:stop", "b60205",
+     "Stop the factory on this issue: cancels its runs; take it off to re-run them (a property)"),
+    ("factory:pause", "d4c5f9",
+     "Pause the factory on this issue: implement stops at its next step, keeping its work (a property)"),
 ]
 APP_PERMISSIONS = {"contents": "write", "issues": "write", "pull_requests": "write", "metadata": "read"}
 SHARED_GROUP = "factory-pool"
@@ -118,13 +125,13 @@ class Bootstrap:
         self.rows, self.failed = [], 0
         factory = self.root / ".github" / "factory"
         try:
-            self.cfg = json.loads((factory / "factory.json").read_text())
+            self.cfg = factory_settings.load(factory / "factory.json")
             self.planning = json.loads((factory / "planning.json").read_text()) \
                 if (factory / "planning.json").exists() else {}
             self.services = json.loads((factory / "services.json").read_text()) \
                 if (factory / "services.json").exists() else {}
             runners, envs = self.cfg["runners"], self.cfg["environments"]
-            self.labels = {k: runners[k] for k in ("strict", "planning", "production")}
+            self.labels = {k: runners[k] for k in ("strict", "planning", "production", "general", "general_replies")}
             self.envs = {k: envs[k] for k in ("writer", "planning", "production")}
             self.app_slug = self.cfg["app"]["login"].removesuffix("[bot]")
         except (OSError, ValueError, KeyError, TypeError) as e:
@@ -388,12 +395,13 @@ class Bootstrap:
 
     # ---- runner groups
     def workflow_refs(self):
-        """The workflows per tier: the shared pool's (strict and planning), production's and the CI tier's."""
+        """The workflows per tier: the shared pool's (strict, planning and the general tier's two kinds), production's
+        and the CI tier's."""
         shared, production, ci = [], [], []
         for f in sorted((self.root / ".github" / "workflows").glob("*.yml")):
             labels = set(RUNS_ON.findall(f.read_text()))
             ref = f"{self.repo}/.github/workflows/{f.name}@refs/heads/{self.default}"
-            if labels & {self.labels["strict"], self.labels["planning"]}:
+            if labels & {self.labels[k] for k in ("strict", "planning", "general", "general_replies")}:
                 shared.append(ref)
             if self.labels["production"] in labels:
                 production.append(ref)

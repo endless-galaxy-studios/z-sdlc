@@ -2,7 +2,7 @@
 
 Usage: python3 -I improve_harvest.py <digest.json>
        (inputs in the environment: REPO; GH_TOKEN, a read-only token; DEFAULT_BRANCH; SINCE and UNTIL,
-       optional ISO dates or times in UTC. Prints empty=, week=, since= and until= for $GITHUB_OUTPUT)
+       optional ISO dates or times in UTC. Prints empty= and week= for $GITHUB_OUTPUT)
 
 What CD did to the factory's output says where the factory should improve (design rule D5, z-sdlc
 process/factory.md). This reads it deterministically, with no agent, and writes it as data for the
@@ -15,8 +15,8 @@ analyze job (`/sdlc-audit improve <digest>`):
 - the metrics records every agent job uploads (`factory-metrics`, run_metrics.py); a missing value is unknown;
 - the ledger of earlier proposals, rebuilt from the App's report issues and CD's replies on them.
 
-Trust: a person counts as CD when the repository says they can push (admin, maintain or write), never by
-author_association. Factory content counts only from the App's bot user (by ID; before the App switch,
+Trust: a person counts as CD by people.py's rule (the repository says they can push: admin, maintain or write),
+never by author_association. Factory content counts only from the App's bot user (by ID; before the App switch,
 github-actions[bot]) and only in the factory's marker or prefix grammar. Quoted text is capped and stays
 untrusted: the digest marks it as data, and the report never renders it.
 
@@ -36,12 +36,15 @@ import sys
 import zipfile
 
 # The factory App's bot user, from this repository's factory.json (beside this file).
-APP = json.loads((pathlib.Path(__file__).resolve().parent / "factory.json").read_text())["app"]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import people  # noqa: E402
+import settings as factory_settings  # noqa: E402
+
+APP = factory_settings.load()["app"]
 APP_USER_ID = APP["user_id"]
 # Factory comments before the App switch (D1 rule 4, 2026-10-09) were posted as github-actions[bot].
 LEGACY_BOT_ID = 41898282
 LEGACY_UNTIL = "2026-10-09T15:00:00Z"
-PUSH_PERMISSIONS = {"admin", "maintain", "write"}
 WINDOW_DAYS = 7
 WINDOW_MAX_DAYS = 35
 TEXT_CAP = 1200
@@ -52,6 +55,8 @@ STAGE_MARKER = re.compile(r"\A<!-- factory-stage: ([a-z-]{1,20})((?: [a-z]{1,10}
 TRIAGE_MARKER = re.compile(r"\A(?:<!-- [^\n]* -->\n)*<!-- factory-triage: (\{[^<>\n]*\}) -->")
 REVISE_MARKER = re.compile(r"\A<!-- factory-revise: ([0-9]{1,3}) -->")
 IMPROVE_MARKER = re.compile(r"\A<!-- factory-improve: (\{[^<>\n]*\}) -->")
+# A revision past its PR's limit still runs (CD, 2026-12-13), and its comment says so: "Revision 4, past the usual 3".
+REVISE_PAST_LIMIT = re.compile(r"^\*\*Revision [0-9]{1,3}, past the usual [0-9]{1,3}:\*\*", re.M)
 REVISE_ANSWER = re.compile(r"^[0-9]{1,2}\. \*\*.*?\*\*: (Done|Declined|Needs your call)\. ?(.*)$", re.M)
 FOLLOW_UPS = re.compile(r"\A\*\*Follow-ups from PR #([0-9]+):\*\*")
 FILED = re.compile(r"^- #[0-9]+ \(F[0-9]{1,2}\): filed", re.M)
@@ -158,24 +163,25 @@ class Harvest:
         self.repo, self.api, self.default = repo, api, default_branch
         self._permission = {}
         self.trust_errors = 0
+        self._people = people.People(self.permission_of)
 
     # --- trust -----------------------------------------------------------------------------------
 
-    def is_cd(self, user):
-        """A person the repository lets push. Bots never count."""
-        if not isinstance(user, dict) or user.get("type") != "User" or not user.get("login"):
-            return False
-        login = user["login"]
+    def permission_of(self, login):
+        """The login's permission, or None: not a collaborator is a plain no; anything else means the check itself
+        failed, counted once a login (the harvest fails on any, rather than miss CD's actions)."""
         if login not in self._permission:
             try:
-                perm = self.api.get(f"repos/{self.repo}/collaborators/{login}/permission").get("permission")
+                self._permission[login] = self.api.get(f"repos/{self.repo}/collaborators/{login}/permission").get("permission")
             except RuntimeError as e:
-                # Not a collaborator is a plain no; anything else means the check itself failed.
-                perm = None
+                self._permission[login] = None
                 if "HTTP 404" not in str(e):
                     self.trust_errors += 1
-            self._permission[login] = perm in PUSH_PERMISSIONS
         return self._permission[login]
+
+    def is_cd(self, user):
+        """CD, by people.py's rule: a person the repository lets push. Bots never count."""
+        return self._people.is_cd(user)
 
     @staticmethod
     def is_factory(item):
@@ -410,6 +416,7 @@ class Harvest:
                 cost = COST.search(c["body"])
                 out.append({"id": f"revision:{c['id']}", "kind": "revision", "at": c["created_at"], "url": c.get("html_url"),
                             **base, "revision": int(m.group(1)), "answers": counts,
+                            "past_limit": bool(REVISE_PAST_LIMIT.search(c["body"])),
                             "escalated": "**Escalated:**" in c["body"], "cost": float(cost.group(2)) if cost else None,
                             "text": cap(refused, 800)})
         closed = pull.get("closed_at")
@@ -562,8 +569,6 @@ def main():
     w = digest["window"]
     print(f"empty={'true' if digest['empty'] else 'false'}")
     print(f"week={w['week']}")
-    print(f"since={w['since']}")
-    print(f"until={w['until']}")
     return 0
 
 

@@ -25,16 +25,25 @@ jobs:
     environment: %{environments.writer}
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: read
       # Starts the released stage (D1 rule 2: dispatch advances).
       actions: write
     steps:
+      # people.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           permission-issues: write
+          # Lifting a halt takes it off the issue's PRs too.
+          permission-pull-requests: write
 
       - name: Start the triaged stage
         env:
@@ -43,21 +52,32 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
           SENDER: ${{ github.event.sender.login }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           say() { GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "$1 <sub>factory release · [run]($RUN_URL)</sub>"; }
           done_() { GH_TOKEN="$APP_TOKEN" gh issue edit "$ISSUE" --remove-label factory:go > /dev/null || true; }
-          # Only someone who can push may spend the factory's runs.
-          perm=$(gh api "repos/$GH_REPO/collaborators/$SENDER/permission" --jq .permission 2> /dev/null || echo none)
-          case "$perm" in admin|maintain|write) ;; *) done_; say "factory:go needs write access to the repository."; exit 0 ;; esac
+          # Only CD releases the factory's runs (R3, people.py). A failed check fails the step: it's no answer.
+          code=0
+          python3 -I .github/factory/people.py is-cd --login "$SENDER" --type "$SENDER_TYPE" || code=$?
+          case $code in
+            0) ;;
+            1) done_; say "Not released: only CD's \`factory:go\` releases an issue."; exit 0 ;;
+            *) echo "::error::whether @$SENDER is CD isn't known (people.py)"; exit 1 ;;
+          esac
+          # Releasing is CD starting something: it lifts a halt on the issue, and drops what it held (halt.py).
+          GH_TOKEN="$APP_TOKEN" python3 -I .github/factory/halt.py drop "$ISSUE" "you added \`factory:go\`" > /dev/null
           labels=$(gh api "repos/$GH_REPO/issues/$ISSUE" --jq '[.labels[].name]')
           state=$(jq -r 'map(select(IN("factory:ready-for-dispatch", "factory:ready-to-plan", "factory:needs-input", "factory:wait"))) | first // "none"' <<< "$labels")
-          # The tier from the latest triage decision the App posted.
-          tier=$(gh api "repos/$GH_REPO/issues/$ISSUE/comments" --paginate \
-                 --jq '.[] | select(.user.type == "Bot" and .user.id == %{app.user_id}) | .body
-                       | capture("\\A(<!-- [^\\n]*-->\\n)*<!-- factory-triage: (?<m>\\{[^<>]*\\}) -->")? | .m | fromjson | .tier // empty' | tail -1)
+          # The tier from the latest triage decision the App posted: only planning needs it.
+          tier=""
+          if [ "$state" = factory:ready-to-plan ]; then
+            tier=$(gh api "repos/$GH_REPO/issues/$ISSUE/comments" --paginate \
+                   --jq '.[] | select(.user.type == "Bot" and .user.id == %{app.user_id}) | .body
+                         | capture("\\A(<!-- [^\\n]*-->\\n)*<!-- factory-triage: (?<m>\\{[^<>]*\\}) -->")? | .m | fromjson | .tier // empty' | tail -1)
+          fi
           extra=()
           case "$state:$tier" in
             factory:ready-for-dispatch:*) workflow=factory-implement.yml ;;

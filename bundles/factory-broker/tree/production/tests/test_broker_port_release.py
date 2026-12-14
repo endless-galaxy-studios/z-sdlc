@@ -15,7 +15,6 @@ from unittest import mock
 import fakes
 import factory_op as fo
 import gates
-from fakes import TOKEN
 import test_broker_release_gate as rg
 from test_broker_gate import GateBase
 
@@ -67,7 +66,8 @@ class Base(rg.ReleaseBase):
 
 
 class RebuildReleaseTest(Base):
-    """The broker has only the run's title: it finds the merged release PR itself, and the digest ties it to what CD approved."""
+    """The broker has only the request's identity: it finds the merged release PR itself, and the digest ties it to what CD
+    approved."""
 
     def request_for(self, merge=None):
         return gates.build_request(repo=self.cfg["repo"], issue=ISSUE, pr=PR, plan=PLAN_PATH, plan_blob="b" * 40, plan_text=PLAN,
@@ -77,8 +77,8 @@ class RebuildReleaseTest(Base):
 
     def rebuild(self, gh, request=None):
         request = request or self.request_for()
-        title = {"gate": GATE, "attempt": 1, "kind": "release", "digest": request["digest"]}
-        return fo.rebuild(self.cfg, gates, self.env.cat, gh, PR, title, [])
+        asked = {"gate": GATE, "attempt": 1, "kind": "release", "digest": request["digest"]}
+        return fo.rebuild(self.cfg, gates, self.env.cat, gh, PR, asked, [])
 
     def refusal(self, gh, request=None):
         with self.assertRaises(fo.Refused) as cm:
@@ -139,9 +139,9 @@ class RebuildReleaseTest(Base):
 
     def test_an_ops_gate_never_looks_for_a_release_pr(self):
         gh = self.github()
-        title = {"gate": GATE, "attempt": 1, "kind": "ops", "digest": "0" * 64}
+        asked = {"gate": GATE, "attempt": 1, "kind": "ops", "digest": "0" * 64}
         with self.assertRaises(fo.Refused):
-            fo.rebuild(self.cfg, gates, self.env.cat, gh, PR, title, [])
+            fo.rebuild(self.cfg, gates, self.env.cat, gh, PR, asked, [])
         self.assertNotIn("pulls", [path for path, _ in gh.calls])
 
 
@@ -160,7 +160,7 @@ class ReleaseContentTest(Base):
         r = self.later_release({"docs/big.md": self.BIG.replace("1\n", "one\n", 1)}, number=3)
         self.M = self.release_merge(self.E, number=60)
         self.repo.fetch()
-        return [(p1, 2, None), (r, 3, None)]
+        return [(p1, 2), (r, 3)]
 
     def second_release_after_a_revert(self, revert_the_revert=False):
         """E1 changes README; CD merged M1; then M1 was reverted (and, for the recovery, the revert reverted); E2 adds only
@@ -211,12 +211,12 @@ class ReleaseContentTest(Base):
     def test_a_path_changed_and_changed_back_within_the_pr_is_not_part_of_its_content(self):
         self.swap_release({"README": "r2", "docs/t.md": "t"}, {"docs/t.md": None})
         later = self.later_release({"docs/t.md": "someone else's"})
-        self.assertEqual(self.run_gate(svc=self.services([(later, 2, None)]))["receipt"]["status"], "done")
+        self.assertEqual(self.run_gate(svc=self.services([(later, 2)]))["receipt"]["status"], "done")
 
     def test_a_rename_counts_both_names(self):
         self.swap_release({"README": None, "README2": "r"})
         later = self.repo.merge_pr({"README": "back"}, via_main=False)
-        self.assertIn("README", self.refuses(svc=self.services([(later, 2, None)])))
+        self.assertIn("README", self.refuses(svc=self.services([(later, 2)])))
 
     def test_main_merged_into_the_execution_branch_is_not_the_prs_content(self):
         self.repo.sh("reset", "-q", "--hard", self.repo.base)
@@ -278,7 +278,7 @@ class PreRunDeadlineTest(Base):
         first = self.later_release({"docs/a.md": "a"}, number=2)
         second = self.later_release({"docs/b.md": "b"}, number=3)
         self.repo.fetch()
-        gh = self.Slow(self.gh([(first, 2, None), (second, 3, None)]), clock, 50)
+        gh = self.Slow(self.gh([(first, 2), (second, 3)]), clock, 50)
         with self.assertRaises(fo.Refused) as cm:
             fo.provenance_failures(self.cfg, gh, self.repo.git, self.M, second, budget=budget)
         self.assertIn(f"provenance of {second[:12]}", str(cm.exception))
@@ -322,7 +322,7 @@ class PreRunDeadlineTest(Base):
 
     def test_serve_one_starts_one_deadline_and_hands_it_to_rebuild_and_execute(self):
         seen = {}
-        title = {"pr": PR, "gate": GATE, "attempt": 1, "kind": "release", "digest": "d" * 64}
+        asked = {"pr": PR, "gate": GATE, "attempt": 1, "kind": "release", "digest": "d" * 64}
 
         def fake_rebuild(cfg, g, cat, gh, pr, t, entries, budget=None):
             seen["rebuild"] = budget
@@ -331,10 +331,10 @@ class PreRunDeadlineTest(Base):
         def fake_execute(*a, budget=None, **kw):
             seen["execute"] = budget
             return {"receipt": {"status": "done"}}
-        line = '{"run_id": 1, "pr": %d, "token": "%s"}' % (PR, TOKEN)
-        with mock.patch.object(fo, "check_run", return_value=(title, 1)), mock.patch.object(fo, "rebuild", fake_rebuild), \
+        line = fakes.serve_line(asked, run_id=1)
+        with mock.patch.object(fo, "check_run", return_value=1), mock.patch.object(fo, "rebuild", fake_rebuild), \
                 mock.patch.object(fo, "execute", fake_execute):
-            fo.serve_one(self.cfg, gates, self.env.cat, line, self.env.secret, svc_factory=lambda cfg, token: self.services())
+            fo.serve_one(self.cfg, gates, self.env.cat, line, svc_factory=lambda cfg, token: self.services())
         self.assertIsInstance(seen["rebuild"], fo.PreRunBudget)
         self.assertIs(seen["rebuild"], seen["execute"])
 

@@ -1,0 +1,154 @@
+# Factory start. CD adds a start label to an issue: `factory:triage`, `factory:ready-to-plan` or
+# `factory:ready-for-dispatch`. This listener checks the label is CD's (R3, people.py): anyone else's is removed, with
+# a comment. CD's label added while the issue was halted (`factory:stop` or `factory:pause`, halt.py) lifts the halt,
+# since CD is starting something else, and every CD label dispatches the stage it names. A halt added after the label
+# isn't lifted: the stage's own start job reads it and holds the run. Every other start (triage's next stage, resume, a gate, a lift)
+# dispatches the stage itself. Stage contract: .github/factory/README.md.
+name: factory-start
+run-name: "factory-start: #${{ github.event.issue.number }} ${{ github.event.label.name }}"
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+env:
+  ISSUE_NUMBER: ${{ github.event.issue.number }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  start:
+    # A person's start label on an open issue, never a bot's: the App's own label changes (triage's next state,
+    # resume's claim) start workflows too, and what sets them dispatches the stage itself.
+    if: >-
+      (github.event.label.name == 'factory:triage' || github.event.label.name == 'factory:ready-to-plan' ||
+       github.event.label.name == 'factory:ready-for-dispatch') &&
+      github.event.issue.state == 'open' && github.event.sender.type != 'Bot'
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      # Dispatches the stage (the App has no actions permission).
+      actions: write
+      contents: read
+      # Only the fallback, if the App token can't be made.
+      issues: write
+    steps:
+      # people.py and halt.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Is the label CD's
+        id: cd
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SENDER: ${{ github.event.sender.login }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
+        run: |
+          set -euo pipefail
+          # 0: CD; 1: not CD, a plain no; anything else: the check failed, never read as either.
+          code=0
+          python3 -I .github/factory/people.py is-cd --login "$SENDER" --type "$SENDER_TYPE" || code=$?
+          case $code in 0) cd=true ;; 1) cd=false ;; *) cd=unknown ;; esac
+          echo "cd=$cd" >> "$GITHUB_OUTPUT"
+
+      # Issues only, scoped to this repository: comments and labels show as the factory App. Made after a failed
+      # step too, for the comment that says so.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        if: always()
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          # Lifting takes the halt off the issue's PRs too.
+          permission-pull-requests: write
+
+      # Removed either way, so adding it again is the retry. A failed check fails the job (the last step) once it's
+      # said so here.
+      - name: Remove the label
+        id: remove
+        if: steps.cd.outputs.cd == 'false' || steps.cd.outputs.cd == 'unknown'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ github.event.label.name }}
+          CD: ${{ steps.cd.outputs.cd }}
+        run: |
+          set -euo pipefail
+          gh api -X DELETE "repos/$GH_REPO/issues/$ISSUE_NUMBER/labels/$LABEL" > /dev/null 2>&1 || true
+          if [ "$CD" = false ]; then
+            why="only CD's \`$LABEL\` starts the factory, so it's removed."
+          else
+            why="whether the label was CD's couldn't be checked, so it's removed. Add it again to retry."
+          fi
+          gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" -f body="Not started: $why <sub>factory · [run]($RUN_URL)</sub>" > /dev/null
+          echo "said=true" >> "$GITHUB_OUTPUT"
+
+      # CD's label added under a halt is CD starting something else: it lifts the halt and drops what it held. A halt
+      # CD adds after the label (a stop right after it) stays, and holds the stage's run. Which came first is read from
+      # the issue's events, whose ids only grow. The event's own labels can't say: GitHub fills them in when it
+      # delivers the event, by which time a stop added a second later is there too.
+      - name: Lift a halt
+        if: steps.cd.outputs.cd == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          labels=$(gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER" --jq '[.labels[].name]')
+          if jq -e 'any(.[]; . == "factory:stop" or . == "factory:pause")' <<< "$labels" > /dev/null; then
+            events=$(gh api --paginate "repos/$GH_REPO/issues/$ISSUE_NUMBER/events?per_page=100" \
+              --jq '.[] | select(.event == "labeled") | {id, name: .label.name}' | jq -s .)
+            before=$(jq -n --argjson labels "$labels" --argjson events "$events" --arg start "$LABEL" '
+              def latest($n): [$events[] | select(.name == $n) | .id] | max;
+              latest($start) as $s
+              | $s != null and any($labels[]; (. == "factory:stop" or . == "factory:pause") and (latest(.) // 0) < $s)')
+            if [ "$before" = true ]; then
+              python3 -I .github/factory/halt.py drop "$ISSUE_NUMBER" "you added \`$LABEL\`"
+            else
+              echo "A halt added after \`$LABEL\` stays: the stage's run holds itself."
+            fi
+          fi
+
+      # With the job's token: a dispatch starts a run, which a label set by the token wouldn't.
+      - name: Start the stage
+        if: steps.cd.outputs.cd == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ github.event.label.name }}
+          # gh would otherwise look the default branch up via GraphQL, which needs contents access.
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          case "$LABEL" in
+            factory:triage) workflow=factory-triage.yml ;;
+            factory:ready-to-plan) workflow=factory-plan.yml ;;
+            factory:ready-for-dispatch) workflow=factory-implement.yml ;;
+          esac
+          gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER"
+          echo "Started $workflow for #$ISSUE_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop on a check that failed
+        if: steps.cd.outputs.cd == 'unknown'
+        run: |
+          echo "::error::whether the label was CD's isn't known (people.py)"
+          exit 1
+
+      # Anything else that failed (lifting the halt, the dispatch) says so on the issue.
+      - name: Say it didn't start
+        if: failure() && steps.remove.outputs.said != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" -f body="Not started: \`$LABEL\` was CD's, but lifting the halt on this issue, or starting the stage, failed; the run page says which. Remove the label and add it again to retry. <sub>factory · [run]($RUN_URL)</sub>" > /dev/null

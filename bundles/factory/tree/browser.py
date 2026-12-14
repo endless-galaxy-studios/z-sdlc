@@ -30,6 +30,9 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import settings as factory_settings  # noqa: E402 (beside it in the frozen $CHECKS too)
+
 STAGES = {"reproduce", "implement", "execute", "revise"}
 CLIENTS = ("@playwright/test", "playwright", "playwright-core")
 VERSION = re.compile(r"1\.(\d{1,2})\.\d+(-[0-9A-Za-z.-]+)?")
@@ -152,7 +155,7 @@ def main():
         print(f"::error::browser: unknown stage {stage!r}")
         return 2
     try:
-        factory = json.loads(pathlib.Path(factory_path).read_text())
+        factory = factory_settings.load(factory_path)
         found, why = route(factory, stage, pathlib.Path(workspace))
         if found is None:
             print(f"browser route for {stage}: off ({why})")

@@ -8,7 +8,7 @@ CD's decisions (2026-10-10, handoff § Next build): report only; every item acti
 action"; every area covered; the top items first; the same proposal never shown twice. So:
 - Structure is this script's, never the agent's: headings, numbering, links and the marker. Agent text
   goes through the guard's literal() (one line, every punctuation mark escaped, markers, mentions and refs
-  neutralized). A result with token-shaped strings, images or embeds is refused whole.
+  neutralized). A result with token-shaped strings is refused whole.
 - Evidence is checked against the digest: an id the harvest didn't produce is dropped, a proposal left
   with none is dropped, and the report says so. Links come from the digest, never from agent text.
 - Fingerprints are this script's: a hash of section, target and title for a new proposal. The agent may
@@ -27,6 +27,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import implement_guard as guard  # noqa: E402
+import markers  # noqa: E402
 
 HEADLINE = 5
 MAX_OPEN_LISTED = 15
@@ -60,23 +61,16 @@ def fingerprint(section, target, title):
 
 def marker(data):
     """The ledger marker: one line of JSON with nothing that can close the comment, mention anyone or
-    reference an issue (JSON escapes, which the harvest's parse turns back into the same text)."""
-    text = json.dumps(data, separators=(",", ":"), ensure_ascii=True)
-    for ch in "<>&@#":
-        text = text.replace(ch, f"\\u{ord(ch):04x}")
-    return f"<!-- factory-improve: {text} -->"
+    reference an issue (markers.py's escaping, which the harvest's parse turns back into the same text)."""
+    return markers.marker("improve", data)
 
 
-def check(result, schema):
-    try:
-        guard.conforms(result, schema, "result")
-    except guard.Refused as e:
-        raise Refused(f"the analysis breaks its schema: {e}")
+def check(result):
+    """No credential-like text, and an analysis to report. Its shape is improve.schema.json's, which the agent step
+    enforces (--json-schema)."""
     for text in guard.strings(result):
         if guard.TOKEN.search(text):
             raise Refused("the analysis contains a credential-like string")
-        if guard.EMBED.search(text):
-            raise Refused("the analysis contains an image or embed")
     if result["status"] != "awaiting-approval":
         raise Refused(f"the analysis returned {result['status']}: {result['reason'][:300]}")
 
@@ -275,8 +269,8 @@ def render(digest, result, run_url):
     if window.get("capped"):
         footer.append("window capped at 35 days")
     body.append(f"<sub>{' · '.join(footer)}</sub>")
-    state = {"v": 1, "week": window["week"], "since": window["since"], "until": window["until"], "cost": cost,
-             "items": items}
+    # What the next harvest reads (improve_harvest.py, previous_report): the next window starts at until.
+    state = {"week": window["week"], "until": window["until"], "cost": cost, "items": items}
     text = marker(state) + "\n" + "\n".join(body) + "\n"
     if len(text) > BODY_CAP:
         raise Refused(f"the report is {len(text)} characters (cap {BODY_CAP})")
@@ -287,13 +281,12 @@ def main():
     digest_path, result_path, run_url, out = sys.argv[1:5]
     digest = json.loads(pathlib.Path(digest_path).read_text())
     result = json.loads(pathlib.Path(result_path).read_text())
-    schema = json.loads((pathlib.Path(__file__).resolve().parent / "improve.schema.json").read_text())
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     try:
         if digest.get("kind") != "factory-digest" or digest.get("version") != 1:
             raise Refused("the digest isn't a version 1 factory digest")
-        check(result, schema)
+        check(result)
         title, body = render(digest, result, run_url)
     except Refused as e:
         print(f"::error::{e}")

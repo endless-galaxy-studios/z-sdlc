@@ -26,12 +26,6 @@ class Manifest(unittest.TestCase):
         self.assertIs(m["public"], False)
         self.assertEqual(m["redirect_url"], "http://127.0.0.1:4321/created")
 
-    def test_the_runner_registration_app_has_one_permission(self):
-        m = create_app.manifest("acme-factory-runners", "acme", 4242, create_app.RUNNER_PERMISSIONS)
-        self.assertEqual(m["default_permissions"], {"organization_self_hosted_runners": "write"})
-        self.assertEqual((m["public"], m["default_events"]), (False, []))
-        self.assertNotIn("hook_attributes", m)
-
     def test_the_runner_audits_app_only_reads_runners(self):
         m = create_app.manifest("acme-factory-runner-audit", "acme", 4343, create_app.AUDITOR_PERMISSIONS)
         self.assertEqual(m["default_permissions"], {"organization_self_hosted_runners": "read"})

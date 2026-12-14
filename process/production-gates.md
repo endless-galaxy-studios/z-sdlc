@@ -73,7 +73,7 @@ Without a catalog, the runbook is the whole gate, and CD does it.
 
 ## With a Release Branch
 
-In the software factory, production follows a release branch by default (`factory.json`'s `release.branch`, `release/production`; `[sdlc-root]/process/factory.md` D4 rule 13). It deploys only when CD merges a PR into that branch: every host serving production deploys it, by itself or, on a host that can't, through its broker following the branch (designed, not built yet). A plan there deploys in either of two ways, or both.
+In the software factory, production follows a release branch by default (`factory.json`'s `release.branch`, `release/production`; `[sdlc-root]/process/factory.md` D4 rule 13). It deploys only when CD merges a PR into that branch: every host serving production deploys it by itself. (A host that can't follow a branch uses the fallback, execution-PR gates.) A plan on a release branch deploys in either of two ways, or both.
 
 **Partway through, in a release gate.** A gate with a `**Release:**` line deploys the work up to it. When execution reaches it, the factory pins that commit and opens a release PR from it into the release branch, and CD's merge is the deploy. The gate then checks production as any gate does, and the next phase starts once it's done:
 

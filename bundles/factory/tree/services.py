@@ -13,9 +13,9 @@ secrets). The slot values never pass through this script.
   placeholder) and the proxy injects the real value only on requests to the service's domains, which
   are allowed.
 - mcp services: an HTTP MCP server in the main process's config with the slot in its Authorization
-  header, as Context7 has its key. The sandbox never sees the value. The header is Authorization and
-  nothing else: Node's fetch, which the MCP client is built on, drops Authorization on a redirect to
-  another origin but keeps a custom header, so the credential reaches no URL but the configured one.
+  header, as Context7 has its key. The sandbox never sees the value. The header is always Authorization,
+  so an entry doesn't name it: Node's fetch, which the MCP client is built on, drops Authorization on a
+  redirect to another origin but keeps a custom header, so the credential reaches no URL but the configured one.
   The tools the agent may call are the entry's `tools` (all the server's when an entry gives none, for
   planning only): they go into the settings' permissions.allow, and auto mode can't prompt for others.
 - Every slot is masked in every run, configured or not, so a secret set for a service another stage
@@ -67,7 +67,7 @@ def load(path):
         names.add(name)
         where = f"service {name}"
         allowed = {"name", "stages", "slot", "attach", "read_only", "domains", "auth"} if s.get("attach") == "env" \
-            else {"name", "stages", "slot", "attach", "read_only", "url", "header", "prefix", "tools"}
+            else {"name", "stages", "slot", "attach", "read_only", "url", "prefix", "tools"}
         if set(s) - allowed:
             raise Invalid(f"{where}: unknown fields {sorted(set(s) - allowed)}")
         stages = s.get("stages")
@@ -101,9 +101,6 @@ def load(path):
             url = s.get("url")
             if not isinstance(url, str) or not re.fullmatch(r"^https://[a-z0-9.-]+(:[0-9]+)?(/[\w./-]*)?$", url):
                 raise Invalid(f"{where}: url must be an https URL")
-            if s.get("header") != "Authorization":
-                raise Invalid(f"{where}: header must be Authorization (fetch drops it on a redirect to another "
-                              f"origin; it keeps any other header)")
             # A scheme word, hyphens inside it allowed (Sentry takes its API tokens as "Sentry-Bearer <token>"),
             # then one optional space; fullmatch, so a trailing line break can't add a header line.
             if not isinstance(s.get("prefix", ""), str) \
@@ -164,7 +161,7 @@ def context(services, stage):
                             "note": "the variable holds a placeholder; the proxy swaps in the real value "
                                     "only on requests to these domains"})
         else:
-            entries.append({"name": s["name"], "mcp_server": s["name"], "tools": s.get("tools", []),
+            entries.append({"name": s["name"], "tools": s.get("tools", []),
                             "note": "use its MCP tools (the listed ones, or all of the server's when none are listed); "
                                     "its credential never reaches the sandbox"})
     return {"services": entries}
@@ -172,7 +169,7 @@ def context(services, stage):
 
 def mcp_servers(services, stage):
     return {s["name"]: {"type": "http", "url": s["url"],
-                        "headers": {s["header"]: f"{s.get('prefix', '')}${{{s['slot']}}}"}}
+                        "headers": {"Authorization": f"{s.get('prefix', '')}${{{s['slot']}}}"}}
             for s in for_stage(services, stage) if s["attach"] == "mcp"}
 
 

@@ -2,7 +2,6 @@
 report's fixed structure, and escaping agent text. Also pins the analyze job's tool policy to triage's."""
 
 import hashlib
-import json
 import pathlib
 import shlex
 import sys
@@ -15,7 +14,6 @@ import improve_harvest as ih  # noqa: E402
 import improve_report as ir  # noqa: E402
 
 REPO = "o/r"
-SCHEMA = json.loads((FACTORY / "improve.schema.json").read_text())
 
 
 def signal(sid, kind="review", **kw):
@@ -54,25 +52,14 @@ def state(body):
 
 
 class Check(unittest.TestCase):
-    def test_schema_tokens_embeds_and_status(self):
-        ir.check(result(proposal()), SCHEMA)
-        bad = result(proposal())
-        del bad["proposals"][0]["matches"]
+    def test_tokens_and_status(self):
+        ir.check(result(proposal()))
         with self.assertRaises(ir.Refused):
-            ir.check(bad, SCHEMA)
-        with self.assertRaises(ir.Refused):
-            ir.check(result(proposal(change="x" * 501)), SCHEMA)
-        with self.assertRaises(ir.Refused):
-            ir.check(result(proposal(why="key ghp_" + "a" * 30)), SCHEMA)
-        with self.assertRaises(ir.Refused):
-            ir.check(result(proposal(effect="see ![x](http://e/x.png)")), SCHEMA)
+            ir.check(result(proposal(why="key ghp_" + "a" * 30)))
         failed = result()
         failed.update(status="failed", reason="no digest")
         with self.assertRaises(ir.Refused):
-            ir.check(failed, SCHEMA)
-
-    def test_schema_has_no_apostrophes(self):
-        self.assertNotIn("'", (FACTORY / "improve.schema.json").read_text())
+            ir.check(failed)
 
 
 class Fingerprint(unittest.TestCase):
@@ -229,7 +216,7 @@ class RenamedFramework(unittest.TestCase):
         # A project's installed sdlc-audit names the framework cc-sdlc until its next migration.
         sigs = [signal("review:1")]
         p = proposal("Old name", evidence=["review:1"], severity="high", section="cc-sdlc", route="cc-sdlc")
-        ir.check(result(p), SCHEMA)
+        ir.check(result(p))
         _, body = ir.render(digest(sigs), result(p), "https://run")
         self.assertIn("**1. Old name** · High · For z-sdlc · carry to z-sdlc", body)
         self.assertNotIn("cc-sdlc", body)

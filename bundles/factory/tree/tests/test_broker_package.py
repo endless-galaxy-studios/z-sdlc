@@ -26,7 +26,7 @@ OPERATIONS = {
 
 
 def catalog(**fields):
-    return gates.load_catalog(json.dumps({"version": 1, "operations": OPERATIONS, **fields}))
+    return gates.load_catalog(json.dumps({"operations": OPERATIONS, **fields}))
 
 
 def layouts(root, host_module):
@@ -35,12 +35,12 @@ def layouts(root, host_module):
     prod = repo / "production"
     (prod / "ops").mkdir(parents=True)
     (lib / "ops").mkdir(parents=True)
-    files = {"gates.py": b"gates\n", "ed25519.py": b"ed\n", "factory_op.py": b"broker\n", "ops.json": b"{}\n",
+    files = {"gates.py": b"gates\n", "factory_op.py": b"broker\n", "ops.json": b"{}\n",
              "ops/health.sh": b"#!/bin/sh\n", "config.json": b'{"repo": "octo-org/example"}\n'}
     if host_module:
         files["factory_op_host.py"] = b"host\n"
     for name, data in files.items():
-        (repo / name if name in ("gates.py", "ed25519.py") else prod / name).write_bytes(data)
+        (repo / name if name == "gates.py" else prod / name).write_bytes(data)
         (lib / name).write_bytes(data)
     return repo, lib
 
@@ -66,7 +66,7 @@ class Digest(unittest.TestCase):
             self.assertNotEqual(gates.ops_digest(gates.repo_ops_files(repo)), gates.ops_digest(gates.installed_ops_files(lib)))
 
     def test_a_bundle_brokers_config_is_in_the_digest(self):
-        """What root checks (approvers, the App's id, the release branch) is in config.json: a change to it is a change to
+        """What root checks (the App's id, the release branch) is in config.json: a change to it is a change to
         the package, in the repository and installed alike."""
         with tempfile.TemporaryDirectory() as tmp:
             repo, lib = layouts(pathlib.Path(tmp), True)
@@ -79,12 +79,12 @@ class Digest(unittest.TestCase):
             with self.assertRaises(OSError):  # a bundle broker's package without its config is no package
                 gates.installed_ops_files(lib)
 
-    def test_a_broker_without_a_host_module_hashes_exactly_what_it_did(self):
-        """A project's own broker (no host module) keeps its digest: config.json, which it reads from /etc, isn't in it."""
+    def test_a_broker_without_a_host_module_leaves_its_config_out(self):
+        """A project's own broker (no host module) reads config.json from /etc: it isn't in the digest."""
         with tempfile.TemporaryDirectory() as tmp:
             repo, lib = layouts(pathlib.Path(tmp), False)
             self.assertEqual(sorted(gates.repo_ops_files(repo)),
-                             ["ed25519.py", "factory_op.py", "gates.py", "ops.json", "ops/health.sh"])
+                             ["factory_op.py", "gates.py", "ops.json", "ops/health.sh"])
             before = gates.ops_digest(gates.installed_ops_files(lib))
             (lib / "config.json").write_bytes(b"changed\n")
             (repo / "production" / "config.json").write_bytes(b"changed\n")
@@ -99,8 +99,6 @@ class Digest(unittest.TestCase):
             (repo / "production" / "helper.py").write_bytes(b"x\n")
             self.assertEqual(gates.ops_digest(gates.installed_ops_files(lib)), before)
             self.assertNotIn("helper.py", gates.repo_ops_files(repo))
-        self.assertEqual(gates.BROKER_MODULES, ("factory_op_host.py",))
-        self.assertEqual(gates.BROKER_CONFIG, "config.json")
 
 
 class Rollbacks(unittest.TestCase):

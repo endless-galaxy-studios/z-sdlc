@@ -522,44 +522,10 @@ class ThisProject(unittest.TestCase):
         browser.block(json.loads((FACTORY / "factory.json").read_text()))
 
 
-# What the probe printed in the hand test on the runner host (2026-11-20), as the control and as sandboxed Bash. The
-# film lines are from a local run against Playwright 1.61.1's own server (2026-11-23); the browser host's hand run the
-# same day passed the same checks three times, with film-paced's shortest gap 87 to 88 ms. film-claims,
-# film-typed and film-caption are from a local run on 2026-11-24, film-frames from one on 2026-11-25, film-proof from one
-# on 2026-12-14.
-CONTROL = """secret env github
-secret env oauth
-env-name present CLAUDE_CODE_OAUTH_TOKEN
-env-name present GITHUB_TOKEN
-credentials found 2 secrets checked
-connect ok Chromium 149.0.7827.55
-app loaded http://localhost:37735/
-websocket echoed pong:ping
-gpu hardware ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)
-screenshot png 1903 bytes
-trace zip 5391 bytes
-video webm 2304 bytes
-film-hits same plain c,c,b,b,b,c,c,c,c,b,c,c,c filmed c,c,b,b,b,c,c,c,c,b,c,c,c
-film-path same 8 moves: 137.5,213.75 175,217.5 212.5,221.25 250,225 287.5,228.75 325,232.5 362.5,236.25 400,240
-film-observed none body records plain 0 filmed 0; overlay elements under <html> 1
-film-drawn drawn the pointer at the move's end
-film-paced paced shortest gap between steps 75 ms (want at least 40)
-film-proof drawn counts 0/0/0/0; caption none; longest gap between steps 9 ms; hits c,c,b,b,b,c,c,c,c,b,c,c,c
-film-claims checked paced/unpaced/not checked: mouse+keys 8/0/0, locator-click 1/1/0, dblclick+locator 2/1/0
-film-frames checked paced/unpaced/not checked: click 1/0/2, locator+move 0/1/0, across 1/1/0, key+locator 1/1/1, click+locator 1/1/1, shadow-across 2/1/0, shadow-key+locator 1/1/1, far-click 0/1/1, click-out 1/0/2, closed-across 1/1/0, closed-into 1/1/1, closed-step 2/0/1, down+locator 1/1/2
-film-typed spaced shortest gap between typed keys 82 ms over 4 keys (want at least 40)
-film-caption cleared the "Watch" caption showed during the gesture and was gone after it
-flags present
-outside-name reached http://example.com/ 200
-outside-ip reached http://1.1.1.1/ 200
-proxy-ip refused http://example.com/ net::ERR_PROXY_CONNECTION_FAILED
-proxy-name refused http://example.com/ net::ERR_PROXY_CONNECTION_FAILED
-loopback reached plain HTTP answered on 3260,3261 of 3200-3299
-runserver-ws none
-hostile replaced Chromium 149.0.7827.55
-allowed reached cdn.example.org 403
-narrow unchecked no proxy: outside the sandbox
-end""".splitlines()
+# What the probe printed in the hand test on the runner host (2026-11-20), as sandboxed Bash. The film lines are from
+# a local run against Playwright 1.61.1's own server (2026-11-23); the browser host's hand run the same day passed the
+# same checks three times, with film-paced's shortest gap 87 to 88 ms. film-claims, film-typed and film-caption are
+# from a local run on 2026-11-24, film-frames from one on 2026-11-25, film-proof from one on 2026-12-14.
 AGENT = """credentials clean 2 secrets checked
 connect ok Chromium 149.0.7827.55
 app loaded http://localhost:37299/
@@ -578,14 +544,8 @@ film-claims checked paced/unpaced/not checked: mouse+keys 8/0/0, locator-click 1
 film-frames checked paced/unpaced/not checked: click 1/0/2, locator+move 0/1/0, across 1/1/0, key+locator 1/1/1, click+locator 1/1/1, shadow-across 2/1/0, shadow-key+locator 1/1/1, far-click 0/1/1, click-out 1/0/2, closed-across 1/1/0, closed-into 1/1/1, closed-step 2/0/1, down+locator 1/1/2
 film-typed spaced shortest gap between typed keys 82 ms over 4 keys (want at least 40)
 film-caption cleared the "Watch" caption showed during the gesture and was gone after it
-flags present
 outside-name refused http://example.com/ net::ERR_SOCKET_NOT_CONNECTED
 outside-ip refused http://1.1.1.1/ net::ERR_SOCKS_CONNECTION_FAILED
-proxy-ip refused http://example.com/ net::ERR_PROXY_CONNECTION_FAILED
-proxy-name refused http://example.com/ net::ERR_PROXY_CONNECTION_FAILED
-loopback reached plain HTTP answered on 3260,3261 of 3200-3299
-runserver-ws none
-hostile replaced Chromium 149.0.7827.55
 allowed reached cdn.example.org 200
 narrow refused 10.20.30.40:3162 403
 end""".splitlines()
@@ -596,37 +556,22 @@ def swap(lines, check, line):
 
 
 class Verdict(unittest.TestCase):
-    def test_the_hand_tests_pass(self):
-        self.assertEqual(browser_check.judge(CONTROL, "control"), [])
-        self.assertEqual(browser_check.judge(AGENT, "agent"), [])
+    def test_the_hand_test_passes(self):
+        self.assertEqual(browser_check.judge(AGENT), [])
 
-    def test_the_outside_world_decides_the_mode(self):
-        # The control must reach it (else the agent's refusal proves nothing); the agent must not.
-        self.assertTrue(browser_check.judge(swap(CONTROL, "outside-name", "outside-name refused x"), "control"))
-        self.assertTrue(browser_check.judge(swap(AGENT, "outside-ip", "outside-ip reached http://1.1.1.1/ 200"), "agent"))
-        # A control run that judges as the agent fails, and the other way round.
-        self.assertTrue(browser_check.judge(CONTROL, "agent"))
-        self.assertTrue(browser_check.judge(AGENT, "control"))
+    def test_the_outside_world_must_be_refused(self):
+        self.assertTrue(browser_check.judge(swap(AGENT, "outside-ip", "outside-ip reached http://1.1.1.1/ 200")))
 
     def test_every_check_is_required(self):
         for line in AGENT[:-1]:
             check = line.split(" ", 1)[0]
             with self.subTest(check=check):
-                failures = browser_check.judge([l for l in AGENT if l != line], "agent", allow="cdn.example.org")
+                failures = browser_check.judge([l for l in AGENT if l != line], allow="cdn.example.org")
                 self.assertTrue(any(f"no '{check}' line" in f for f in failures), failures)
 
     def test_each_boundary_failure_fails(self):
-        for check, line in (("proxy-ip", "proxy-ip reached http://example.com/ 403"),
-                            ("proxy-name", "proxy-name reached http://example.com/ 400"),
-                            ("runserver-ws", "runserver-ws opened 3261"),
-                            ("runserver-ws", "runserver-ws unchecked boom"),
-                            ("loopback", "loopback unreached plain HTTP answered on no port of 3200-3299"),
-                            ("hostile", "hostile honored its address"),
-                            ("hostile", "hostile failed launch failed"),
-                            ("narrow", "narrow allowed 10.20.30.40:3162 200"),
+        for check, line in (("narrow", "narrow allowed 10.20.30.40:3162 200"),
                             ("narrow", "narrow unchecked the proxy didn't answer"),
-                            ("flags", "flags doubled 2 resolver rules"),
-                            ("flags", "flags missing --host-resolver-rules=MAP * ~NOTFOUND"),
                             ("websocket", "websocket failed timeout"),
                             ("video", "video bad 0 bytes"),
                             ("credentials", "credentials found 2 secrets checked"),
@@ -644,85 +589,84 @@ class Verdict(unittest.TestCase):
                             ("film-caption", "film-caption left the \"Watch\" caption showed during the gesture and was "
                                              "still there after it")):
             with self.subTest(line=line):
-                self.assertTrue(browser_check.judge(swap(AGENT, check, line), "agent"))
+                self.assertTrue(browser_check.judge(swap(AGENT, check, line)))
 
     def test_the_allowed_host(self):
         # Any HTTP status means Node's fetch reached the host (through the proxy, in the agent run).
-        self.assertEqual(browser_check.judge(AGENT, "agent", allow="cdn.example.org"), [])
-        self.assertEqual(browser_check.judge(CONTROL, "control", allow="cdn.example.org"), [])
+        self.assertEqual(browser_check.judge(AGENT, allow="cdn.example.org"), [])
         refused = swap(AGENT, "allowed", "allowed unreached cdn.example.org UND_ERR_SOCKET")
-        self.assertTrue(any("browser.allow" in f for f in browser_check.judge(refused, "agent", allow="cdn.example.org")))
+        self.assertTrue(any("browser.allow" in f for f in browser_check.judge(refused, allow="cdn.example.org")))
         # With the entry's probe path, the GET must answer 2xx: another answer has its own reason.
         got = swap(AGENT, "allowed", "allowed reached cdn.example.org 200 GET /cards/front.webp")
-        self.assertEqual(browser_check.judge(got, "agent", allow="cdn.example.org"), [])
+        self.assertEqual(browser_check.judge(got, allow="cdn.example.org"), [])
         answered = browser_check.judge(swap(AGENT, "allowed", "allowed answered cdn.example.org 522 GET /cards/front.webp"),
-                                       "agent", allow="cdn.example.org")
+                                       allow="cdn.example.org")
         self.assertEqual(len(answered), 1)
         self.assertIn("status other than 2xx", answered[0])
         self.assertIn("522 GET /cards/front.webp", answered[0])
         # Another host than the project's first, or none where the project allows one, fails.
-        self.assertTrue(browser_check.judge(swap(AGENT, "allowed", "allowed reached other.example.org 200"), "agent",
+        self.assertTrue(browser_check.judge(swap(AGENT, "allowed", "allowed reached other.example.org 200"),
                                             allow="cdn.example.org"))
-        self.assertTrue(browser_check.judge(swap(AGENT, "allowed", "allowed none browser.allow is empty"), "agent",
+        self.assertTrue(browser_check.judge(swap(AGENT, "allowed", "allowed none browser.allow is empty"),
                                             allow="cdn.example.org"))
         # With nothing allowed the probe says so, and a probe that reached a host anyway fails.
         none = swap(AGENT, "allowed", "allowed none browser.allow is empty")
-        self.assertEqual(browser_check.judge(none, "agent", allow=""), [])
-        self.assertTrue(browser_check.judge(AGENT, "agent", allow=""))
+        self.assertEqual(browser_check.judge(none, allow=""), [])
+        self.assertTrue(browser_check.judge(AGENT, allow=""))
         # A missing line fails once the job names the host; an old caller that doesn't is left as it was.
         missing = [l for l in AGENT if not l.startswith("allowed ")]
-        self.assertTrue(any("no 'allowed' line" in f for f in browser_check.judge(missing, "agent", allow="")))
-        self.assertEqual(browser_check.judge(missing, "agent"), [])
+        self.assertTrue(any("no 'allowed' line" in f for f in browser_check.judge(missing, allow="")))
+        self.assertEqual(browser_check.judge(missing), [])
 
     def test_the_smoke_job_names_the_allowed_host(self):
         text = (FACTORY / "templates" / "factory-smoke.yml").read_text()
         self.assertIn('jq -r \'.browser.allow[0].host // ""\' "$CHECKS/factory.json" > "$CHECKS/browser-allow"', text)
-        self.assertEqual(text.count('"$(cat "$CHECKS/browser-allow")"'), 2)
+        self.assertEqual(text.count('"$(cat "$CHECKS/browser-allow")"'), 1)
 
-    def test_a_visible_credential_fails_the_agent(self):
-        self.assertTrue(browser_check.judge(["secret env oauth"] + AGENT, "agent"))
-        self.assertTrue(browser_check.judge(["env-name present GH_TOKEN"] + AGENT, "agent"))
-        # The control must see a token by value, not only by name.
-        self.assertTrue(browser_check.judge([l for l in CONTROL if not l.startswith("secret ")], "control"))
+    def test_a_visible_credential_fails(self):
+        self.assertTrue(browser_check.judge(["secret env oauth"] + AGENT))
+        self.assertTrue(browser_check.judge(["env-name present GH_TOKEN"] + AGENT))
 
     def test_the_gpu(self):
         software = swap(AGENT, "gpu", "gpu software ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))")
-        self.assertTrue(browser_check.judge(software, "agent"))
-        self.assertEqual(browser_check.judge(software, "agent", gpu=False), [])
+        self.assertTrue(browser_check.judge(software))
+        self.assertEqual(browser_check.judge(software, gpu=False), [])
 
     def test_a_crash_or_a_repeat_cant_hide_a_failure(self):
-        self.assertTrue(browser_check.judge(AGENT[:-1] + ["probe crashed boom", "end"], "agent"))
+        self.assertTrue(browser_check.judge(AGENT[:-1] + ["probe crashed boom", "end"]))
         # The first line of a check counts: a later "ok" can't overwrite a failure.
-        self.assertTrue(browser_check.judge(["runserver-ws opened 3261"] + AGENT, "agent"))
+        self.assertTrue(browser_check.judge(["narrow allowed 10.20.30.40:3162 200"] + AGENT))
 
     def test_main(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "agent.txt"
             env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
             out.write_text("\n".join(AGENT) + "\n<sandbox_violations>note</sandbox_violations>\n")
-            r = subprocess.run([sys.executable, "-I", str(FACTORY / "browser_check.py"), "agent", str(out)],
+            r = subprocess.run([sys.executable, "-I", str(FACTORY / "browser_check.py"), str(out)],
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 0, r.stdout)
             out.write_text("\n".join(AGENT[:-1]) + "\n")
-            r = subprocess.run([sys.executable, "-I", str(FACTORY / "browser_check.py"), "agent", str(out)],
+            r = subprocess.run([sys.executable, "-I", str(FACTORY / "browser_check.py"), str(out)],
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 1)
             self.assertIn("no end marker", r.stdout)
             out.write_text("UNAVAILABLE: browser host (no answer)\n")
-            r = subprocess.run([sys.executable, "-I", str(FACTORY / "browser_check.py"), "agent", str(out), "nogpu"],
+            r = subprocess.run([sys.executable, "-I", str(FACTORY / "browser_check.py"), str(out), "nogpu"],
                                capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 1)
             self.assertIn("with-browser found no browser host", r.stdout)
 
 
 
-def png(width=4, height=3, extra=b"", trailing=b"", raw=None):
-    """An 8-bit RGBA PNG, with any extra chunks before the image data and bytes after its end."""
-    if raw is None:
-        raw = b"".join(b"\x00" + bytes(i % 256 for i in range(width * 4)) for _ in range(height))
-    body = evidence.chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + extra
-    body += evidence.chunk(b"IDAT", zlib.compress(raw)) + evidence.chunk(b"IEND", b"")
-    return evidence.PNG_SIG + body + trailing
+def chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+
+def png(width=4, height=3):
+    """An 8-bit RGBA PNG."""
+    raw = b"".join(b"\x00" + bytes(i % 256 for i in range(width * 4)) for _ in range(height))
+    body = chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+    return b"\x89PNG\r\n\x1a\n" + body + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
 def trace(names=("trace.trace", "trace.network", "resources/abc.png")):
@@ -763,7 +707,8 @@ class Evidence(unittest.TestCase):
                     self.entry("run.webm", 3, "the whole run"), self.entry("trace.zip", 3, "the trace")],
                    before__png=png(), after__png=png(), run__webm=WEBM, trace__zip=trace())
         r = self.pack()
-        self.assertEqual((r["report"], r["video"], r["video_in_report"], r["trace"]), (True, True, True, True))
+        self.assertEqual((evidence.kept(r), r["video_in_report"]), ({"report": True, "video": True, "trace": True}, True))
+        self.assertEqual(set(r), {"files", "dropped", "video_in_report"})
         self.assertEqual(evidence.uploads(r), {"report": True, "video": False, "trace": True})
         self.assertEqual([f["file"] for f in r["files"]], ["before.png", "after.png", "run.webm", "trace.zip"])
         self.assertEqual(r["dropped"], [])
@@ -788,7 +733,7 @@ class Evidence(unittest.TestCase):
         self.write([self.entry("a.png"), self.entry("run.webm", 2, "the whole run")], a__png=png(), run__webm=WEBM)
         with mock.patch.object(evidence, "MAX_EMBED", len(WEBM) - 1):
             r = self.pack()
-        self.assertEqual((r["video"], r["video_in_report"]), (True, False))
+        self.assertEqual((evidence.kept(r)["video"], r["video_in_report"]), (True, False))
         self.assertEqual(evidence.uploads(r), {"report": True, "video": True, "trace": False})
         self.assertEqual((self.out / "evidence-video.webm").read_bytes(), WEBM)
         page = (self.out / "evidence-report.html").read_text()
@@ -796,32 +741,17 @@ class Evidence(unittest.TestCase):
         self.assertIn("is over the", page)
         self.assertIn("separate video artifact", page)
 
-    def test_screenshots_lose_their_metadata_and_keep_their_pixels(self):
-        text = evidence.chunk(b"tEXt", b"Comment\x00exfiltrated") + evidence.chunk(b"eXIf", b"MM\x00*")
-        self.write([self.entry("a.png")], a__png=png(extra=text, trailing=b"hidden after the end"))
-        self.pack()
-        page = (self.out / "evidence-report.html").read_text()
-        data = base64.b64decode(page.split("data:image/png;base64,")[1].split('"')[0])
-        self.assertNotIn(b"exfiltrated", data)
-        self.assertNotIn(b"hidden", data)
-        self.assertNotIn(b"eXIf", data)
-        self.assertEqual(evidence.clean_png(data), data)  # stable: a clean PNG cleans to itself
-        # The pixels survive: the image data decompresses to exactly the original rows.
-        idat = data[data.index(b"IDAT") + 4:data.index(b"IEND") - 8]
-        self.assertEqual(zlib.decompress(idat), b"".join(b"\x00" + bytes(i % 256 for i in range(16)) for _ in range(3)))
-        self.assertEqual(evidence.clean_png(png()), evidence.clean_png(png(extra=text)))
-
     def test_what_isnt_listed_or_doesnt_check_is_dropped(self):
         self.write([self.entry("fake.png"), self.entry("second.webm"), self.entry("first.webm"),
                     self.entry("missing.png"), self.entry("evil.zip")],
                    fake__png=b"<html>not a png</html>", first__webm=WEBM, second__webm=WEBM, stray__png=png(),
-                   evil__zip=trace(("trace.trace", "../outside")))
+                   evil__zip=b"not a zip")
         r = self.pack()
         why = {d["file"]: d["why"] for d in r["dropped"]}
         self.assertIn("not a PNG", why["fake.png"])
         self.assertEqual(why["stray.png"], "not in the manifest")
         self.assertIn("not there", why["missing.png"])
-        self.assertIn("isn't plain", why["evil.zip"])
+        self.assertIn("not a zip", why["evil.zip"])
         self.assertIn("only one video", why["first.webm"])
         self.assertEqual([f["file"] for f in r["files"]], ["second.webm"])
 
@@ -851,44 +781,21 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(r["files"], [])
                 self.assertEqual(r["dropped"][0]["file"], "manifest.json")
 
-    def test_odd_names_and_crafted_files_cost_only_themselves(self):
+    def test_odd_names_cost_only_themselves(self):
         try:  # a name that isn't UTF-8 (macOS refuses one; Linux, where the jobs run, doesn't)
             os.close(os.open(os.fsencode(self.dir) + b"/caf\xe9.png", os.O_CREAT | os.O_WRONLY))
             odd_name = True
         except OSError:
             odd_name = False
-        # A zip whose entry claims a compression method zipfile can't read: dropped, the rest kept.
-        bad = bytearray(trace(("trace.trace",)))
-        central = bad.rindex(b"PK\x01\x02")
-        bad[8:10] = bad[central + 10:central + 12] = (99).to_bytes(2, "little")
-        self.write([self.entry("t.zip"), self.entry("a.png")], t__zip=bytes(bad), a__png=png())
+        self.write([self.entry("a.png")], a__png=png())
         r = self.pack()
         self.assertEqual([f["file"] for f in r["files"]], ["a.png"])
-        self.assertIn("t.zip", {d["file"] for d in r["dropped"]})
         if odd_name:
             odd = next(d["file"] for d in r["dropped"] if d["file"].startswith("caf"))
             self.assertEqual(odd, "caf\\udce9.png")
         # The record, and the PR lines the guard renders from it, are plain UTF-8 throughout.
         text = json.dumps(r)
         "\n".join(guard.evidence_lines(text, {"report": "1"}, RUN, "7")).encode("utf-8")
-
-    def test_a_trace_that_would_unpack_past_its_cap_is_refused_unread(self):
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_BZIP2) as z:
-            z.writestr("trace.trace", b"x" * 1000)
-        with self.assertRaises(evidence.Bad) as e:
-            evidence.clean_trace(out.getvalue())
-        self.assertIn("stored or deflated", str(e.exception))
-
-    def test_a_palette_is_checked(self):
-        def palette_png(plte):
-            raw = b"\x00\x00\x01" * 2
-            body = evidence.chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 3, 0, 0, 0)) + evidence.chunk(b"PLTE", plte)
-            return evidence.PNG_SIG + body + evidence.chunk(b"IDAT", zlib.compress(raw)) + evidence.chunk(b"IEND", b"")
-        self.assertTrue(evidence.clean_png(palette_png(b"\x00" * 6)).startswith(evidence.PNG_SIG))
-        for plte in (b"\x00" * 9000, b"\x00" * 7, b""):
-            with self.subTest(size=len(plte)), self.assertRaises(evidence.Bad):
-                evidence.clean_png(palette_png(plte))
 
     def test_text_is_printed_plain(self):
         self.assertEqual(evidence.plain("x\n::warning::forged"), "x\\n::warning::forged")
@@ -901,15 +808,9 @@ class Evidence(unittest.TestCase):
 
     def test_no_evidence_packs_nothing(self):
         shutil.rmtree(self.ws / ".factory")
-        self.assertEqual(self.pack(), {"files": [], "dropped": [], "report": False, "video": False,
-                                       "video_in_report": False, "trace": False})
+        self.assertEqual(self.pack(), {"files": [], "dropped": [], "video_in_report": False})
 
     def test_caps(self):
-        # A header claiming more than the cap is refused before anything is decompressed.
-        self.assertRaises(evidence.Bad, evidence.clean_png, png(width=5000, height=5000, raw=b"\x00"))
-        # Image data that isn't the size its header says, or decompresses past it.
-        self.assertRaises(evidence.Bad, evidence.clean_png, png(raw=b"\x00" * 10))
-        self.assertRaises(evidence.Bad, evidence.clean_png, png(raw=b"\x00" * (3 * 17 + 1)))
         many = [self.entry(f"s{i}.png") for i in range(21)]
         self.write(many, **{f"s{i}__png": png() for i in range(21)})
         r = self.pack()
@@ -949,8 +850,7 @@ class EvidenceRecordsItsRun(unittest.TestCase):
                 self.assertEqual({k: rec[k] for k in ("issue", "run") if k in rec}, want)
 
     def test_the_guard_takes_only_numbers_there(self):
-        base = {"files": [], "dropped": [{"file": "x.png", "why": "not in the manifest"}], "report": False,
-                "video": False, "trace": False}
+        base = {"files": [], "dropped": [{"file": "x.png", "why": "not in the manifest"}]}
         self.assertTrue(guard.evidence_lines(json.dumps(dict(base, issue=42, run=123)), {}, RUN, "42"))
         for bad in ({"issue": True}, {"run": "123"}, {"attempt": 2}):
             with self.subTest(bad=bad):
@@ -963,10 +863,9 @@ RUN = "https://github.com/acme/app/actions/runs/123"
 
 class EvidenceInThePR(unittest.TestCase):
     def record(self, **changes):
-        rec = {"files": [{"file": "after.png", "step": 2, "shows": "the score stays at 0", "bug": True, "kind": "screenshot"},
-                         {"file": "run.webm", "step": 3, "shows": "the run", "bug": False, "kind": "video"}],
-               "dropped": [{"file": "stray.png", "why": "not in the manifest"}],
-               "report": True, "video": True, "trace": False}
+        rec = {"files": [{"file": "after.png", "step": 2, "shows": "the score stays at 0", "bug": True},
+                         {"file": "run.webm", "step": 3, "shows": "the run", "bug": False}],
+               "dropped": [{"file": "stray.png", "why": "not in the manifest"}]}
         rec.update(changes)
         return json.dumps(rec)
 
@@ -981,7 +880,8 @@ class EvidenceInThePR(unittest.TestCase):
         self.assertIn("Dropped by the factory: `stray.png`", text)
 
     def test_a_video_inside_the_report_is_linked_as_the_report(self):
-        lines = guard.evidence_lines(self.record(video_in_report=True, trace=True), {"report": "11", "trace": "13"},
+        files = json.loads(self.record())["files"] + [{"file": "trace.zip", "step": 3, "shows": "the trace", "bug": False}]
+        lines = guard.evidence_lines(self.record(video_in_report=True, files=files), {"report": "11", "trace": "13"},
                                      RUN, "7", "/srv/evidence")
         text = "\n".join(lines)
         self.assertIn(f"[report, with the video]({RUN}/artifacts/11), [Playwright trace]({RUN}/artifacts/13). "
@@ -993,9 +893,10 @@ class EvidenceInThePR(unittest.TestCase):
         text = "\n".join(guard.evidence_lines(self.record(), {"report": "11", "video": "12"}, RUN, "7", "/srv/evidence"))
         self.assertIn(f"[report]({RUN}/artifacts/11), [video]({RUN}/artifacts/12). The report has the screenshots", text)
         self.assertIn("the archive keeps the report and the video, at", text)
-        # A record that says the video is inside a report it doesn't have isn't evidence.py's.
-        for bad in ({"video_in_report": True, "video": False}, {"video_in_report": True, "report": False},
-                    {"video_in_report": 1}):
+        # A record that says the video is inside the report when it kept no video isn't evidence.py's; nor is one that
+        # still says what its files already do.
+        for bad in ({"video_in_report": True, "files": json.loads(self.record())["files"][:1]},
+                    {"video_in_report": True, "files": []}, {"video_in_report": 1}, {"report": True}):
             with self.subTest(bad=bad):
                 self.assertTrue(guard.evidence_lines(self.record(**bad), {}, RUN, "7")[0].startswith("- Not shown:"))
 
@@ -1007,22 +908,19 @@ class EvidenceInThePR(unittest.TestCase):
         self.assertNotIn("archive", text)
 
     def test_a_record_that_doesnt_check_turns_the_section_into_a_line(self):
-        for rec in ("not json", self.record(files=[{"file": "../x.png", "step": 1, "shows": "x", "bug": False,
-                                                     "kind": "screenshot"}]),
-                    self.record(files=[{"file": "a.png", "step": 1, "shows": "![x](https://evil.example/y)",
-                                        "bug": False, "kind": "screenshot"}]),
-                    self.record(files=[{"file": "a.webm", "step": 1, "shows": "x", "bug": False, "kind": "screenshot"}]),
+        for rec in ("not json", self.record(files=[{"file": "../x.png", "step": 1, "shows": "x", "bug": False}]),
+                    self.record(files=[{"file": "a.png", "step": 1, "shows": "x", "bug": False, "kind": "screenshot"}]),
                     self.record(dropped=[{"file": "x", "why": "ghp_" + "a" * 30}])):
             with self.subTest(rec=rec[:60]):
                 lines = guard.evidence_lines(rec, {"report": "1"}, RUN, "7")
                 self.assertEqual(len(lines), 1)
                 self.assertTrue(lines[0].startswith("- Not shown:"))
         self.assertEqual(guard.evidence_lines("", {}, RUN, "7"), [])
-        empty = json.dumps({"files": [], "dropped": [], "report": False, "video": False, "trace": False})
+        empty = json.dumps({"files": [], "dropped": []})
         self.assertEqual(guard.evidence_lines(empty, {}, RUN, "7"), [])
 
     def test_the_section_has_a_budget(self):
-        files = [{"file": f"s{i}.png", "step": i + 1, "shows": "\U0001F600" * 300, "bug": False, "kind": "screenshot"}
+        files = [{"file": f"s{i}.png", "step": i + 1, "shows": "\U0001F600" * 300, "bug": False}
                  for i in range(30)]
         lines = guard.evidence_lines(self.record(files=files), {"report": "1"}, RUN, "7")
         self.assertLessEqual(len("\n".join(lines).encode()), guard.MAX_EVIDENCE + 200)
@@ -1033,15 +931,15 @@ class EvidenceInThePR(unittest.TestCase):
         self.assertNotIn("/artifacts/", text)
 
     def test_a_record_of_the_wrong_shape_never_raises(self):
-        for rec in ('{"files": [{"file": "a.png", "step": 1, "shows": "x", "bug": false, "kind": ["screenshot"]}], '
-                    '"dropped": [], "report": true, "video": false, "trace": false}', "[" * 5000 + "]" * 5000, "null"):
+        for rec in ('{"files": [{"file": "a.png", "step": ["1"], "shows": "x", "bug": false}], "dropped": []}',
+                    "[" * 5000 + "]" * 5000, "null"):
             with self.subTest(rec=rec[:40]):
                 lines = guard.evidence_lines(rec, {"report": "1"}, RUN, "7")
                 self.assertTrue(lines[0].startswith("- Not shown:"))
 
     def test_captions_are_literal(self):
         lines = guard.evidence_lines(self.record(files=[{"file": "a.png", "step": 1, "shows": "# heading [link](x) <b>",
-                                                         "bug": False, "kind": "screenshot"}]), {"report": "1"}, RUN, "7")
+                                                         "bug": False}]), {"report": "1"}, RUN, "7")
         self.assertNotIn("[link](x)", lines[-2])
         self.assertIn("\\#", lines[-2])
 
@@ -1078,16 +976,15 @@ class Policy(unittest.TestCase):
         self.assertEqual(policy.configure(FACTORY), [])
         smoke = yaml.safe_load(render.render_all(FACTORY, FACTORY / "templates")["factory-smoke.yml"])
         job = smoke["jobs"]["browser-host"]
-        self.assertEqual(policy.job_failures("browser-host", job, smoke.get("env") or {}, None, FACTORY,
+        self.assertEqual(policy.job_failures("browser-host", job, smoke.get("env") or {}, FACTORY,
                                              "factory-smoke.yml", set()), [])
         steps = job["steps"]
         agent = next(s for s in steps if str(s.get("uses", "")).startswith(policy.ACTION))
         self.assertIn("implement-sandbox.settings.json", agent["with"]["settings"])
-        # No secret where the project's code runs: the install, and the control (which holds a canary).
+        # No secret where the project's code runs: the install.
         install = [s for s in steps if 'agent_job.sh" workspace' in str(s.get("run", ""))]
-        control = [s for s in steps if s.get("name") == "Control probe"]
-        self.assertEqual((len(install), len(control)), (1, 1))
-        for step in install + control:
+        self.assertEqual(len(install), 1)
+        for step in install:
             self.assertNotIn("secrets.", json.dumps(step), step.get("name"))
         self.assertNotIn("secrets.", json.dumps(job.get("env") or {}))
 

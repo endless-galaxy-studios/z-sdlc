@@ -2,8 +2,8 @@
 and next gate an execution PR's revision may stop before, and (stopped) what a revision that stopped there left
 for its gate stop; and for gate_stop.sh, what a revision that stopped there does. A fake gh serves fixture responses (applying --jq with jq) and logs every write, so the
 comments, labels, dispatches and outputs are checked exactly. The scripts run from a copy of the factory
-directory with a test receipt key, so a gate this PR has passed can be signed, and an empty catalog: the
-plan's gates are CD gates, so the tests need no project's operations."""
+directory with an empty catalog (a project with a production tier has one): the plan's gates are CD gates, so the
+tests need no project's operations."""
 
 import base64
 import itertools
@@ -19,13 +19,11 @@ import unittest
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
-import ed25519  # noqa: E402
 import gates  # noqa: E402
 
 APP = json.loads((FACTORY / "factory.json").read_text())["app"]
 APP_USER_ID = APP["user_id"]
 RUN_URL = "https://github.com/o/r/actions/runs/1"
-SECRET = bytes(range(32))
 HEAD = "a" * 40
 LITE_PLAN = "docs/current_work/sdlc-lite/d19_x_plan.md"
 # Two CD gates (no gate-ops block: CD runs the runbook).
@@ -117,8 +115,8 @@ def gate_marker(name, payload):
     return comment(gates.marker(name, payload) + "\nhuman text")
 
 
-def passed(gate_id, secret=SECRET, pr=5):
-    """The App's request comment for one of PLAN's gates on PR #5, and the broker's signed done result."""
+def passed(gate_id, pr=5, user_id=APP_USER_ID, kind="Bot"):
+    """The App's request comment for one of PLAN's gates on PR #5, and the broker's done result (posted by user_id)."""
     req = gates.build_request(repo="o/r", issue=7, pr=pr, plan=LITE_PLAN, plan_blob="b" * 40, plan_text=PLAN,
                               gate_id=gate_id, attempt=1, head=HEAD, catalog=None, gate_outputs={},
                               ops_digest="c" * 64)
@@ -126,7 +124,7 @@ def passed(gate_id, secret=SECRET, pr=5):
     receipt = {"v": 1, "digest": req["digest"], "pr": req["pr"], "gate": req["gate"], "kind": req["kind"],
                "head": req["head"], "status": "done", "steps": steps, "rollback": []}
     return [gate_marker(gates.REQUEST, {"request": req}),
-            gate_marker(gates.RESULT, gates.sign_receipt(secret, receipt))]
+            comment(gates.marker(gates.RESULT, {"receipt": receipt}) + "\nhuman text", user_id, kind)]
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
@@ -134,12 +132,11 @@ class ReviseGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.tmp.name)
-        # The factory directory, with a test receipt key and an empty catalog.
+        # The factory directory, with an empty catalog.
         self.factory = self.root / "factory"
         shutil.copytree(FACTORY, self.factory, ignore=shutil.ignore_patterns("tests", "__pycache__"))
         (self.factory / "production").mkdir(exist_ok=True)
-        (self.factory / "production" / "receipt.pub").write_text(ed25519.public_key(SECRET).hex() + "\n")
-        (self.factory / "production" / "ops.json").write_text('{"version": 1, "operations": {}}\n')
+        (self.factory / "production" / "ops.json").write_text('{"operations": {}}\n')
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         gh = bin_dir / "gh"
@@ -165,12 +162,17 @@ class ReviseGate(unittest.TestCase):
             "repos/o/r/pulls/5": {"head": {"ref": "factory/7-impl", "sha": "a" * 40, "repo": {"full_name": "o/r"}},
                                   "state": "open", "user": {"id": APP_USER_ID}},
             "repos/o/r/collaborators/cd/permission": {"permission": "admin"},
+            # people.py looks the requester up: a dispatch carries a login, not an ID.
+            "users/cd": {"id": 42, "login": "cd", "type": "User"},
             "repos/o/r/issues/5/comments": [comment("<!-- factory-revise: 1 -->\nRevised."),
                                             comment("<!-- factory-revise: 2 -->\nby a person", 1, "User"),
                                             comment("<!-- factory-revise: 3 -->\nanother bot", 41898282)],
             "repos/o/r/pulls/5/files": [],
             # The plan stage's reservation on the issue.
             "repos/o/r/issues/7/comments": [comment("<!-- factory-id: D19 -->\nReserved **D19**.")],
+            # halt.py's read of the issue: no halt.
+            "repos/o/r/issues/7": {"labels": []},
+            "repos/o/r/issues/7/comments?per_page=100": [],
         }
 
     def tearDown(self):
@@ -268,12 +270,11 @@ class Code(ReviseGate):
         self.assertEqual(self.outputs()["plan"], tracker)
 
     def test_the_next_gate_is_the_first_this_pr_hasnt_passed(self):
-        forged = passed("G1", secret=bytes(32))
         cases = [([], "G1"),
                  (passed("G1"), "G2"),
                  (passed("G1") + passed("G2"), ""),
-                 # Only the broker's signature counts, and only for this PR.
-                 (forged, "G1"),
+                 # Only a result the App posted counts, and only for this PR.
+                 (passed("G1", user_id=1, kind="User"), "G1"),
                  (passed("G1", pr=6), "G1")]
         for comments, next_gate in cases:
             with self.subTest(next_gate=next_gate, comments=len(comments)):
@@ -292,9 +293,9 @@ class Code(ReviseGate):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual((self.outputs()["plan"], self.outputs()["next_gate"]), (LITE_PLAN, ""))
 
-    def test_no_gate_without_a_production_runner(self):
-        # A project that set up no production runner has no receipt key: no gate can run there.
-        (self.factory / "production" / "receipt.pub").unlink()
+    def test_no_gate_without_a_production_tier(self):
+        # A project with no production tier has no operations catalog: no gate can run there.
+        (self.factory / "production" / "ops.json").unlink()
         self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
         r = self.run_gate("code", 3)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -332,14 +333,16 @@ class Code(ReviseGate):
                 self.assertEqual(self.outputs(), {"proceed": "false"})
                 self.assertEqual(self.writes(), [])
 
-    def test_a_requester_without_write_access_is_told_and_nothing_runs(self):
-        for permission in ("read", "triage", None):
-            with self.subTest(permission=permission):
+    def test_a_requester_who_isnt_cd_is_told_and_nothing_runs(self):
+        # people.py (R3): whoever the repository lets push (admin, maintain or write).
+        cases = {"read": lambda: self.data.update({"repos/o/r/collaborators/cd/permission": {"permission": "read"}}),
+                 "triage": lambda: self.data.update({"repos/o/r/collaborators/cd/permission": {"permission": "triage"}}),
+                 "no collaborator": lambda: self.data.pop("repos/o/r/collaborators/cd/permission"),
+                 "no such user": lambda: self.data.pop("users/cd")}
+        for case, change in cases.items():
+            with self.subTest(case=case):
                 self.fresh()
-                if permission:
-                    self.data["repos/o/r/collaborators/cd/permission"] = {"permission": permission}
-                else:
-                    del self.data["repos/o/r/collaborators/cd/permission"]
+                change()
                 r = self.run_gate("code", 3)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.outputs(), {"proceed": "false"})
@@ -347,18 +350,40 @@ class Code(ReviseGate):
                     {"method": "DELETE", "path": "repos/o/r/issues/5/labels/factory:revise", "fields": {},
                      "token": "app-token"},
                     {"method": "POST", "path": "repos/o/r/issues/5/comments", "token": "app-token",
-                     "fields": {"body": f"Revisions need a reviewer with write access. <sub>factory revise · [run]({RUN_URL})</sub>"}}])
+                     "fields": {"body": "Not revised: only CD's review or `factory:revise` starts a revision. "
+                                        f"<sub>factory revise · [run]({RUN_URL})</sub>"}}])
 
-    def test_the_limit_escalates_the_issue(self):
+    def test_a_revision_lifts_a_halt(self):
+        # CD asking for a revision is CD starting something: the halt comes off the issue and its PRs (halt.py).
+        self.data["repos/o/r/issues/7"] = {"labels": [{"name": "factory:stop"}]}
+        self.data["repos/o/r/issues/5"] = {"labels": []}
+        self.data["repos/o/r/pulls?state=open&per_page=100"] = [
+            {"number": 5, "head": {"ref": "factory/7-impl", "repo": {"full_name": "o/r"}}}]
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs()["proceed"], "true")
+        writes = self.writes()
+        self.assertEqual(writes[0], {"method": "DELETE", "path": "repos/o/r/issues/7/labels/factory:stop", "fields": {},
+                                     "token": "app-token"})
+        self.assertIn("you asked for a revision of #5. What it held won't run", writes[1]["fields"]["body"])
+
+    def test_a_failed_check_fails_the_gate(self):
+        # Neither a yes nor a no: nothing runs, and nothing tells the requester they aren't CD.
+        self.data["users/cd"] = "not a user"
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("::error::whether @cd is CD isn't known (people.py)", r.stdout)
+        self.assertEqual(self.outputs(), {"proceed": "false"})
+        self.assertEqual(self.writes(), [])
+
+    def test_past_the_limit_still_runs(self):
+        # Every revision is CD's request (CD, 2026-12-13): the gate counts it and lets it run, writing nothing;
+        # the report marks the PR factory:escalated.
         r = self.run_gate("code", 1)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.outputs(), {"proceed": "false"})
-        body = ("**Revision limit reached** (1 for a code PR): no more automatic revisions. Push the changes "
-                f"yourself, or close the PR and re-triage the issue. <sub>factory revise · [run]({RUN_URL})</sub>")
-        self.assertEqual(self.writes(), [
-            {"method": "DELETE", "path": "repos/o/r/issues/5/labels/factory:revise", "fields": {}, "token": "app-token"},
-            {"method": "POST", "path": "repos/o/r/issues/5/comments", "fields": {"body": body}, "token": "app-token"},
-            {"call": ["issue", "edit", "7", "--add-label", "factory:escalated"], "token": "app-token"}])
+        self.assertEqual((self.outputs()["proceed"], self.outputs()["revision"]), ("true", "2"))
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.summary.read_text(), "Revision 2, past the usual 1, for PR #5 (issue #7)\n")
 
 
 class Doc(ReviseGate):
@@ -404,17 +429,13 @@ class Doc(ReviseGate):
         self.assertEqual(r.returncode, 1)
         self.assertIn("::error::PR #5 isn't an open factory spec or plan PR", r.stdout)
 
-    def test_the_limit_points_at_an_interactive_session(self):
+    def test_a_document_past_the_limit_still_runs(self):
         self.doc_pr("factory/7-spec", [("docs/current_work/specs/d12_x_spec.md", "added")])
         r = self.run_gate("doc", 1)
         self.assertEqual(r.returncode, 0, r.stderr)
-        body = ("**Revision limit reached** (1 for a spec PR): no more automatic revisions. A document that needs "
-                "another round usually needs a conversation: continue in an interactive `sdlc-plan` session on "
-                "`factory/7-spec` (it can read this review), push the changes yourself, or close the PR to stop. "
-                f"<sub>factory revise · [run]({RUN_URL})</sub>")
-        self.assertEqual(self.writes()[1], {"method": "POST", "path": "repos/o/r/issues/5/comments",
-                                            "fields": {"body": body}, "token": "app-token"})
-        self.assertEqual(self.writes()[2]["call"], ["issue", "edit", "7", "--add-label", "factory:escalated"])
+        self.assertEqual(self.outputs()["proceed"], "true")
+        self.assertEqual(self.writes(), [])
+        self.assertTrue(self.summary.read_text().startswith("Revision 2, past the usual 1, for spec PR #5"))
 
 
 class Stopped(ReviseGate):
@@ -506,15 +527,14 @@ class Stopped(ReviseGate):
 class StopAtGate(ReviseGate):
     """gate_stop.sh: the stop-at-gate job of factory-revise.yml, after the revision comment."""
 
-    def stop(self, gate="G1", next_gate="G1", plan=LITE_PLAN, published=HEAD):
+    def stop(self, next_gate="G1", plan=LITE_PLAN, published=HEAD):
         self.data["repos/o/r/pulls/5"].update(number=5)
         self.data[f"repos/o/r/contents/{LITE_PLAN}?ref=main"] = {"sha": "b" * 40,
                                                                  "content": base64.b64encode(PLAN.encode()).decode()}
         self.data["issue"] = {"labels": [{"name": "factory:review-capped"}, {"name": "factory:advisor"}]}
         self.fixture.write_text(json.dumps(self.data))
         env = {**self.env, "GH_TOKEN": "app-token", "READ_TOKEN": "read-token", "ISSUE_NUMBER": "7",
-               "DEFAULT_BRANCH": "main", "PLAN": plan, "NEXT_GATE": next_gate, "PUBLISHED_HEAD": published,
-               "RESULT": json.dumps({"status": "awaiting-approval", "gate": gate})}
+               "DEFAULT_BRANCH": "main", "PLAN": plan, "NEXT_GATE": next_gate, "PUBLISHED_HEAD": published}
         return subprocess.run(["bash", str(self.factory / "gate_stop.sh")], env=env, cwd=self.root,
                               capture_output=True, text=True)
 
@@ -524,7 +544,7 @@ class StopAtGate(ReviseGate):
 
     LABELS = {"call": ["issue", "edit", "7", "--add-label", "factory:gate", "--remove-label", "factory:review-capped"],
               "token": "app-token"}
-    DISPATCH = {"call": ["workflow", "run", "factory-gate-request.yml", "--ref", "main", "-f", "pr=5", "-f", f"head={HEAD}"],
+    DISPATCH = {"call": ["workflow", "run", "factory-gate.yml", "--ref", "main", "-f", "pr=5", "-f", f"head={HEAD}"],
                 "token": "read-token"}
 
     def test_the_first_stop_posts_the_tracker_labels_and_asks_for_the_gate(self):
@@ -534,7 +554,7 @@ class StopAtGate(ReviseGate):
                    "fields": {"body": f"@{self.root}/tracker.md"}}
         self.assertEqual(self.writes(), [tracker, self.LABELS, self.DISPATCH])
         payload, body = self.tracker()
-        self.assertEqual(payload, {"v": 1, "issue": 7, "plan": LITE_PLAN, "stopped_at": "G1"})
+        self.assertEqual(payload, {"plan": LITE_PLAN, "stopped_at": "G1"})
         self.assertIn("| G1 | Check by hand | CD runs the runbook | requesting |", body)
         self.assertEqual(self.summary.read_text(), "PR #5: revision stopped before G1; gate run requested\n")
 
@@ -544,7 +564,7 @@ class StopAtGate(ReviseGate):
             comment('<!-- factory-gate-tracker: {"issue":7,"plan":"%s","stopped_at":"G1"} -->\n' % LITE_PLAN)]
         app_tracker = self.data["repos/o/r/issues/5/comments"][-1]["id"]
         self.data["repos/o/r/issues/5/comments"] += passed("G1")
-        r = self.stop(gate="G2", next_gate="G2")
+        r = self.stop(next_gate="G2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.writes()[0], {"method": "PATCH", "path": f"repos/o/r/issues/comments/{app_tracker}",
                                             "token": "app-token", "fields": {"body": f"@{self.root}/tracker.md"}})
@@ -567,9 +587,8 @@ class StopAtGate(ReviseGate):
         self.assertIn("add `factory:gate-retry` to ask for G1 on them", writes[2]["fields"]["body"])
         self.assertNotIn(self.DISPATCH, writes)
 
-    def test_refuses_any_gate_but_the_next_and_does_nothing(self):
-        for kw in ({"gate": "G2"}, {"gate": "G99"}, {"gate": ""}, {"next_gate": ""}, {"gate": "G2", "next_gate": "G1"},
-                   {"plan": ""}, {"published": ""}, {"published": "abc"}):
+    def test_refuses_without_a_plan_gate_or_pushed_commit_and_does_nothing(self):
+        for kw in ({"next_gate": ""}, {"next_gate": "G1; x"}, {"plan": ""}, {"published": ""}, {"published": "abc"}):
             with self.subTest(**kw):
                 self.fresh()
                 r = self.stop(**kw)
@@ -592,6 +611,193 @@ class NextGateIsAGateId(unittest.TestCase):
         check = text.index("[[ $next_gate =~ ^G[1-9][0-9]?$ ]] || {")
         self.assertLess(check, text.index('echo "next_gate=$next_gate"'))
         self.assertLess(text.index('[ -n "$next_gate" ] || {'), check)
+
+class ReportLabels(unittest.TestCase):
+    """The revise report's "Mark the revision limit" step, run as GitHub runs the rendered step: factory:escalated
+    goes on the PR at or past the limit, never stays on the issue, and a code revision that succeeded clears the
+    issue's factory:review-capped."""
+
+    def run_step(self, workflow, revision, status="done", limit="3", post_fails=False):
+        import yaml
+        jobs = yaml.safe_load((FACTORY.parent / "workflows" / workflow).read_text())["jobs"]
+        step = [s for s in jobs["writer"]["steps"] if s.get("name") == "Mark the revision limit"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp)
+            fail = 'case "$*" in *"labels[]="*) exit 1 ;; esac\n' if post_fails else ""
+            (d / "gh").write_text(f'#!/bin/bash\necho "$*" >> {d}/calls\n{fail}')
+            (d / "gh").chmod(0o755)
+            (d / "calls").write_text("")
+            env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GH_REPO": "o/r", "PR": "5", "ISSUE": "7",
+                   "REVISION": str(revision), "REVISION_LIMIT": limit, "STATUS": status, "GH_TOKEN": "t"}
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.output = r.stdout
+            return step, (d / "calls").read_text().splitlines()
+
+    ADD = "api repos/o/r/issues/5/labels -f labels[]=factory:escalated"
+    OFF_ISSUE = "api -X DELETE repos/o/r/issues/7/labels/factory:escalated"
+    CAPPED = "api -X DELETE repos/o/r/issues/7/labels/factory:review-capped"
+
+    def test_a_code_revision(self):
+        cases = {(2, "done"): [self.OFF_ISSUE, self.CAPPED],
+                 (3, "done"): [self.ADD, self.OFF_ISSUE, self.CAPPED],
+                 (4, "awaiting-approval"): [self.ADD, self.OFF_ISSUE, self.CAPPED],
+                 (4, "escalated"): [self.ADD, self.OFF_ISSUE]}
+        for (revision, status), want in cases.items():
+            with self.subTest(revision=revision, status=status):
+                step, calls = self.run_step("factory-revise.yml", revision, status)
+                self.assertEqual(calls, want)
+        # Only a revision that pushed commits counts: not a failed one, nor an answer that changed nothing.
+        self.assertEqual(step["if"], "needs.revise.outputs.bundle == 'yes'")
+
+    def test_a_failed_label_never_fails_the_report(self):
+        # The revision comment is already up: failing here would skip the gate stop and say it didn't count.
+        for workflow in ("factory-revise.yml", "factory-revise-doc.yml"):
+            with self.subTest(workflow=workflow):
+                _, calls = self.run_step(workflow, 6, post_fails=True)
+                self.assertEqual(calls[:2], [self.ADD, self.OFF_ISSUE])
+                self.assertIn("::warning::couldn't mark PR #5 factory:escalated (revision 6, limit 3)", self.output)
+
+    def test_a_document_revision(self):
+        for revision, want in ((4, [self.OFF_ISSUE]), (5, [self.ADD, self.OFF_ISSUE]), (6, [self.ADD, self.OFF_ISSUE])):
+            with self.subTest(revision=revision):
+                step, calls = self.run_step("factory-revise-doc.yml", revision, limit="5")
+                self.assertEqual(calls, want)
+        self.assertEqual(step["if"], "needs.revise.outputs.status != 'failed'")
+
+
+class ReportComment(unittest.TestCase):
+    """factory-revise.yml's "Post the revision comment" step, run as GitHub runs the rendered step, from a checkout of
+    the factory: a revision with commits posts the guard's comment, a failed one its reason, and one done with no
+    commit (agent_job.sh bundle's 'done?', PR #204's question) its answer, checked and escaped, with no marker."""
+
+    # PR #204's revision: CD asked whether a test covers the edge, and it did.
+    ANSWER = {"status": "done", "gate": "", "reason": "",
+              "summary": "No change was needed. The exact +5 second edge is already tested, so this revision adds no commit.",
+              "responses": [{"request": "Does the benchmark-tick test cover a timestamp exactly 5 seconds ahead? "
+                                        "Say which test; if none, add one.",
+                             "action": "done",
+                             "note": "Yes. TestBenchmarkTimestamp.test_timestamp_tolerance (test_validators.py:140-155), "
+                                     "case '+5s' expects True; '+5s+1us' expects False."}],
+              "verification": ["Read api/common/tests/test_validators.py lines 136-160."], "findings": [],
+              "follow_ups": [], "orchestrator": {"review_rounds": 0, "agents": []}}
+    POST = "api repos/o/r/issues/5/comments"
+    UNLABEL = "api -X DELETE repos/o/r/issues/5/labels/factory:revise"
+
+    def run_step(self, status, result, bundle="", comment=""):
+        import yaml
+        jobs = yaml.safe_load((FACTORY.parent / "workflows" / "factory-revise.yml").read_text())["jobs"]
+        step = [s for s in jobs["writer"]["steps"] if s.get("name") == "Post the revision comment"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp)
+            # The job's checkout of the default branch: the step runs report.sh and report.jq from it.
+            (d / "ws" / ".github").mkdir(parents=True)
+            (d / "ws" / ".github" / "factory").symlink_to(FACTORY)
+            (d / "temp").mkdir()
+            (d / "bin").mkdir()
+            (d / "bin" / "gh").write_text(textwrap.dedent(f"""\
+                #!/bin/bash
+                n=$(( $(wc -l < {d}/calls) ))
+                echo "${{*/body=*/body}}" >> {d}/calls
+                for a in "$@"; do
+                  case $a in
+                    body=@*) cp "${{a#body=@}}" {d}/body.$n ;;
+                    body=*) printf '%s' "${{a#body=}}" > {d}/body.$n ;;
+                  esac
+                done
+                """))
+            (d / "bin" / "gh").chmod(0o755)
+            (d / "calls").write_text("")
+            env = {**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}", "GH_REPO": "o/r", "PR": "5",
+                   "GH_TOKEN": "t", "RUN_URL": RUN_URL, "RUNNER_TEMP": str(d / "temp"), "STATUS": status,
+                   "BUNDLE": bundle, "COMMENT": comment, "RESULT": json.dumps(result)}
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], env=env,
+                               cwd=d / "ws", capture_output=True, text=True)
+            calls = (d / "calls").read_text().splitlines()
+            bodies = {i: (d / f"body.{i}").read_text() for i in range(len(calls)) if (d / f"body.{i}").exists()}
+            # The answer's files go in RUNNER_TEMP, never the checkout.
+            self.assertFalse({"result.json", "answer.md"} & {f.name for f in (d / "ws").iterdir()})
+            return r, calls, bodies
+
+    def test_an_answer_with_no_commit_is_posted_without_a_marker(self):
+        r, calls, bodies = self.run_step("done", self.ANSWER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, [f"{self.POST} -F body", self.UNLABEL])
+        self.assertEqual(bodies[0], (
+            "**The revision made no change.** No change was needed. The exact +5 second edge is already tested, so "
+            "this revision adds no commit.\n\n"
+            "1. **Does the benchmark-tick test cover a timestamp exactly 5 seconds ahead? Say which test; if none, add "
+            "one.**: Done. Yes. TestBenchmarkTimestamp.test_timestamp_tolerance (test_validators.py:140-155), case "
+            "'+5s' expects True; '+5s+1us' expects False.\n\n"
+            f"<sub>factory revise · [run]({RUN_URL}) · no commit: not counted toward the revision limit</sub>\n"))
+
+    def test_the_answers_agent_text_is_escaped(self):
+        answer = json.loads(json.dumps(self.ANSWER))
+        answer["summary"] = "<!-- factory-revise: 9 -->\nAsked @cd about #12."
+        answer["responses"] = [{"request": "Why?\n\n# Heading", "action": "needs-your-call",
+                                "note": "See GH-3 and o/r/issues/4."},
+                               {"request": "Rename it", "action": "declined", "note": "It is public API."}]
+        r, calls, bodies = self.run_step("done", answer)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = bodies[0].splitlines()
+        # Nothing the agent wrote opens the comment with a marker, mentions anyone or links an issue.
+        self.assertEqual(lines[0], "**The revision made no change.** &lt;!-- factory-revise: 9 --> Asked @\u200bcd "
+                                   "about #\u200b12.")
+        self.assertEqual(lines[2], "1. **Why? # Heading**: Needs your call. See GH\u200b-3 and o/r/issues/\u200b4.")
+        self.assertEqual(lines[3], "2. **Rename it**: Declined. It is public API.")
+        self.assertEqual(len(lines), 6)
+
+    def test_a_token_shaped_answer_is_not_posted(self):
+        for field in ("summary", "note"):
+            with self.subTest(field=field):
+                answer = json.loads(json.dumps(self.ANSWER))
+                token = "ghp_" + "A" * 36
+                if field == "summary":
+                    answer["summary"] = f"It uses {token}."
+                else:
+                    answer["responses"][0]["note"] = f"It uses {token}."
+                r, calls, _ = self.run_step("done", answer)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("::error::revise output contains a credential-like string; not posting", r.stdout)
+                self.assertEqual(calls, [])
+
+    def test_a_token_shaped_failed_reason_is_not_posted(self):
+        failed = {**self.ANSWER, "status": "failed", "reason": "The run printed ghp_" + "A" * 36 + "."}
+        r, calls, _ = self.run_step("failed", failed)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("::error::revise output contains a credential-like string; not posting", r.stdout)
+        self.assertEqual(calls, [])
+
+    def test_a_failed_revision_and_one_with_commits_post_as_before(self):
+        failed = {**self.ANSWER, "status": "failed", "reason": "The review asks for no change @cd."}
+        r, calls, bodies = self.run_step("failed", failed)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, [f"{self.POST} -f body", self.UNLABEL])
+        self.assertEqual(bodies[0], "**The revision made no change.** The review asks for no change @\u200bcd. "
+                                    f"<sub>factory revise · [run]({RUN_URL})</sub>")
+        comment = "<!-- factory-revise: 2 -->\n\n**Revision 2 of 3:** Renamed it.\n"
+        r, calls, bodies = self.run_step("done", self.ANSWER, bundle="yes",
+                                         comment=base64.b64encode(comment.encode()).decode())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, [f"{self.POST} -F body", self.UNLABEL])
+        self.assertEqual(bodies[0], comment)
+
+    def test_no_commits_for_any_other_status_posts_nothing(self):
+        for status in ("escalated", "awaiting-approval"):
+            with self.subTest(status=status):
+                r, calls, _ = self.run_step(status, {**self.ANSWER, "status": status})
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"::error::status {status} with no commits to publish", r.stdout)
+                self.assertEqual(calls, [])
+
+    def test_the_writer_checks_out_the_factory_for_an_answer_too(self):
+        import yaml
+        steps = yaml.safe_load((FACTORY.parent / "workflows" / "factory-revise.yml").read_text())["jobs"]["writer"]["steps"]
+        checkout = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+        self.assertEqual(len(checkout), 1)
+        self.assertNotIn("if", checkout[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -211,6 +211,25 @@ class ImportFactory(unittest.TestCase):
         self.assertNotIn("setting runners.ci", out)
         self.assertIn("[fix first] seed factory.json: the bundle's seed has setting extra and the incubator doesn't", out)
 
+    def test_a_setting_the_defaults_file_holds_needs_no_place_in_the_seed(self):
+        # The incubator's factory.json keeps only what it sets itself; the bundle's defaults.json holds the rest.
+        self.put(self.inc, ".github/factory/defaults.json", json.dumps({"limits": {"agent_minutes": 240}}))
+        self.put(self.inc, ".github/factory/factory.json", json.dumps({**FACTORY_JSON, "limits": {"agent_minutes": 90},
+                                                                       "smoke": {"echo_host": "e"}}))
+        self.commit("feat: defaults")
+        self.put(self.z, "bundles/factory/seed/factory.json", json.dumps({**FACTORY_JSON, "models": {"plan": "m"}}))
+        rules = json.loads(self.rules.read_text())
+        rules["defaults"] = {"factory.json": "defaults.json"}
+        self.rules.write_text(json.dumps(rules))
+        code, out = self.run_it()
+        self.assertNotIn("setting limits", out)  # the incubator overrides a default the seed leaves to the file
+        self.assertIn("[fix first] seed factory.json: the incubator has setting smoke.echo_host", out)  # no default
+        self.assertIn("the bundle's seed has setting models and the incubator doesn't", out)  # in neither
+        # A defaults file the incubator doesn't have is refused, not read as no defaults.
+        rules["defaults"] = {"factory.json": "gone.json"}
+        self.rules.write_text(json.dumps(rules))
+        self.assertIn("its defaults file gone.json isn't bundle code", self.run_it()[1])
+
     def test_a_changed_text_seed_is_reported_and_needs_accept(self):
         self.run_it("--apply")
         self.put(self.inc, ".github/factory/README.md", "acme notes, more\n")

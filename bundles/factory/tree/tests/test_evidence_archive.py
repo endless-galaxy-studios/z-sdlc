@@ -54,8 +54,7 @@ def run(run_id, wf="factory-implement.yml", branch="main", repo=REPO, event="wor
 
 
 def record(issue, run_id):
-    return json.dumps({"files": [], "dropped": [], "report": True, "video": True, "trace": False,
-                       "issue": issue, "run": run_id}).encode()
+    return json.dumps({"files": [], "dropped": [], "video_in_report": False, "issue": issue, "run": run_id}).encode()
 
 
 class Pull(unittest.TestCase):
@@ -84,8 +83,8 @@ class Pull(unittest.TestCase):
         self.assertFalse(any("/4/" in c for c in api.calls))  # not an evidence file: never downloaded
         self.assertFalse(any("/5/" in c for c in api.calls))  # the trace stays GitHub's 90 days only
         # The writer names the same path: <archive>/<repository name>/<issue>/<run id>/.
-        rec = json.dumps({"files": [{"file": "a.png", "step": 1, "shows": "x", "bug": False, "kind": "screenshot"}],
-                          "dropped": [], "report": True, "video": False, "trace": False, "issue": 42, "run": 7})
+        rec = json.dumps({"files": [{"file": "a.png", "step": 1, "shows": "x", "bug": False}],
+                          "dropped": [], "video_in_report": False, "issue": 42, "run": 7})
         lines = guard.evidence_lines(rec, {"report": "2"}, f"https://github.com/{REPO}/actions/runs/7", "42",
                                      str(self.root))
         self.assertIn(f"`{where}/`", "\n".join(lines))

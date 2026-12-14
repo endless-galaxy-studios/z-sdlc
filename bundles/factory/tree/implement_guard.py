@@ -1,4 +1,4 @@
-"""Check an implement run's output before the factory pushes it (factory-implement.yml, publish job).
+"""Check an implement run's output before the factory pushes it (factory-implement.yml, writer job).
 
 Usage: python3 -I implement_guard.py <bundle> <base-sha> <result.json> <issue-number> <run-url> <out-dir> [<stage> [<stats.json>]]
 
@@ -7,33 +7,49 @@ factory code PR (the base is the PR's head; REVISION, REVISION_LIMIT and, for an
 NEXT_GATE in the environment) and renders the revision comment instead of a PR body; or
 plan or spec, which publish a
 document for CD to approve by merging: those may touch only docs/ and the discipline parking lots, return `awaiting-approval` with
-the deliverable ID and document path, and reference the issue (`Refs #n`) rather than close it; or split, the same
-for a split record: status `split` with the parts, which must match the split record's parts table and the
-catalog rows at the head (catalog.py reads both).
+the document path, and reference the issue (`Refs #n`) rather than close it; or split, the same for a split
+record: status `split`, whose parts are the split record's parts table at the head, which must follow the split
+rules and match the catalog rows there (catalog.py reads both). A document stage's deliverable ID is the one the
+job reserved, in DELIVERABLE: the agent doesn't return it.
 
 Runs on a GitHub-hosted runner, in a fresh checkout of the default branch at <base-sha>, so nothing
 the agent touched runs here: a bundle carries objects and refs only, never config or hooks. Refuses:
 - a bundle that doesn't verify, or whose commits don't sit on <base-sha> as a straight line (no
   merges), or with no commits or too many;
-- any commit touching a path covered by .github/CODEOWNERS (read here, from the default branch): the
-  gate's own config and the agents' configuration need CD's review, never the factory's. As on
-  GitHub, the last matching line decides, and a line with no owner leaves its paths unowned (the
-  discipline parking lots, which agents write);
+- any commit touching the factory's own control files or the agents' configuration (refused(): the
+  workflows, CODEOWNERS, the factory's settings and scripts, .claude/, CLAUDE.md, .mcp.json, the factory's
+  process docs and the knowledge that governs agents), a lockfile the run couldn't install from, or, while
+  production deploys execution PRs, what the production tier lists as infrastructure. Every other path
+  reaches a draft, where CI and GitHub's required code-owner review decide;
 - symlinks and submodules; a file version over the size cap, in any commit (unless the file was
   already over it on the base: the SDLC changelog); patches over the size cap; token-shaped strings
   in any file version's bytes, any path, or any commit's message or author; a file name that isn't UTF-8;
-- a result that breaks the output rules, or carries token-shaped strings, images or embeds;
-- a PR brief that doesn't match its schema's caps, leaves a required section empty, names an unsafe
-  path, or runs far past its word budget.
+- a result that breaks the output rules its schema can't state (which statuses publish, a gate only at a gate
+  stop, an escalation only with a serious finding), or carries token-shaped strings;
+- a code PR's brief that leaves a required section empty, names an unsafe path, or runs far past its word
+  budget; a plan or spec whose Approval Brief is missing or empty, or a document this run didn't change.
+
+The result's shape (its fields, types, enums and caps) is its schema's alone: the agent step passes the schema
+with `--json-schema`, the CLI refuses an output that breaks it and makes the agent return it again, and the
+action fails the step when none conforms, so no result reaches this guard otherwise (README § PR descriptions).
 
 On success it fetches the commits to refs/factory/head and writes <out-dir>/head (the commit SHA),
 <out-dir>/title and <out-dir>/pr-body.md. Every refusal is printed as ::error:: and exits 1.
 
-The PR body follows ops/sdlc/templates/pr_description_template.md. This script renders it from the
+MOVED_FROM, when set, is the base the agent worked on, before the writer replayed its commits onto <base-sha>, the
+default branch's tip (factory_branch.sh onto: a workflow changed there during the run). The guard then checks them
+again on the new base, and the PR's agent record says they moved.
+
+The PR body follows ops/sdlc/templates/pr_description_template.md. A code PR's is rendered from the
 result's `brief` fields in a fixed order, and agent text is literal: one line per field, every ASCII
 punctuation mark escaped outside `code spans`, so only this script makes headings, lists and the
-collapsed agent record. <stats.json> is the run's cost, turns and models, read from the runtime's
-record in the agent job; without it the record says they weren't recorded.
+collapsed agent record. A plan's or spec's is the document's own Approval Brief as committed (a split's, its
+split record), the text CD approves by merging, with markers, mentions and refs neutralized; this script adds
+the lines around it: what merging does, the plan's gates, open findings, and the agent record. A document
+whose brief is missing or empty is refused, whatever the run's status: a run that stops at its review cap
+(escalated) writes its brief first, and its PR lists the open findings above it. <stats.json> is the run's
+cost, turns and models, read from the runtime's record in the agent job; without it the record says they
+weren't recorded.
 
 Browser evidence (ops/sdlc/process/factory.md D6 rule 7): evidence.py's record from the agent job, in EVIDENCE_MANIFEST,
 and the IDs of the artifacts the job uploaded, in EVIDENCE_REPORT, EVIDENCE_VIDEO and EVIDENCE_TRACE. The guard builds
@@ -47,6 +63,7 @@ list in <out-dir>/focus.md for the gate stop's comment, and a revision's comment
 don't load turn the lists off with a line saying so, rather than costing the run.
 """
 
+import fnmatch
 import json
 import os
 import pathlib
@@ -58,27 +75,27 @@ import unicodedata
 # The shared catalog reader sits beside this script, in the base checkout (never the agent's tree).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog  # noqa: E402
-import python_names  # noqa: E402
+import settings as factory_settings  # noqa: E402
 
 MAX_COMMITS = 20
 MAX_FILES = 40
 MAX_DIFF_BYTES = 550_000
 MAX_BLOB_BYTES = 200_000
 TOKEN = re.compile(r"sk-ant-|gh[pousr]_[A-Za-z0-9_]{20}|github_pat_|ctx7sk|-----BEGIN [A-Z ]*PRIVATE KEY-----")
-EMBED = re.compile(r"!\[|<\s*(img|picture|source|video|audio|svg|iframe|object|embed)\b", re.I)
 SYMLINK, GITLINK = "120000", "160000"
-# Agent, tool and gate configuration, refused at any depth whatever CODEOWNERS says: an owner-less
-# CODEOWNERS line must never be able to unown a nested copy (e.g. ops/sdlc/disciplines/x.md/CLAUDE.md).
-# Compared case-folded: on a case-insensitive checkout (macOS, Windows) .Claude/ is .claude/. The other
-# agents' and editors' directories run code or steer an agent on CD's machine (VS Code tasks run on
-# folder open).
-CONFIG_DIRS = {".claude", ".github", ".git", ".codex", ".gemini", ".cursor", ".vscode", ".devcontainer"}
-CONFIG_FILES = {"claude.md", "claude.local.md", ".mcp.json", "agents.md", "gemini.md"}
-# The knowledge that routes agents or governs how they work, talk, are tiered, prompted and budgeted, and
-# how their work is security-reviewed (z-sdlc process/factory.md, Enablement step 9). Every other knowledge
-# YAML is agent-writable on purpose (SDLC hygiene), with CD's PR review as the control; these never are.
-# The project's CODEOWNERS owns them again after its owner-less knowledge line, and its seeded
-# test_codeowners.py reads this list.
+# What no factory run changes, whatever the stage (z-sdlc process/factory.md, D2): the factory's own control files and
+# the agents' configuration, at any depth. Compared case-folded: on a case-insensitive checkout (macOS, Windows)
+# .Claude/ is .claude/. Everything else reaches a draft, where CI and CD's required review decide.
+# - .github/: the workflows, CODEOWNERS and the factory's settings and scripts, this guard included.
+# - .claude/, CLAUDE.md, CLAUDE.local.md, .mcp.json: what Claude Code loads into every run (factory_branch.sh switch and
+#   resume_state.py restore lay the default branch's copies over a branch, so a branch's own would never run anyway).
+# - CODEOWNERS wherever GitHub reads it, and the factory's process docs.
+CONTROL_DIRS = {".github", ".claude"}
+CONTROL_FILES = {"codeowners", "claude.md", "claude.local.md", ".mcp.json"}
+CONTROL_PREFIXES = ("ops/sdlc/process/factory",)
+# The knowledge that routes agents or governs how they work, talk, are tiered, prompted and budgeted, and how their work
+# is security-reviewed (z-sdlc process/factory.md, Enablement step 9). Every other knowledge YAML is agent-writable on
+# purpose (SDLC hygiene), with CD's PR review as the control; these never are.
 GOVERNING_KNOWLEDGE = tuple("ops/sdlc/knowledge/" + name for name in (
     "agent-context-map.yaml",
     "architecture/agent-communication-protocol.yaml",
@@ -89,141 +106,48 @@ GOVERNING_KNOWLEDGE = tuple("ops/sdlc/knowledge/" + name for name in (
     "architecture/token-economics.yaml",
     "architecture/security-review-taxonomy.yaml",
 ))
-
-# What each stack profile's tools load just because it exists (z-sdlc process/factory.md, § Stack Profiles, What
-# CODEOWNERS must cover): sample names, present or not, that the project's CODEOWNERS must own. The guard refuses
-# only what CODEOWNERS covers, and a revise run installs a factory branch's dependencies outside the sandbox. The
-# project's seeded test_codeowners.py reads them through profile_build_files, so a release that changes a list
-# reaches every project's test on migration (a seed is never updated, and a copied list drifts). Each glob in
-# factory.md's list has a sample here.
-NODE_BUILD_FILES = (
-    "package.json", ".npmrc", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts",
-    "eslint.config.mts", "eslint.config.cts", ".eslintrc.json", ".eslintrc.js",
-    "tsconfig.json", "tsconfig.app.json", "vite.config.ts", "vite.config.js", "vite.config.mjs", "vitest.config.ts",
-    "vitest.config.js", "vitest.workspace.ts", "vitest.projects.ts", ".env", ".env.production",
-    "postcss.config.js", "postcss.config.mjs", ".postcssrc", ".postcssrc.json", "babel.config.js", ".babelrc",
-    ".babelrc.json",
-    # Next.js runs its config at every build, a deploy target's included, wherever a project keeps a Next.js app.
-    "next.config.js", "next.config.mjs", "next.config.ts",
-    # ESLint 9.24+ applies eslint-suppressions.json from its working directory whenever it exists, silencing every error
-    # it lists, in verify's eslint and CI's alike.
-    "eslint-suppressions.json")
-# Every package manager's own files, in every profile, whichever manager it installs with: a deploy target picks its
-# installer from the lockfile it finds (Vercel and Google's Cloud Functions buildpack both do), and npm ci, the factory's
-# own install for python-node included, reads npm-shrinkwrap.json before package-lock.json, so a planted lockfile or
-# config changes what a build installs. npm reads package-lock.json and npm-shrinkwrap.json; pnpm its
-# lockfile, workspace file, .pnpmfile.cjs and .pnpmfile.mjs (pnpm 11 reads the .mjs), and the patch files
-# patchedDependencies names, which it applies at install, outside the sandbox (patches/ by default; here a sample path
-# below it); yarn yarn.lock, .yarnrc, .yarnrc.yml, .yarnclean (yarn 1 deletes what it matches at install), .yarn/
-# (yarnPath runs a release kept there as yarn itself; a sample path below it) and its Plug'n'Play files, .pnp.*; bun
-# bun.lock, bun.lockb and bunfig.toml; vlt vlt-lock.json and vlt.json.
-NPM_FILES = ("package-lock.json", "npm-shrinkwrap.json")
-PNPM_FILES = ("pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".pnpmfile.mjs", "patches/example.patch")
-YARN_FILES = ("yarn.lock", ".yarnrc", ".yarnrc.yml", ".yarnclean", ".yarn/releases/yarn.cjs", ".pnp.cjs", ".pnp.loader.mjs")
-BUN_FILES = ("bun.lock", "bun.lockb", "bunfig.toml")
-VLT_FILES = ("vlt-lock.json", "vlt.json")
-PACKAGE_MANAGER_FILES = NPM_FILES + PNPM_FILES + YARN_FILES + BUN_FILES + VLT_FILES
-PYTHON_BUILD_FILES = (
-    "requirements.txt", "requirements-dev.txt", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini",
-    ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "conftest.py", "tests/conftest.py", "sitecustomize.py",
-    "hatch.toml", "hatch_build.py")
-# python-uv-node: python-node's list in every uv project (each top-level one, not only stack.python's: the project's
-# own test adds theirs), plus what uv, ruff, mypy, coverage and alembic load.
-UV_BUILD_FILES = PYTHON_BUILD_FILES + (
-    "uv.lock", "uv.toml", ".python-version", ".python-versions", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini",
-    ".coveragerc", "alembic.ini")
-DOTNET_BUILD_FILES = (
-    "App.csproj", "src/App/App.csproj", "src/App/App.fsproj", "src/App/App.vbproj", "src/App/App.csproj.user",
-    "Directory.Build.props", "Directory.Build.targets", "src/Directory.Build.rsp", "Directory.Packages.props",
-    "Directory.Solution.props", "Directory.Solution.targets", "build/common.targets", "App.sln", "App.slnx",
-    "App.slnf", "global.json", "dotnet-tools.json", "nuget.config", "NuGet.config", "NuGet.Config",
-    "packages.lock.json", "src/App/packages.App.lock.json",
-    ".config/dotnet-tools.json", "tests/test.runsettings", "tests/xunit.runner.json", ".editorconfig",
-    "src/.globalconfig")
-# node-firebase: in stack.python, firebase.json, which test-services.sh reads (with jq) outside the sandbox before the agent
-# starts, for the ports and the rules files' paths, and copies those two rules files; and .firebaserc, which firebase-tools
-# reads to choose the project for any command run in the checkout, a deploy included.
-FIREBASE_BUILD_FILES = ("firebase.json", ".firebaserc")
-# profile: (the files in stack.python, which holds the .NET solution for dotnet-node and firebase.json for node-firebase;
-# the files in stack.node).
-PROFILE_BUILD_FILES = {
-    "python-node": (PYTHON_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
-    "python-uv-node": (UV_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
-    "dotnet-node": (DOTNET_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
-    "node-firebase": (FIREBASE_BUILD_FILES, NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
-    # django-node: python-node's files in stack.python (requirements*.txt and the rest) plus manage.py, which picks the
-    # settings module and puts the directory first on sys.path, and the Node ones in stack.node. Its other Node roots
-    # (every top-level directory with a pnpm-lock.yaml) are the project's own CODEOWNERS test's.
-    "django-node": (PYTHON_BUILD_FILES + ("manage.py",), NODE_BUILD_FILES + PACKAGE_MANAGER_FILES),
-}
+# The lockfiles the profiles install from (npm, pnpm, uv, NuGet). The job installs them before the agent starts and
+# no stage's sandbox reaches a package registry, so a run that changes one never installed or tested it.
+LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "uv.lock", "packages.lock.json"}
+NUGET_LOCK = re.compile(r"^packages\..+\.lock\.json$")
+# D4 rule 13's fallback: with no release branch, a deploy gate deploys the execution PR's head, and on a Compose host a
+# restart doesn't rebuild. What the host builds or runs production from stays CD's: the production tier lists it
+# (production/config.json, deny_deploy_paths, which the deploy operation refuses too), and the guard refuses it in a
+# factory commit. Glob patterns on the whole path, as the deploy operation matches them (* also matches /).
+TIER_CONFIG = pathlib.Path(__file__).resolve().parent / "production" / "config.json"
 
 
-def profile_build_files(stack):
-    """The sample paths a project's CODEOWNERS must own for its stack (factory.json's stack block): the profile's
-    own files under stack.python and the Node ones under stack.node, and, when stack.node is below the root, a
-    package.json in each folder above it: esbuild, which loads Vite's and Vitest's configs, reads every one up to the
-    root, and the root's is the one the project keeps there, since Claude Code's env scrub leaves an empty one where
-    there's none (factory.md, D2 rule 2). An unknown profile has none here: a new profile adds its lists above with
-    its tests."""
-    if stack.get("profile") not in PROFILE_BUILD_FILES:
-        return []
-    own, node = PROFILE_BUILD_FILES[stack.get("profile")]
-    node_dir = os.path.normpath(stack.get("node") or ".")
-    parents = [os.path.normpath(f"{d}/package.json") for d in pathlib.PurePosixPath(node_dir).parents]
-    return ([os.path.normpath(f"{stack.get('python') or '.'}/{p}") for p in own]
-            + [os.path.normpath(f"{node_dir}/{p}") for p in node] + parents)
-
-# django-node and python-node: the test runner puts stack.python's directory first on sys.path (manage.py, or
-# pytest-django when it loads), so a module or package there named like a
-# standard-library or installed one replaces it for everything the run imports, the test runner and Django included.
-# The other Python profiles keep that directory off sys.path. The names it must not take are recorded in the job's own
-# image before the agent starts (python_names.py record, by agent_job.sh workspace) and handed over beside the run's
-# bundle; the rule is python_names.refusal, which verify applies early too. Only what the base doesn't already have is
-# judged: the project's existing modules are its reviewed code.
-SHADOWING_PROFILES = python_names.PROFILES
-NAMES_FILE = "python-names.json"
-
-
-def read_stack():
-    """factory.json's stack block from the default branch's settings; empty when they don't load (the focus rules say so
-    in the PR, and no check here depends on a profile then)."""
-    # Skipping is safe: this is the frozen factory.json, and one that won't load already fails stack() before any agent runs.
+def fallback_paths():
+    """The tier's deploy-refused patterns when the project deploys execution PRs (no release.branch), else none. A
+    project with no production tier has no gates, so nothing to refuse."""
     try:
-        stack = json.loads(FOCUS_SETTINGS.read_text()).get("stack")
-    except (OSError, ValueError):
-        return {}
-    return stack if isinstance(stack, dict) else {}
-
-
-def check_shadowing(base, head, names_path, stage):
-    """Refuse a commit that adds to a django-node project's Python directory a module or package that would replace
-    another on sys.path. Every commit, not only the final tree: each is pushed and can be checked out. The stages that
-    change code only: a document stage's commits are held to its document paths, and its job hands over no names."""
-    if stage not in CODE_STAGES + ("revise",):
-        return
-    stack = read_stack()
-    if stack.get("profile") not in SHADOWING_PROFILES:
-        return
-    python_dir = os.path.normpath(stack.get("python") or ".")
-    prefix = "" if python_dir == "." else python_dir + "/"
-    changed = []
-    for sha in git("rev-list", "--reverse", f"{base}..{head}").split():
-        raw = git("diff-tree", "-r", "-z", "--no-renames", "--root", "--no-commit-id", "--name-only", "--diff-filter=d",
-                  sha, binary=True)
-        changed += [path for path in git_names(raw) if path.startswith(prefix)]
-    if not changed:
-        return
+        release = read_release_branch()
+    except (OSError, ValueError) as e:
+        raise Refused(f"can't read factory.json's release setting: {e}")
+    if release or not TIER_CONFIG.is_file():
+        return ()
     try:
-        names = python_names.load(names_path)
-    except python_names.Invalid as e:
-        raise Refused(f"{e}: the job records them before the agent starts, so the commits to {python_dir} can't be "
-                      "checked against what manage.py's sys.path would let them replace")
-    base_files = git_names(git("ls-tree", "-r", "-z", "--name-only", base, "--", prefix or ".", binary=True))
-    modules, dirs = python_names.base_names([f[len(prefix):] for f in base_files])
-    for path in changed:
-        why = python_names.refusal(path[len(prefix):].split("/"), names, modules, dirs)
-        if why:
-            raise Refused(f"{path}: the test runner puts {python_dir} first on sys.path, so this {why}; rename it")
+        patterns = json.loads(TIER_CONFIG.read_text()).get("deny_deploy_paths", [])
+    except (OSError, ValueError, AttributeError) as e:
+        raise Refused(f"can't read the production tier's deny_deploy_paths ({TIER_CONFIG.name}): {e}")
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        raise Refused("the production tier's deny_deploy_paths isn't a list of patterns")
+    return tuple(p for p in patterns if p)
+
+
+def refused(path, infrastructure=()):
+    """Why no factory run may change path, or None."""
+    folded = fold(path)
+    parts = folded.split("/")
+    if any(part in CONTROL_DIRS for part in parts) or parts[-1] in CONTROL_FILES or folded.startswith(CONTROL_PREFIXES) \
+            or folded in GOVERNING_KNOWLEDGE:
+        return "the factory's or the agents' own configuration"
+    if parts[-1] in LOCKFILES or NUGET_LOCK.match(parts[-1]):
+        return "a lockfile, which no stage can install from (its sandbox reaches no package registry)"
+    match = next((p for p in infrastructure if fnmatch.fnmatchcase(path, p)), None)
+    if match:
+        return f"what production runs from ({match}): with execution-PR deploys it stays CD's (D4 rule 13)"
+    return None
 
 
 # Where to look (factory.json review.focus). Line patterns read whole lines: the patch cap bounds them, and
@@ -266,30 +190,26 @@ def plan_gate_lines(plan_text, catalog_text, release_branch=""):
     through the production broker too. A release gate (a `**Release:**` line) needs a release branch
     (factory.json's release.branch, D4 rule 13): without one, a deploy is a gate's operation."""
     import gates  # noqa: E402 (beside this file)
+    try:
+        found = gates.parse_gates(plan_text)
+    except gates.Invalid as e:
+        raise Refused(f"the plan's production gates break the rules: {e}") from None
     if catalog_text is None:
-        try:
-            found = gates.parse_gates(plan_text)
-        except gates.Invalid as e:
-            raise Refused(f"the plan's production gates break the rules: {e}") from None
         if found:
             raise Refused(f"the plan has production gates ({', '.join(g['id'] for g in found)}), but this project "
                           f"has no production tier ({CATALOG}), which every gate runs through, CD's included")
         return []
     catalog = gates.load_catalog(catalog_text)
-    # A release gate without a release branch first: the broker's own support (check_plan) comes after it.
-    try:
-        found = gates.parse_gates(plan_text)
-    except gates.Invalid:
-        found = []  # check_plan says why
+    # A release gate without a release branch first: the broker's own support (check_gates) comes after it.
     for g in found:
         if g["release"] and not release_branch:
             raise Refused(f"{g['id']} is a release gate, but this project's production doesn't follow a release "
                           "branch (factory.json's release.branch): there, a deploy is a gate's operation")
-    errors = gates.check_plan(plan_text, catalog)
+    errors = gates.check_gates(found, catalog)
     if errors:
         raise Refused("the plan's production gates break the rules: " + "; ".join(errors)[:600])
     lines = []
-    for g in gates.parse_gates(plan_text):
+    for g in found:
         if g["release"]:
             checks = ", ".join(f"`{s['op']}`" for s in (g["block"] or {}).get("steps", []))
             lines.append(f"- **{g['id']}: {literal(g['title'])}.** A release: the factory opens a release PR into "
@@ -306,11 +226,6 @@ def plan_gate_lines(plan_text, catalog_text, release_branch=""):
     return lines
 
 
-def agent_config(path):
-    folded = fold(path)
-    parts = folded.split("/")
-    return any(part in CONFIG_DIRS for part in parts) or parts[-1] in CONFIG_FILES \
-        or folded in GOVERNING_KNOWLEDGE
 CODE_STAGES = ("implement", "execute")
 DOC_STAGES = ("plan", "spec", "split")
 SPLIT_DOC = re.compile(r"^docs/current_work/planning/(d\d+)_[a-z0-9_]+_split\.md$")
@@ -319,15 +234,11 @@ DOC_PREFIX = "docs/"
 DOC_STAGE_PATHS = (DOC_PREFIX, "ops/sdlc/disciplines/", "ops/sdlc/knowledge/", "ops/sdlc/process/sdlc_changelog.md")
 # SDLC files future agents read: every change to one is named in the PR (Review focus).
 SDLC_HYGIENE = ("ops/sdlc/disciplines/", "ops/sdlc/knowledge/")
-FOLLOW_UP_ID = re.compile(r"^F([1-9]|10)$")
 # Writer markers around the follow-up checklist; factory-follow-ups.yml parses between them.
 FOLLOW_UPS_OPEN, FOLLOW_UPS_CLOSE = "<!-- factory-follow-ups v1 -->", "<!-- /factory-follow-ups -->"
 DELIVERABLE = re.compile(r"^D\d+[a-z]?$")
-# The PR brief. Its caps per field live in the stage's schema (checked at generation by the CLI and
-# again here); the total is measured against the template's target, and refused only far past it.
-SCHEMAS = {"plan": "plan.schema.json", "spec": "plan.schema.json", "split": "plan.schema.json",
-           "implement": "implement.schema.json", "execute": "implement.schema.json",
-           "revise": "revise.schema.json"}
+# The PR brief. Its caps per field live in the stage's schema, which the CLI enforces at generation; the total
+# is measured against the template's target, and refused only far past it.
 REVISE_ACTIONS = {"done": "Done", "declined": "Declined", "needs-your-call": "Needs your call"}
 WORD_TARGET = {"plan": 450, "spec": 450, "split": 450, "implement": 500, "execute": 500}
 WORD_LIMIT_FACTOR = 2
@@ -363,30 +274,6 @@ def git(*args, binary=False):
     return out.stdout if binary else out.stdout.decode()
 
 
-def codeowners_patterns(text):
-    """CODEOWNERS paths as regexes (gitignore rules: a leading or inner slash anchors at the root,
-    otherwise the name matches at any depth; an owned pattern also covers everything under a
-    directory). Each entry is (pattern, regex, owned): a line with no owner unowns exactly the files
-    it names, never anything beneath them, which is stricter than GitHub. An owned line matches
-    case- and normalization-insensitively (against fold()), so pyproject.toml also owns PyProject.toml,
-    which a case-insensitive checkout reads as the same file; an owner-less line matches exactly.
-    Both are stricter than GitHub, whose matching is case-sensitive."""
-    patterns = []
-    for line in text.splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        pattern, *owners = line.split()
-        if any(c in pattern for c in "[]\\!"):
-            raise Refused(f"CODEOWNERS pattern this check can't evaluate: {pattern}")
-        # The guard's form (an owned line folded) and GitHub's (every line exactly as written).
-        exact = path_regex(pattern, bool(owners))
-        patterns.append((pattern, path_regex(fold(pattern)) if owners else exact, bool(owners), exact))
-    if not patterns:
-        raise Refused("CODEOWNERS has no patterns")
-    return patterns
-
-
 def path_regex(pattern, beneath=True):
     """A CODEOWNERS path pattern as a regex: `beneath` also covers everything under a directory, as an
     owned line does."""
@@ -406,22 +293,6 @@ def path_regex(pattern, beneath=True):
             regex, i = regex + re.escape(body[i]), i + 1
     suffix = "(?:/.*)?$" if beneath else "$"
     return re.compile(("^" if anchored else "^(?:.*/)?") + regex + suffix)
-
-
-def protected(path, patterns):
-    """The owning pattern, or None. The last matching line wins, as on GitHub. Owned lines match the
-    folded path, owner-less lines the path as written: unowning too much is the dangerous direction."""
-    folded = fold(path)
-    match = next(((p, owned) for p, rx, owned, _ in reversed(patterns) if rx.match(folded if owned else path)), None)
-    return match[0] if match and match[1] else None
-
-
-def owner_on_github(path, patterns):
-    """The owning pattern as GitHub sees it, or None: case-sensitive, the last matching line wins. That is
-    what makes a person's PR (not a factory commit, which the guard checks) need code-owner review, so a
-    project's CODEOWNERS lists each casing a tool loads (tests/test_codeowners.py checks it)."""
-    match = next(((p, owned) for p, _, owned, exact in reversed(patterns) if exact.match(path)), None)
-    return match[0] if match and match[1] else None
 
 
 def case_collisions(commits, changed):
@@ -460,57 +331,17 @@ def strings(value):
             yield from strings(v)
 
 
-def conforms(value, schema, where):
-    """The brief against its schema: exact fields, types, enums and the caps (maxLength, maxItems)."""
-    kind = schema.get("type")
-    if kind == "object":
-        if not isinstance(value, dict) or set(value) != set(schema["properties"]):
-            raise Refused(f"{where} doesn't have the schema's fields")
-        for key, sub in schema["properties"].items():
-            conforms(value[key], sub, f"{where}.{key}")
-    elif kind == "array":
-        if not isinstance(value, list):
-            raise Refused(f"{where} isn't a list")
-        if len(value) > schema.get("maxItems", len(value)):
-            raise Refused(f"{where} has {len(value)} items (cap {schema['maxItems']})")
-        for i, item in enumerate(value):
-            conforms(item, schema["items"], f"{where}[{i}]")
-    elif kind == "string":
-        if not isinstance(value, str):
-            raise Refused(f"{where} isn't a string")
-        if len(value) > schema.get("maxLength", len(value)):
-            raise Refused(f"{where} is {len(value)} characters (cap {schema['maxLength']})")
-        if "enum" in schema and value not in schema["enum"]:
-            raise Refused(f"{where} isn't one of {schema['enum']}")
-    else:
-        raise Refused(f"{where}: schema type {kind!r} this check can't evaluate")
-
-
-def result_schema(stage):
-    return json.loads((pathlib.Path(__file__).resolve().parent / SCHEMAS[stage]).read_text())
-
-
-def brief_schema(stage):
-    return result_schema(stage)["properties"]["brief"]
-
-
 def check_extras(result, stage):
-    """Add-ons and follow-ups (code stages): the schema's shape and caps, ids F1.. in order, and
-    one-line titles. Returns their strings for the token and embed scan."""
+    """Add-ons and follow-ups (code stages): one-line titles, and an add-on that says what it is and names its
+    files."""
     if stage not in CODE_STAGES:
-        return []
-    props = result_schema(stage)["properties"]
-    conforms(result.get("add_ons"), props["add_ons"], "add_ons")
-    conforms(result.get("follow_ups"), props["follow_ups"], "follow_ups")
+        return
     for i, f in enumerate(result["follow_ups"], 1):
-        if f["id"] != f"F{i}" or not FOLLOW_UP_ID.fullmatch(f["id"]):
-            raise Refused(f"follow_ups[{i - 1}].id must be F{i}")
         if not f["title"].strip() or "\n" in f["title"]:
-            raise Refused(f"follow-up {f['id']} has an empty or multi-line title")
+            raise Refused(f"follow-up F{i} has an empty or multi-line title")
     for a in result["add_ons"]:
         if not a["what"].strip() or not a["paths"]:
             raise Refused("an add-on needs what it is and the files it changed")
-    return list(strings(result["add_ons"])) + list(strings(result["follow_ups"]))
 
 
 def check_add_on_paths(result, paths, stage):
@@ -528,9 +359,9 @@ def brief_words(brief):
 
 
 def check_brief(brief, stage):
-    """The PR description's sections (ops/sdlc/templates/pr_description_template.md): the schema's
-    shape and caps, every section a PR needs filled, safe paths, and the word budget."""
-    conforms(brief, brief_schema(stage), "brief")
+    """A code PR's description sections (ops/sdlc/templates/pr_description_template.md): every section a PR needs
+    filled (the schema allows an empty one), safe paths, and the word budget. A plan's or spec's description is the
+    document's own Approval Brief (approval_brief())."""
     missing = [name for name, filled in (
         ("problem", brief["problem"].strip()),
         ("decisions", brief["decisions"] and all(d["choice"].strip() for d in brief["decisions"])),
@@ -541,12 +372,10 @@ def check_brief(brief, stage):
         ("verification", any(s.strip() for s in brief["verification"])),
         ("how_it_works", brief["how_it_works"].strip()),
         ("files", brief["files"]),
-        ("scope_integrity", stage in DOC_STAGES or brief["scope_integrity"].strip()),
+        ("scope_integrity", brief["scope_integrity"].strip()),
     ) if not filled]
     if brief["risk"]["tier"] not in TIERS:
         missing.append("risk.tier")
-    if stage in DOC_STAGES and any(not d["rejected"].strip() for d in brief["decisions"]):
-        missing.append("decisions[].rejected")
     if missing:
         raise Refused(f"the PR brief leaves {', '.join(missing)} empty")
     for f in brief["files"]:
@@ -558,26 +387,17 @@ def check_brief(brief, stage):
 
 
 def check_revise_result(result, plan="", next_gate=""):
-    """A revision's result: the schema's shape and caps, something to report, and no tokens or embeds. A
+    """A revision's result: something to report, and no tokens. A
     revision of an execution PR (<plan>, the plan it executes) that leaves nothing open for CD may stop before
     the plan's next gate this PR hasn't passed (<next_gate>), as the execute stage does: awaiting-approval,
     naming that gate."""
-    if not isinstance(result, dict) or result.get("status") not in ("done", "escalated", "awaiting-approval"):
-        raise Refused(f"nothing to publish for revise status {result.get('status') if isinstance(result, dict) else None!r}")
-    props = result_schema("revise")["properties"]
-    for key in ("gate", "reason", "summary", "responses", "verification", "findings", "follow_ups"):
-        conforms(result.get(key), props[key], key)
+    if result["status"] not in ("done", "escalated", "awaiting-approval"):
+        raise Refused(f"nothing to publish for revise status {result['status']!r}")
     if not result["summary"].strip() or not result["responses"]:
         raise Refused("a revision needs a summary and a response to each request")
-    orch = result.get("orchestrator")
-    if not isinstance(orch, dict) or not isinstance(orch.get("review_rounds"), int) \
-            or not isinstance(orch.get("agents"), list) or not all(isinstance(a, str) for a in orch["agents"]):
-        raise Refused("the orchestrator record is malformed")
-    for t in list(strings({k: result[k] for k in props if k != "orchestrator"})) + orch["agents"]:
+    for t in strings(result):
         if TOKEN.search(t):
             raise Refused("the result contains a credential-like string")
-        if EMBED.search(t):
-            raise Refused("the result contains an image or embed")
     serious = any(f["severity"] in ("critical", "major") for f in result["findings"])
     if (result["status"] == "escalated") != serious:
         raise Refused("escalated if and only if a critical or major finding is open")
@@ -593,11 +413,23 @@ def check_revise_result(result, plan="", next_gate=""):
         raise Refused("only a revision stopped at a production gate names a gate")
 
 
+def revision_count(revision, limit):
+    """'Revision 2 of 3', or past the limit, which never refuses one (CD, 2026-12-13): 'Revision 4, past the usual 3'."""
+    return f"Revision {revision} of {limit}" if revision <= limit else f"Revision {revision}, past the usual {limit}"
+
+
+def revisions_left(revision, limit):
+    """The footer's count: how many are left before the limit, or that more still run past it."""
+    if revision < limit:
+        return f" ({limit - revision} left)"
+    return " (past the revision limit: it still runs, and the PR is marked factory:escalated)"
+
+
 def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=(), focus_error="", evidence=()):
     """The revision comment on the PR. The writer's marker opens it; factory-revise.yml counts them.
     `flags` is focus_flags() over this revision's commits; `focus_error` says why the rules didn't load."""
     lines = [f"<!-- factory-revise: {revision} -->", "",
-             f"**Revision {revision} of {limit}:** {literal(result['summary'])}", ""]
+             f"**{revision_count(revision, limit)}:** {literal(result['summary'])}", ""]
     if result["status"] == "escalated":
         lines += [f"**Escalated:** {literal(result['reason'])} The open findings are below.", ""]
     if result["status"] == "awaiting-approval":
@@ -632,45 +464,43 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
     if minor:
         record += ["", "**Open minor findings**", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
     lines += ["", "<details><summary>Agent record</summary>", ""] + record + ["", "</details>", "",
-              f"<sub>factory revise · [run]({run_url}) · request changes again for another revision "
-              f"({limit - revision} left)</sub>"]
+              f"<sub>factory revise · [run]({run_url}) · request changes again for another revision"
+              f"{revisions_left(revision, limit)}</sub>"]
     return "\n".join(lines) + "\n"
 
 
 def check_split(result):
-    """A split result: a split record for this deliverable, and parts that follow the split rules.
-    Returns the parts' strings for the token and embed scan."""
+    """A split result: a split record for this deliverable."""
     m = SPLIT_DOC.match(result.get("document") or "")
     if not m or m.group(1) != str(result.get("deliverable", "")).lower():
         raise Refused("a split needs its split record at docs/current_work/planning/dNN_name_split.md, for its deliverable")
-    conforms(result.get("parts"), result_schema("split")["properties"]["parts"], "parts")
-    try:
-        catalog.check_parts(result["deliverable"], result["parts"])
-    except ValueError as e:
-        raise Refused(f"split parts: {e}")
-    return list(strings(result["parts"]))
 
 
 def check_split_docs(result, read, spec_exists=lambda path: pathlib.Path(path).is_file()):
-    """The split record's parts table and the catalog at the head agree with the result. `read` returns
-    a file's text at the head; `spec_exists` says whether a reused spec is approved (on the default
-    branch, this checkout)."""
-    for p in result["parts"]:
+    """The split's parts: the split record's parts table at the head, which follows the split rules and agrees
+    with the catalog there. `read` returns a file's text at the head; `spec_exists` says whether a reused spec is
+    approved (on the default branch, this checkout). Returns the parts, which the PR lists and CD approves by
+    merging: the same table factory-split.yml files from."""
+    try:
+        parts = catalog.split_parts(read(result["document"]))
+        catalog.check_parts(result["deliverable"], parts)
+    except (KeyError, ValueError) as e:
+        raise Refused(f"split parts: {e}")
+    for t in strings(parts):
+        if TOKEN.search(t):
+            raise Refused("the split record's parts table contains a credential-like string")
+    for p in parts:
         if p["spec"] and not spec_exists(p["spec"]):
             raise Refused(f"{p['part']} reuses {p['spec']}, which isn't an approved spec on the default branch")
     try:
-        table = catalog.split_parts(read(result["document"]))
         rows = catalog.catalog_rows(read("docs/_index.md"))
-        key = lambda p: (p["part"], p["tier"], p["depends_on"], p["spec"])
-        if [key(p) for p in table] != [key(p) for p in result["parts"]]:
-            raise Refused("the split record's parts table doesn't match the result's parts")
         parent = result["deliverable"]
         if parent not in rows:
             raise Refused(f"the catalog has no row for {parent}")
-        missing = [p["part"] for p in result["parts"] if p["part"] not in catalog.ids(rows[parent]["Depends on"])]
+        missing = [p["part"] for p in parts if p["part"] not in catalog.ids(rows[parent]["Depends on"])]
         if missing:
             raise Refused(f"the catalog's {parent} row doesn't depend on its parts {missing}")
-        for p in result["parts"]:
+        for p in parts:
             row = rows.get(p["part"])
             if row is None:
                 raise Refused(f"the catalog has no row for {p['part']}")
@@ -678,61 +508,113 @@ def check_split_docs(result, read, spec_exists=lambda path: pathlib.Path(path).i
                 raise Refused(f"the catalog's {p['part']} row doesn't depend on {p['depends_on']}")
     except (KeyError, ValueError) as e:
         raise Refused(f"split documents: {e}")
+    return parts
 
 
-def check_result(result, stage="implement"):
-    publishable = ("done", "escalated") if stage in CODE_STAGES else ("split",) if stage == "split" \
+APPROVAL_BRIEF = "## Approval Brief"
+# The plan templates' line under the brief, which they hold before the brief is written: "[N] rounds".
+REVIEW_LINE = "**Review:**"
+FENCE = re.compile(r"^ {0,3}(```|~~~)")
+RULE = re.compile(r"^ {0,3}([-*_])(?: *\1){2,} *$")
+# A template's placeholder, such as `[deliverable ID]`: square brackets not followed by a link's `(`.
+PLACEHOLDER = re.compile(r"\[[^\]\n]+\](?!\()")
+
+
+def approval_brief(text):
+    """A plan's or spec's Approval Brief, as committed, for its PR description: the section the skills write and count
+    (`## Approval Brief` to the next `## ` heading), without the template's guidance (a quote before its first
+    heading) or a closing rule, and with its headings one level up, so its `###` sections are the PR's `##` ones. A
+    brief with nothing but its headings, the template's guidance quote and lines that still hold a placeholder (its
+    summary line and its Review line) isn't written yet, and is refused like a missing one, at every status: an
+    escalated run writes its brief before it stops at its review cap."""
+    lines, section = text.split("\n"), None
+    for line in lines:
+        if section is None:
+            if line.startswith(APPROVAL_BRIEF):
+                section = []
+        elif line.startswith("## "):
+            break
+        else:
+            section.append(line)
+    while section and (not section[0].strip() or section[0].lstrip().startswith(">")):
+        section.pop(0)
+    while section and (not section[-1].strip() or RULE.match(section[-1])):
+        section.pop()
+    if not any(line.strip() and not line.lstrip().startswith(("#", ">", REVIEW_LINE)) and not PLACEHOLDER.search(line)
+               for line in section or ()):
+        raise Refused("the document's Approval Brief is missing or empty, and it is the PR description CD approves")
+    out, fenced = [], False
+    for line in section:
+        if FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{3,6} ", line):
+            line = line[1:]
+        out.append(line)
+    return "\n".join(out)
+
+
+def split_record(text):
+    """A split record, as committed, for its PR description: everything below its title."""
+    lines = text.split("\n")
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    return "\n".join(lines).strip("\n")
+
+
+def published_document(text, stage):
+    """The committed document's part a document PR publishes (a split record, or a plan's or spec's Approval Brief),
+    with escape()'s neutralizing of markers, mentions and refs, and no control or bidi characters: a closing keyword
+    would close an issue on merge, and a marker would be read as the factory's."""
+    section = split_record(text) if stage == "split" else approval_brief(text)
+    if TOKEN.search(section):
+        raise Refused("the document's published section contains a credential-like string")
+    return "\n".join(INVISIBLE.sub("", escape(line)) for line in section.split("\n"))
+
+
+def check_result(result, stage="implement", titled=True):
+    """The result's own rules. titled=False for a document revision, whose PR keeps its title."""
+    # A code stage that stops before its time limit, or for factory:pause, publishes what it committed (unfinished.py).
+    publishable = ("done", "escalated", "unfinished") if stage in CODE_STAGES else ("split",) if stage == "split" \
         else ("awaiting-approval", "escalated")
     if stage == "execute":
         # Stopped before a production gate (design rule D4): the work so far opens or extends the PR.
         publishable += ("awaiting-approval",)
-    if result.get("status") not in publishable:
-        raise Refused(f"nothing to publish for status {result.get('status')!r} at the {stage} stage")
+    if result["status"] not in publishable:
+        raise Refused(f"nothing to publish for status {result['status']!r} at the {stage} stage")
     gate = result.get("gate", "")
     if stage == "execute" and result["status"] == "awaiting-approval":
-        if not isinstance(gate, str) or not GATE_ID.fullmatch(gate):
+        if not GATE_ID.fullmatch(gate):
             raise Refused("an execution stopped at a gate needs the gate's ID (G1, G2, ...)")
     elif gate:
         raise Refused("only an execution stopped at a production gate names a gate")
-    if stage in ("plan", "spec") and result.get("parts"):
-        raise Refused("only a split result carries parts")
     if result.get("questions"):
         raise Refused(f"a {result['status']} result carries questions")
     if stage in DOC_STAGES:
-        document = result.get("document")
-        if not isinstance(document, str) or not document.startswith(DOC_PREFIX) or not document.endswith(".md") \
+        document = result["document"]
+        if not document.startswith(DOC_PREFIX) or not document.endswith(".md") \
                 or not SAFE_PATH.fullmatch(document) or {".", ".."} & set(document.split("/")):
             raise Refused("a document result needs a docs/*.md path")
-        if not isinstance(result.get("deliverable"), str) or not DELIVERABLE.fullmatch(result["deliverable"]):
-            raise Refused("a document result needs its deliverable ID (Dnn)")
-    title = result.get("title")
-    if not isinstance(title, str) or not title.strip() or "\n" in title or len(title) > 72:
-        raise Refused("the PR title is empty, multi-line or over 72 characters")
-    check_brief(result.get("brief"), stage)
-    texts = [title, result.get("reason"), result.get("document", "")] + check_extras(result, stage)
+        if not DELIVERABLE.fullmatch(result["deliverable"]):
+            raise Refused("a document stage needs its reserved deliverable ID (Dnn)")
+        # Its PR publishes the document's own Approval Brief, so the document is the stage's: a plan run that also
+        # marks the approved spec Ready changes that spec too.
+        if stage in ("plan", "spec") and not document.endswith(f"_{stage}.md"):
+            raise Refused(f"a {stage} result names its {stage} (docs/..._{stage}.md), not {document[:80]!r}")
+    if titled and (not result["title"].strip() or "\n" in result["title"]):
+        raise Refused("the PR title is empty or multi-line")
+    if stage in CODE_STAGES:
+        check_brief(result["brief"], stage)
+    check_extras(result, stage)
     if stage == "split":
-        texts += check_split(result)
-    texts += result.get("deferred") or []
-    texts += result.get("outbound") or []
-    for f in result.get("findings") or []:
-        if not isinstance(f, dict) or f.get("severity") not in ("critical", "major", "minor"):
-            raise Refused("a finding has no valid severity")
-        texts += [f.get("location"), f.get("summary")]
-    orch = result.get("orchestrator")
-    if not isinstance(orch, dict) or not isinstance(orch.get("review_rounds"), int) \
-            or not isinstance(orch.get("agents"), list) or not isinstance(orch.get("facts", ""), str):
-        raise Refused("the orchestrator record is malformed")
-    texts += orch["agents"] + [orch.get("facts", "")]
-    if not all(isinstance(t, str) for t in texts):
-        raise Refused("the result has a non-string text field")
-    for t in texts + list(strings(result["brief"])):
+        check_split(result)
+    for t in strings(result):
         if TOKEN.search(t):
             raise Refused("the result contains a credential-like string")
-        if EMBED.search(t):
-            raise Refused("the result contains an image or embed")
-    serious = any(f.get("severity") in ("critical", "major") for f in result.get("findings") or [])
+    serious = any(f["severity"] in ("critical", "major") for f in result["findings"])
     if result["status"] == "escalated" and not serious:
         raise Refused("an escalated result lists no critical or major finding")
+    if result["status"] == "unfinished" and not result["reason"].strip():
+        raise Refused("an unfinished result says nothing of what is left (its reason)")
     if result["status"] in ("done", "awaiting-approval") and serious:
         raise Refused(f"a {result['status']} result lists a critical or major finding (that is escalated)")
 
@@ -750,7 +632,7 @@ def grows_a_large_file(base, path, size):
     return old > MAX_BLOB_BYTES and size <= old + MAX_DIFF_BYTES
 
 
-def check_commits(bundle, base, patterns, allowed_prefix=None):
+def check_commits(bundle, base, allowed_prefix=None):
     git("bundle", "verify", bundle)
     git("fetch", "--no-tags", "--quiet", bundle, "HEAD:refs/factory/head")
     head = git("rev-parse", "--verify", "refs/factory/head^{commit}").strip()
@@ -778,12 +660,11 @@ def check_commits(bundle, base, patterns, allowed_prefix=None):
             if new_mode in (SYMLINK, GITLINK):
                 raise Refused(f"{name}: symlinks and submodules aren't allowed")
             paths.add(name)
+    infrastructure = fallback_paths()
     for path in sorted(paths):
-        if agent_config(path):
-            raise Refused(f"{path}: agent or gate configuration; the factory never changes it")
-        owner = protected(path, patterns)
-        if owner:
-            raise Refused(f"{path}: covered by CODEOWNERS ({owner}); the factory never changes it")
+        why = refused(path, infrastructure)
+        if why:
+            raise Refused(f"{path}: {why}; the factory never changes it")
     case_collisions(commits, paths)
     if allowed_prefix:
         allowed = (allowed_prefix,) if isinstance(allowed_prefix, str) else tuple(allowed_prefix)
@@ -880,7 +761,7 @@ def focus_rules(settings):
 def read_release_branch():
     """factory.json's release.branch from the default branch's settings: the branch production deploys from,
     or "" when production follows the execution PRs' gates (D4 rule 13)."""
-    branch = ((json.loads(FOCUS_SETTINGS.read_text()).get("release") or {}).get("branch") or "").strip()
+    branch = ((factory_settings.load(FOCUS_SETTINGS).get("release") or {}).get("branch") or "").strip()
     if branch and not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", branch):
         raise Refused(f"factory.json's release.branch isn't a branch name: {branch!r}")
     return branch
@@ -901,8 +782,8 @@ def release_line(plan_text, branch):
 
 
 def read_focus_rules():
-    """review.focus from FOCUS_SETTINGS: the default branch's, in every publish job."""
-    return focus_rules(json.loads(FOCUS_SETTINGS.read_text()))
+    """review.focus from FOCUS_SETTINGS: the default branch's, in every writer job."""
+    return focus_rules(factory_settings.load(FOCUS_SETTINGS))
 
 
 def user_changes_heading(settings):
@@ -920,8 +801,8 @@ def user_changes_heading(settings):
 
 
 def read_user_changes_heading():
-    """review.user_changes_heading from FOCUS_SETTINGS: the default branch's, in every publish job."""
-    return user_changes_heading(json.loads(FOCUS_SETTINGS.read_text()))
+    """review.user_changes_heading from FOCUS_SETTINGS: the default branch's, in every writer job."""
+    return user_changes_heading(factory_settings.load(FOCUS_SETTINGS))
 
 
 def publish_user_changes_heading():
@@ -1107,7 +988,7 @@ def run_stats(stats):
 
 
 EVIDENCE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(png|webm|zip)")
-EVIDENCE_KINDS = {"screenshot": "png", "video": "webm", "trace": "zip"}
+EVIDENCE_KINDS = {"png": "screenshot", "webm": "video", "zip": "trace"}
 RUN_URL = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)/actions/runs/([0-9]+)")
 ARCHIVE_ROOT = re.compile(r"/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 ARTIFACT_ID = re.compile(r"[0-9]{1,20}")
@@ -1117,25 +998,23 @@ MAX_EVIDENCE = 12_000
 
 
 def evidence_record(text):
-    """evidence.py's record, checked: (kept files, dropped files, which uploads it made). Raises Refused."""
+    """evidence.py's record, checked, with what its kept files say was kept (report, video, trace: which uploads it
+    made). Raises Refused."""
     try:
         rec = json.loads(text)
     except ValueError:
         raise Refused("the evidence record isn't JSON")
-    # video_in_report (the video went inside the report) is newer than the rest: a record without it has none there.
-    if not isinstance(rec, dict) or not {"files", "dropped", "report", "video", "trace"} <= set(rec) \
-            or set(rec) - {"files", "dropped", "report", "video", "video_in_report", "trace", "issue", "run"} \
+    if not isinstance(rec, dict) or not {"files", "dropped"} <= set(rec) \
+            or set(rec) - {"files", "dropped", "video_in_report", "issue", "run"} \
             or not all(isinstance(rec.get(k, 0), int) and not isinstance(rec.get(k, 0), bool) for k in ("issue", "run")) \
-            or not all(isinstance(rec.get(k, False), bool) for k in ("report", "video", "video_in_report", "trace")) \
-            or rec.get("video_in_report") and not (rec["video"] and rec["report"]) \
+            or not isinstance(rec.get("video_in_report", False), bool) \
             or not isinstance(rec["files"], list) or not isinstance(rec["dropped"], list) \
             or len(rec["files"]) > 30 or len(rec["dropped"]) > 21:
         raise Refused("the evidence record isn't evidence.py's")
     texts = []
     for f in rec["files"]:
-        if not isinstance(f, dict) or set(f) != {"file", "step", "shows", "bug", "kind"} \
+        if not isinstance(f, dict) or set(f) != {"file", "step", "shows", "bug"} \
                 or not isinstance(f["file"], str) or not EVIDENCE_FILE.fullmatch(f["file"]) \
-                or not isinstance(f["kind"], str) or EVIDENCE_KINDS.get(f["kind"]) != f["file"].rsplit(".", 1)[-1] \
                 or not isinstance(f["step"], int) or isinstance(f["step"], bool) or not 1 <= f["step"] <= 999 \
                 or not isinstance(f["shows"], str) or not 0 < len(f["shows"]) <= 300 or not isinstance(f["bug"], bool):
             raise Refused("an evidence entry isn't evidence.py's")
@@ -1145,6 +1024,10 @@ def evidence_record(text):
                 or len(d["file"]) > 80 or len(d["why"]) > 300:
             raise Refused("a dropped-evidence entry isn't evidence.py's")
         texts += [d["file"], d["why"]]
+    suffixes = {f["file"].rsplit(".", 1)[-1] for f in rec["files"]}
+    rec = {**rec, "report": bool(rec["files"]), "video": "webm" in suffixes, "trace": "zip" in suffixes}
+    if rec.get("video_in_report") and not rec["video"]:
+        raise Refused("the evidence record isn't evidence.py's")
     for t in texts:
         try:
             t.encode("utf-8")
@@ -1152,15 +1035,13 @@ def evidence_record(text):
             raise Refused("the evidence record has text that isn't UTF-8")
         if TOKEN.search(t):
             raise Refused("the evidence record contains a credential-like string")
-        if EMBED.search(t):
-            raise Refused("the evidence record contains an image or embed")
     return rec
 
 
 def evidence_archive():
     """factory.json's evidence.archive (the default branch's): the root the archive keeps runs under, or ''."""
     try:
-        root = (json.loads(FOCUS_SETTINGS.read_text()).get("evidence") or {}).get("archive") or ""
+        root = (factory_settings.load(FOCUS_SETTINGS).get("evidence") or {}).get("archive") or ""
     except (OSError, ValueError, AttributeError):
         return ""
     return root.rstrip("/") if isinstance(root, str) and ARCHIVE_ROOT.fullmatch(root.rstrip("/") or "x") else ""
@@ -1197,7 +1078,8 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
     entries = []
     for f in sorted(rec["files"], key=lambda f: (f["step"], f["file"])):
         bug = " **Shows the bug.**" if f["bug"] else ""
-        entries.append(f"- Step {f['step']}, `{f['file']}` ({f['kind']}): {literal(f['shows'])}{bug}")
+        kind = EVIDENCE_KINDS[f["file"].rsplit(".", 1)[-1]]
+        entries.append(f"- Step {f['step']}, `{f['file']}` ({kind}): {literal(f['shows'])}{bug}")
     for d in rec["dropped"]:
         name = f"`{d['file']}`" if EVIDENCE_FILE.fullmatch(d["file"]) or d["file"] == "manifest.json" else literal(d["file"])
         entries.append(f"- Dropped by the factory: {name}: {literal(d['why'])}")
@@ -1209,50 +1091,9 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
     return lines + entries
 
 
-def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists=None, present=None, plan_gates=None,
-            flags=(), focus_error="", release=None, evidence=(), user_changes=USER_CHANGES_HEADING, revisable=None):
-    """The PR description in the template's fixed order. `exists` says whether a path is in the base
-    checkout (the default branch), to mark a key file new or not found. `present` is the changed paths
-    that still exist at the head (a moved file counts once, at its new path); defaults to `paths`.
-    `flags` is focus_flags() over the whole PR; `focus_error` says why the rules didn't load. `user_changes`
-    is the heading over brief.user_changes (read_user_changes_heading()). `revisable` says whether
-    factory-revise-trigger acts on this PR, which the footer tells CD: every stage's but a split's, by default."""
-    present = paths if present is None else present
-    exists = exists or (lambda path: pathlib.Path(path).exists())
-    brief, code = result["brief"], stage in CODE_STAGES
-    findings = result.get("findings") or []
-    serious = [f for f in findings if f["severity"] in ("critical", "major")]
-    minor = [f for f in findings if f["severity"] == "minor"]
-    # Writer marker: which stage opened this PR (factory-follow-ups.yml files follow-ups for execute only).
-    lines = [f"<!-- factory-pr: v1 {stage} -->", ""]
-    if stage == "split":
-        lines += [f"**{escape(result['deliverable'])} splits into {len(result['parts'])} parts, for your approval:** "
-                  f"`{escape(result['document'])}`. Merging this PR approves the split: the factory files an issue per "
-                  f"part, linked under this one, each held until you add `factory:go`. To change the split, edit the "
-                  f"parts table and the catalog rows on this branch before merging; closing it stops the issue.", ""]
-    elif not code:
-        lines += [f"**{escape(result['deliverable'])} {stage}, for your approval:** `{escape(result['document'])}`. "
-                  f"Merging this PR approves it and starts the next stage; closing it stops the issue.", ""]
-    if serious:
-        lines += ["**Escalated: findings are open for you to decide.** They are under Review focus.", ""]
-    if stage == "execute" and result.get("status") == "awaiting-approval":
-        lines += [f"**Stopped before production gate {escape(result['gate'])}.** This PR stays open for the whole "
-                  f"deliverable: the gate tracker comment shows each gate, each gate's request and signed result "
-                  f"appear as comments, and later segments add their commits here. Merge it, with a merge commit, "
-                  f"when execution finishes.", ""]
-    if plan_gates:
-        lines += ["**This plan touches production.** Merging it approves what each gate below may do; each gate "
-                  "still runs only after you approve its gate run (environment `factory-production`).", ""]
-        lines += plan_gates + [""]
-    if release and stage == "plan":
-        lines += [f"**This plan releases.** When its execution PR merges, the factory opens a release PR into "
-                  f"`{escape(release[0])}`; merging that one deploys. Why: {literal(release[1])}", ""]
-    if release and stage == "execute":
-        # Writer marker: factory-advance dispatches factory-release-pr.yml for a merged PR that carries it.
-        lines += ["<!-- factory-release v1 -->",
-                  f"**Merging this releases.** The factory then opens a release PR into `{escape(release[0])}`, "
-                  f"and merging that one deploys. The plan's Release section: {literal(release[1])}", ""]
-
+def code_sections(result, stage, paths, exists, flags, focus_error, evidence, user_changes, hygiene, open_findings):
+    """A code PR's sections, rendered from the result's brief in the template's fixed order."""
+    brief, lines = result["brief"], []
     lines += ["## The problem", "", literal(brief["problem"])]
     lines += ["", f"## {user_changes}", ""] + (bullets(brief["user_changes"]) or ["Nothing visible."])
     lines += ["", "## What you're approving", ""]
@@ -1263,24 +1104,17 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
         lines.append(f"{i}. **{literal(d['choice'])}**{rejected}")
     if stage == "execute":
         lines += ["", "## Deviations from the approved plan", ""] + (bullets(brief["deviations"]) or ["None."])
-    if stage == "split":
-        lines += ["", "## The parts", ""]
-        for p in result["parts"]:
-            deps = ", ".join(p["depends_on"]) or "nothing"
-            spec = f" Reuses the spec `{p['spec']}`." if p["spec"] else ""
-            lines.append(f"- **{p['part']}** ({p['tier']}): **{literal(p['name'])}**. {literal(p['scope'])} "
-                         f"Depends on: {deps}.{spec}")
     scope = brief["scope"]
     lines += ["", "## Scope", ""]
     for key, label in (("tackled", "Tackled"), ("not_tackled", "Not tackled"), ("deferred", "Deferred")):
         if any(s.strip() for s in scope[key]):
             lines += [f"- **{label}:**"] + bullets(scope[key], "  - ")
-    if code and result["add_ons"]:
+    if result["add_ons"]:
         lines += ["", "## Add-ons beyond the plan" if stage == "execute" else "## Add-ons beyond the issue", ""]
         for a in result["add_ons"]:
             files = ", ".join(path_text(p) for p in a["paths"])
             lines.append(f"- **{literal(a['what'])}**: {literal(a['why'])} Files: {files}. Verified: {literal(a['verified'])}")
-    if code and result["follow_ups"]:
+    if result["follow_ups"]:
         if stage == "execute":
             lines += ["", "## Follow-ups", "", "Checked items become issues when you merge this PR; each is triaged, "
                       "then held until you add `factory:go`. Uncheck any you don't want.", "", FOLLOW_UPS_OPEN]
@@ -1289,13 +1123,14 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
             lines += ["", "## Follow-ups to file by hand", "",
                       "A direct fix files no follow-ups automatically; open an issue for any you want."]
             box = "- "
-        for f in result["follow_ups"]:
+        # Each item's ID is its place in the list: the filing keeps it, so CD's edits to the checklist and a
+        # re-run file each item once (follow_ups.py).
+        for i, f in enumerate(result["follow_ups"], 1):
             why = f" _Not now: {literal(f['why_not_now'])}_" if f["why_not_now"].strip() else ""
-            lines.append(f"{box}**{f['id']}: {literal(f['title'])}**: {literal(f['summary'])}{why}")
+            lines.append(f"{box}**F{i}: {literal(f['title'])}**: {literal(f['summary'])}{why}")
         if stage == "execute":
             lines.append(FOLLOW_UPS_CLOSE)
-    if code:
-        lines += ["", "## Scope integrity", "", literal(brief["scope_integrity"])]
+    lines += ["", "## Scope integrity", "", literal(brief["scope_integrity"])]
     risk = brief["risk"]
     rated = f"**{risk['tier'].capitalize()}**"
     raised = focus_tier(flags)
@@ -1313,25 +1148,95 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
                      "not the agent)")
         lines += focus_bullets(flags, "  - ")
     lines += bullets(brief["review_focus"])
-    hygiene = [p for p in paths if p.startswith(SDLC_HYGIENE)]
-    if hygiene:
-        lines.append("- **SDLC knowledge changed** (future agents read these): " + ", ".join(path_text(p) for p in hygiene))
-    lines += [f"- **Open {f['severity']} finding** at {literal(f['location'])}: {literal(f['summary'])}" for f in serious]
-    lines += ["", "## How it was verified" if code else "## How it will be verified", ""] + bullets(brief["verification"])
-    if code and evidence:
+    lines += hygiene + open_findings
+    lines += ["", "## How it was verified", ""] + bullets(brief["verification"])
+    if evidence:
         lines += ["", "### Browser evidence", ""] + list(evidence)
     lines += ["", "## How it works", "", literal(brief["how_it_works"])]
     lines += ["", "## Learn the change", "", "**Files, in reading order**", ""]
     for f in brief["files"]:
         path = f["path"]
-        mark = "" if exists(path) else " (new)" if not code or path in paths else " (not found in the repository)"
+        mark = "" if exists(path) else " (new)" if path in paths else " (not found in the repository)"
         lines.append(f"- `{path}`{mark}: {literal(f['role'])}")
     concepts = [c for c in brief["concepts"] if c["term"].strip()]
     if concepts:
         lines += ["", "**Concepts**", ""] + [f"- **{literal(c['term'])}**: {literal(c['meaning'])}" for c in concepts]
     if result.get("outbound"):
         lines += ["", "**Not done: needs a person**", ""] + bullets(result["outbound"])
-    lines += ["", f"Refs #{issue}" if not code else f"Fixes #{issue}"]
+    return lines
+
+
+def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists=None, present=None, plan_gates=None,
+            flags=(), focus_error="", release=None, evidence=(), user_changes=USER_CHANGES_HEADING, revisable=None,
+            parts=None, document=None, moved=None):
+    """The PR description. A code PR's is rendered from the result's brief, in the template's fixed order; a document
+    PR's is the committed document's own (`document`, published_document(): a plan's or spec's Approval Brief, a split
+    record), with the factory's lines around it. `parts` is a split's, from its split record. `exists` says whether a
+    path is in the base checkout (the default branch), to mark a key file new or not found. `present` is the changed
+    paths that still exist at the head (a moved file counts once, at its new path); defaults to `paths`.
+    `flags` is focus_flags() over the whole PR; `focus_error` says why the rules didn't load. `user_changes`
+    is the heading over brief.user_changes (read_user_changes_heading()). `revisable` says whether
+    factory-revise-trigger acts on this PR, which the footer tells CD: every stage's but a split's, by default.
+    `moved` is (the base the agent worked on, the one its commits were replayed onto), when they were."""
+    present = paths if present is None else present
+    exists = exists or (lambda path: pathlib.Path(path).exists())
+    code = stage in CODE_STAGES
+    findings = result.get("findings") or []
+    serious = [f for f in findings if f["severity"] in ("critical", "major")]
+    minor = [f for f in findings if f["severity"] == "minor"]
+    open_findings = [f"- **Open {f['severity']} finding** at {literal(f['location'])}: {literal(f['summary'])}"
+                     for f in serious]
+    hygiene = [p for p in paths if p.startswith(SDLC_HYGIENE)]
+    hygiene = ["- **SDLC knowledge changed** (future agents read these): " + ", ".join(path_text(p) for p in hygiene)
+               ] if hygiene else []
+    # Writer marker: which stage opened this PR (factory-follow-ups.yml files follow-ups for execute only).
+    lines = [f"<!-- factory-pr: v1 {stage} -->", ""]
+    if stage == "split":
+        lines += [f"**{escape(result['deliverable'])} splits into {len(parts)} parts, for your approval:** "
+                  f"`{escape(result['document'])}`. Merging this PR approves the split: the factory files an issue per "
+                  f"part, linked under this one, each held until you add `factory:go`. To change the split, edit the "
+                  f"parts table and the catalog rows on this branch before merging; closing it stops the issue.", ""]
+    elif not code:
+        lines += [f"**{escape(result['deliverable'])} {stage}, for your approval:** `{escape(result['document'])}`. "
+                  f"Merging this PR approves it and starts the next stage; closing it stops the issue.", ""]
+    if result.get("status") == "unfinished":
+        lines += [f"**Unfinished:** the run stopped before it finished, with this left: {literal(result['reason'])} "
+                  f"The issue's comment says how to carry it on.", ""]
+    if serious and code:
+        lines += ["**Escalated: findings are open for you to decide.** They are under Review focus.", ""]
+    elif serious:
+        lines += ["**Escalated: findings are open for you to decide:**", ""] + open_findings + [""]
+    if stage == "execute" and result.get("status") == "awaiting-approval":
+        lines += [f"**Stopped before production gate {escape(result['gate'])}.** This PR stays open for the whole "
+                  f"deliverable: the gate tracker comment shows each gate, each gate's request and signed result "
+                  f"appear as comments, and later segments add their commits here. Merge it, with a merge commit, "
+                  f"when execution finishes.", ""]
+    if plan_gates:
+        lines += ["**This plan touches production.** Merging it approves what each gate below may do; each gate "
+                  "still runs only after you approve its gate run (environment `factory-production`).", ""]
+        lines += plan_gates + [""]
+    if release and stage == "plan":
+        lines += [f"**This plan releases.** When its execution PR merges, the factory opens a release PR into "
+                  f"`{escape(release[0])}`; merging that one deploys. Why: {literal(release[1])}", ""]
+    if release and stage == "execute":
+        # Writer marker: factory-advance finds it in a merged PR; factory-merged dispatches factory-release-pr.yml.
+        lines += ["<!-- factory-release v1 -->",
+                  f"**Merging this releases.** The factory then opens a release PR into `{escape(release[0])}`, "
+                  f"and merging that one deploys. The plan's Release section: {literal(release[1])}", ""]
+
+    if not code:
+        lines.append(document)
+        if hygiene:
+            lines += [""] + hygiene
+        if result.get("outbound"):
+            lines += ["", "**Not done: needs a person**", ""] + bullets(result["outbound"])
+        lines += ["", f"Refs #{issue}"]
+        words = len(document.split())
+    else:
+        lines += code_sections(result, stage, paths, exists, flags, focus_error, evidence, user_changes, hygiene,
+                               open_findings)
+        lines += ["", f"Fixes #{issue}"]
+        words = brief_words(result["brief"])
 
     orch = result.get("orchestrator") or {}
     target = WORD_TARGET[stage]
@@ -1347,8 +1252,11 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     if (orch.get("facts") or "").strip():
         record.append(f"- **FACTS:** {literal(orch['facts'])}")
     record.append(f"- **Models and cost:** {run_stats(stats) or 'not recorded'}")
-    record.append(f"- **Length:** {brief_words(brief)} words above this record (target {target})")
+    record.append(f"- **Length:** {words} words above this record (target {target})")
     record.append(f"- **Run:** [factory {stage}]({run_url}); files changed: {len(present)}")
+    if moved:
+        record.append(f"- **Moved onto a newer base:** the agent worked on `{moved[0][:12]}`; its commits were replayed "
+                      f"onto `{moved[1][:12]}`, the default branch's tip, because a workflow changed there during the run")
     if minor:
         record += ["", "**Open minor findings**", ""]
         record += [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
@@ -1357,7 +1265,7 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     if revisable is None:
         revisable = stage != "split"
     # factory-revise-trigger revises a code, spec or plan PR (factory/<n>-impl, -spec, -plan), never a split's or a
-    # comparison run's (factory/<n>-impl-<advisor>).
+    # retired advisor comparison's (factory/<n>-impl-<advisor>).
     footer = ("To have it revise this PR, submit a review that requests changes, or comment and add the "
               "`factory:revise` label." if revisable else
               "It doesn't revise this PR: push fixes yourself or close it.")
@@ -1374,29 +1282,39 @@ def main():
     try:
         if not re.fullmatch(r"[0-9a-f]{40}", base) or not issue.isdigit():
             raise Refused("bad base SHA or issue number")
+        moved_from = os.environ.get("MOVED_FROM", "")
+        if moved_from and not re.fullmatch(r"[0-9a-f]{40}", moved_from):
+            raise Refused("bad MOVED_FROM SHA")
         if stage not in CODE_STAGES + DOC_STAGES + ("revise",):
             raise Refused(f"unknown stage {stage!r}")
         result = json.loads(pathlib.Path(result_path).read_text())
+        if stage in DOC_STAGES:
+            # The ID the plan job reserved on the issue: the job knows it, so the agent doesn't return it.
+            result = {**result, "deliverable": os.environ.get("DELIVERABLE", "")}
         if stage == "revise":
             check_revise_result(result, os.environ.get("PLAN", ""), os.environ.get("NEXT_GATE", ""))
         else:
             check_result(result, stage)
-        patterns = codeowners_patterns(pathlib.Path(".github/CODEOWNERS").read_text())
         rules, focus_error = [], ""
         if stage in CODE_STAGES + ("revise",):
             try:
                 rules = read_focus_rules()
             except (Refused, OSError, ValueError) as e:
                 focus_error = str(e)
-        head, paths = check_commits(bundle, base, patterns, DOC_STAGE_PATHS if stage in DOC_STAGES else None)
-        check_shadowing(base, head, pathlib.Path(bundle).with_name(NAMES_FILE), stage)
+        head, paths = check_commits(bundle, base, DOC_STAGE_PATHS if stage in DOC_STAGES else None)
+        parts, document = None, None
         if stage == "split":
-            check_split_docs(result, lambda path: git("show", f"{head}:{path}"))
+            parts = check_split_docs(result, lambda path: git("show", f"{head}:{path}"))
+        if stage in DOC_STAGES:
+            # The PR publishes the document as this run committed it.
+            if result["document"] not in paths:
+                raise Refused(f"{result['document']} isn't a document this run changes")
+            doc_text = git("show", f"{head}:{result['document']}")
+            document = published_document(doc_text, stage)
         plan_gates, release = None, None
-        if stage == "plan" and result["document"].endswith("_plan.md"):
-            plan_text = git("show", f"{head}:{result['document']}")
-            plan_gates = plan_gate_lines(plan_text, read_catalog(), read_release_branch()) or None
-            release = release_line(plan_text, read_release_branch())
+        if stage == "plan":
+            plan_gates = plan_gate_lines(doc_text, read_catalog(), read_release_branch()) or None
+            release = release_line(doc_text, read_release_branch())
         if stage == "execute" and os.environ.get("PLAN"):
             release = release_line(git("show", f"{head}:{os.environ['PLAN']}"), read_release_branch())
         if stage != "revise":
@@ -1410,8 +1328,9 @@ def main():
                                   run_url, issue, evidence_archive()) if stage in CODE_STAGES + ("revise",) else []
         if stage == "revise":
             revision, limit = int(os.environ["REVISION"]), int(os.environ["REVISION_LIMIT"])
-            if not 1 <= revision <= limit:
-                raise Refused(f"revision {revision} is outside 1..{limit}")
+            # Past the limit still runs (CD, 2026-12-13): only a revision below 1 is wrong.
+            if revision < 1 or limit < 1:
+                raise Refused(f"revision {revision} of {limit} isn't a revision")
             body = revise_comment(result, revision, limit, run_url, paths, stats, focus_flags(rules, base, head),
                                   focus_error, evidence)
         else:
@@ -1423,7 +1342,7 @@ def main():
             body = pr_body(result, issue, run_url, paths, stage, stats, present=present, plan_gates=plan_gates,
                            flags=focus_flags(rules, start, head), focus_error=focus_error, release=release,
                            evidence=evidence, user_changes=publish_user_changes_heading(),
-                           revisable=stage != "split" and not os.environ.get("COMPARE"))
+                           parts=parts, document=document, moved=(moved_from, base) if moved_from else None)
             # A continued execution's body is rewritten only when it's done, so its gate stop's comment lists
             # what this segment changed.
             if focus_error and stage in CODE_STAGES:
@@ -1453,6 +1372,9 @@ def main():
         title = f"{result['deliverable']}: {title}"
     (out / "title").write_text(title + "\n")
     (out / "pr-body.md").write_text(body)
+    if parts is not None:
+        # For the issue's summary (the writer job's comment): the parts as the PR lists them.
+        (out / "parts.json").write_text(json.dumps([{k: p[k] for k in ("part", "tier", "name")} for p in parts]) + "\n")
     if stage in CODE_STAGES:
         (out / "focus.md").write_text("\n".join(segment) + ("\n" if segment else ""))
     print(f"{stage} output accepted: {head[:12]}, {len(paths)} files")

@@ -1,5 +1,5 @@
-# Factory split (CD, 2026-10-09). When CD merges a split PR (factory/<issue>-split), factory-advance
-# dispatches this. split_parts.py reads the split record and the catalog as merged, files each part as
+# Factory split (CD, 2026-10-09). When CD merges a split PR (factory/<issue>-split), factory-merged
+# (factory-advance's hand-off) dispatches this. split_parts.py reads the split record and the catalog as merged, files each part as
 # an issue linked under the parent (as the factory App), and holds it: CD adds factory:go to plan a part.
 # README § Splits; z-sdlc ops/sdlc/process/deliverable_lifecycle.md § Splitting a Deliverable.
 name: factory-split

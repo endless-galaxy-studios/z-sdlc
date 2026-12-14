@@ -25,7 +25,6 @@ TESTS = pathlib.Path(__file__).resolve().parent
 for p in (str(PROD), str(FACTORY)):
     if p not in sys.path:
         sys.path.insert(0, p)
-import ed25519  # noqa: E402
 import factory_op as fo  # noqa: E402
 import fake_host  # noqa: E402
 import gates  # noqa: E402
@@ -170,7 +169,7 @@ class FakeClock:
 def make_config(tmp, lib):
     tmp = pathlib.Path(tmp)
     return {"repo": REPO_NAME, "default_branch": "main", "release_branch": "release/production",
-            "release_head_start": "0" * 10, "app_bot_id": APP_ID, "approvers": [APPROVER],
+            "release_head_start": "0" * 10, "app_bot_id": APP_ID,
             "operator_user": "factory-prod-op", "lib_dir": str(lib), "ledger": str(tmp / "state" / "ledger.jsonl"),
             "log_dir": str(tmp / "logs"), "clone_dir": str(tmp / "clone.git"), "instance": "",
             "host": {"project": "proj-1", "services": {svc: f"svc-{svc}" for svc in SERVICES}}}
@@ -274,14 +273,13 @@ class Repo:
         self.git.fetch("x", f"+refs/heads/release/production:{fo.RELEASE_REF}", f"+refs/heads/main:{fo.MAIN_REF}")
 
 
-def github_for(cfg, repo, merges, approver=None, extra=None):
-    """Routes for the pregate: branch head and, for each (sha, number, merged_by) in `merges`, its PR."""
-    approver = approver or cfg["approvers"][0]
+def github_for(cfg, repo, merges, extra=None):
+    """Routes for the pregate: branch head and, for each (sha, number) in `merges`, its PR."""
     routes = {"branches/release%2Fproduction": {"name": "release/production", "commit": {"sha": repo.head()}}}
-    for sha, number, by in merges:
+    for sha, number in merges:
         routes[f"commits/{sha}/pulls"] = [{"number": number, "merge_commit_sha": sha}]
         routes[f"pulls/{number}"] = {"merged": True, "merge_commit_sha": sha, "base": {"ref": "release/production"},
-                                      "merged_by": {"id": by if by is not None else approver}}
+                                      "merged_by": {"id": APPROVER}}
     routes.update(extra or {})
     return fo.GitHub(cfg["repo"], TOKEN, opener=FakeOpener(cfg["repo"], routes))
 
@@ -309,20 +307,22 @@ Write the result.
 
 def gate_routes(env, plan=OPS_PLAN, pr=7, issue=3, gate="G1", run_id=55, head="a" * 40, kind=None, request=None):
     """GitHub, for one gate run end to end through serve_one: the run, its approval, the execution PR, its tracker and
-    the plan on the default branch. Returns (routes, request); `kind` overrides the run title's kind."""
+    the plan on the default branch. Returns (routes, request): the request the run's prepare job built, whose identity
+    serve_line sends; `kind` overrides that identity's kind."""
     cfg = env.cfg
     if request is None:
         request = gates.build_request(repo=cfg["repo"], issue=issue, pr=pr, plan=OPS_PLAN_PATH, plan_blob="b" * 40,
                                       plan_text=plan, gate_id=gate, attempt=1, head=head, catalog=env.cat, gate_outputs={},
                                       ops_digest=gates.ops_digest(gates.installed_ops_files(cfg["lib_dir"])))
-    title = gates.run_title({**request, "kind": kind or request["kind"]})
+    if kind:
+        request = {**request, "kind": kind}
     tracker = {"id": 1, "created_at": "2026-11-05T00:00:00Z", "user": {"type": "Bot", "id": cfg["app_bot_id"]},
-               "body": gates.marker(gates.TRACKER, {"v": 1, "issue": issue, "plan": OPS_PLAN_PATH, "stopped_at": gate})}
+               "body": gates.marker(gates.TRACKER, {"plan": OPS_PLAN_PATH, "stopped_at": gate})}
     routes = {
         f"actions/runs/{run_id}": {"path": ".github/workflows/factory-gate.yml@refs/heads/main", "head_branch": "main",
                                    "event": "workflow_dispatch", "repository": {"full_name": cfg["repo"]},
-                                   "status": "in_progress", "display_title": title},
-        f"actions/runs/{run_id}/approvals": [{"state": "approved", "user": {"id": cfg["approvers"][0]},
+                                   "status": "in_progress", "display_title": f"factory-gate #{pr}"},
+        f"actions/runs/{run_id}/approvals": [{"state": "approved", "user": {"id": APPROVER},
                                               "environments": [{"name": "factory-production"}]}],
         f"pulls/{pr}": {"head": {"ref": f"factory/{issue}-impl", "sha": head, "repo": {"full_name": cfg["repo"]}},
                         "state": "open", "user": {"id": cfg["app_bot_id"]}},
@@ -332,6 +332,14 @@ def gate_routes(env, plan=OPS_PLAN, pr=7, issue=3, gate="G1", run_id=55, head="a
         "branches/release%2Fproduction": {"name": "release/production", "commit": {"sha": env.repo.head()}},
     }
     return routes, request
+
+
+def serve_line(request=None, run_id=55, token=TOKEN, **over):
+    """The line the gate run's execute job sends the broker: the run, the identity of the request its prepare job built
+    (`request`'s, or PR 7's G1 at a made-up digest), and the job's token. `over` replaces or drops (None) any field."""
+    req = request or {"pr": 7, "gate": "G1", "attempt": 1, "kind": "ops", "digest": "d" * 64}
+    msg = {"run_id": run_id, "token": token, **{k: req[k] for k in ("pr", "gate", "attempt", "kind", "digest")}, **over}
+    return json.dumps({k: v for k, v in msg.items() if v is not None})
 
 
 class InProcessSandbox:
@@ -399,9 +407,9 @@ class Console:
 
 
 class Env:
-    """A complete test environment: a temp dir, an installed library (gates.py, ed25519.py, factory_op.py, ops.json,
-    config.json and receipt.pub, as setup installs them), config, clock, the fake host's world on the repository's base
-    commit, git and the in-process sandbox."""
+    """A complete test environment: a temp dir, an installed library (gates.py, factory_op.py, ops.json and config.json,
+    as setup installs them), config, clock, the fake host's world on the repository's base commit, git and the in-process
+    sandbox."""
 
     def __init__(self, cat=None, host_module=FAKE_HOST):
         self._tmp = tempfile.TemporaryDirectory()
@@ -409,14 +417,10 @@ class Env:
         self.repo = Repo(self.tmp)
         self.lib = self.tmp / "lib"
         self.lib.mkdir()
-        for name in ("gates.py", "ed25519.py"):
-            shutil.copy(FACTORY / name, self.lib / name)
+        shutil.copy(FACTORY / "gates.py", self.lib / "gates.py")
         shutil.copy(PROD / "factory_op.py", self.lib / "factory_op.py")
         self.cat_dict = cat or catalog_dict()
         (self.lib / "ops.json").write_text(json.dumps(self.cat_dict, indent=1))
-        self.secret = bytes(range(1, 33))
-        self.public = ed25519.public_key(self.secret).hex()
-        (self.lib / "receipt.pub").write_text(self.public + "\n")
         self.cfg = make_config(self.tmp, self.lib)
         self.cfg["release_head_start"] = self.repo.base[:10]
         (self.lib / "config.json").write_text(json.dumps(self.cfg))  # the copy setup installs beside the broker, which it reads
@@ -446,8 +450,8 @@ class Env:
         assert res.status == "done", res.why
         return fo.state_from(res.outputs, release_head or self.repo.base, self.cat["broker"])
 
-    def append_baseline(self, state, secret=None, at="2026-11-05T11:00:00Z"):
-        signed = gates.sign_receipt(secret or self.secret, {"v": 1, "kind": "baseline", "run": "b", "deployed_state": state,
-                                                            "accepted": [], "note": "n", "by": "t", "at": at})
+    def append_baseline(self, state, at="2026-11-05T11:00:00Z"):
+        receipt = {"v": 1, "kind": "baseline", "run": "b", "deployed_state": state, "accepted": [], "note": "n", "by": "t",
+                   "at": at}
         fo.ledger_append(self.cfg["ledger"], {"event": "baseline", "run": "b", "repo": self.cfg["repo"], "at": at,
-                                              "signed": signed})
+                                              "receipt": receipt})

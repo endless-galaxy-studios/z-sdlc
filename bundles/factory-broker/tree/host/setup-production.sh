@@ -49,9 +49,9 @@
 #   4. the broker, under its own lock (a gate holds it for all its steps, so setup waits up to 120 s and stops rather than
 #      swap the package under one): /usr/local/lib/<tier> (with config.json, the copy the broker reads, in the ops
 #      digest), /usr/local/sbin/factory-op[-x], the per-user request client (the factory bundle's host/factory-op-request,
-#      one per host), /etc/<tier> (config.json again, from the same blob, where other tiers find this one; the receipt
-#      key, and the secrets ops.json's broker block declares: setup writes the ones it makes, and names the ones CD
-#      writes), state and log directories.
+#      one per host), /etc/<tier> (config.json again, from the same blob, where other tiers find this one, and the
+#      secrets ops.json's broker block declares: setup writes the ones it makes, and names the ones CD writes), state and
+#      log directories.
 #   5. systemd: the broker socket, the egress proxy's socket, the daily drift timer.
 #   6. the GitHub Actions runner, at the factory bundle's pinned version (host/setup.sh's RUNNER_VERSION).
 #   7. sudoers for the agent login: check and health without a password, everything else with one every time.
@@ -97,7 +97,8 @@ RESERVED_INSTANCES="op egress clone runner firewall drift step"
 # The broker's own modules beside factory_op.py (gates.py's BROKER_MODULES, which the ops digest hashes when present):
 # staged and installed when the tip has them, removed when it doesn't, so the repository's digest and the host's agree.
 BROKER_MODULES="factory_op_host.py"
-# The tier's own files in /etc/<tier>: a declared secret is never one of them.
+# The tier's own files in /etc/<tier>: a declared secret is never one of them. receipt.key is the signing key a broker that
+# signed receipts kept there: setup deletes it, so no secret may take its name.
 TIER_FILES="config.json receipt.key github-deploy-key github-deploy-key.pub known_hosts tier"
 # The broker's own timing constants that size the daily drift check (factory_op.py's; a test ties them): its least
 # wait for the broker lock, a first full fetch, the kill margin after each step's timeout, and its many short local git
@@ -878,12 +879,10 @@ stage_blob() { # path in the repository, destination file[, optional]
 # digest's other files, this script and its settings, the factory bundle's request client and runner pin, factory.json.
 stage_tip() { # destination root
   local root=$1 f name
-  for f in production/factory_op.py production/ops.json production/config.json gates.py ed25519.py \
+  for f in production/factory_op.py production/ops.json production/config.json gates.py \
            host/setup-production.sh host/production.conf host/factory-op-request host/setup.sh factory.json; do
     stage_blob ".github/factory/$f" "$root/.github/factory/$f"
   done
-  # Optional: the receipt key's public half (setup prints it until it's committed).
-  stage_blob ".github/factory/production/receipt.pub" "$root/.github/factory/production/receipt.pub" optional
   # Required here: the broker's own modules. This broker runs every step through its host module and refuses every command
   # without it, so a tip that lacks one stops now, not at the acceptance checks.
   for f in $BROKER_MODULES; do
@@ -952,23 +951,13 @@ os.close(out)
 PY
 }
 
-# The commands setup needs, the signing library, and the settings production.conf must give.
+# The commands setup needs, and the settings production.conf must give.
 check_settings() {
   local c
   for c in nft runuser systemd-run systemctl systemd-tmpfiles loginctl python3 git visudo ssh ssh-keygen install useradd usermod \
            passwd sudo ip curl pgrep timeout apt-get apt-cache dpkg-query flock env mktemp cmp diff sha256sum getent tar; do
     command -v "$c" >/dev/null || die "$c is not installed"
   done
-  # Receipts are signed through OpenSSL 3 (ed25519.py: constant-time, key on a pipe), and the first call is `pubkey` after
-  # the files are installed. LibreSSL can't sign, so it doesn't count. These candidates are ed25519.py's _openssls(), with
-  # PATH as the wrapper sets it (env -i).
-  local exe ver ssl3=
-  for exe in "$(PATH=$BROKER_PATH command -v openssl || true)" /usr/bin/openssl /usr/local/bin/openssl /opt/homebrew/bin/openssl; do
-    [[ -n $exe && -f $exe && -x $exe ]] || continue
-    ver=$("$exe" version 2>/dev/null) || continue
-    if [[ $ver =~ ^OpenSSL\ ([0-9]+)\. && ${BASH_REMATCH[1]} -ge 3 ]]; then ssl3=$exe; break; fi
-  done
-  [[ -n $ssl3 ]] || die "OpenSSL 3 or newer (not LibreSSL) is required to sign receipts: install the openssl package"
   [[ -n $RUNNER_NAME ]] || die "PROD_RUNNER_NAME is required: set it in host/production.conf (the runner's name)"
   [[ -n $AGENT_USER ]] || die "AGENT_USER is required: set it in host/production.conf (the agent sessions' login)"
 }
@@ -1110,8 +1099,10 @@ client_plan() { # installed client, this tier's
 # (gates.installed_ops_files). A broker module or a script the tip no longer has is removed.
 install_broker_files() {
   local prod=$1 factory=$2 lib=$3 m f
-  install -m 644 -o root -g root "$prod/factory_op.py" "$prod/ops.json" "$prod/config.json" "$factory/gates.py" \
-    "$factory/ed25519.py" "$lib/"
+  install -m 644 -o root -g root "$prod/factory_op.py" "$prod/ops.json" "$prod/config.json" "$factory/gates.py" "$lib/"
+  # Receipts aren't signed: the ledger keeps each gate to one run. An install that signed them left its module and public
+  # key, which nothing reads now.
+  rm -f "$lib/ed25519.py" "$lib/receipt.pub"
   for m in $BROKER_MODULES; do
     if [[ -f $prod/$m ]]; then install -m 644 -o root -g root "$prod/$m" "$lib/$m"; else rm -f "$lib/$m"; fi
   done
@@ -1125,7 +1116,7 @@ install_broker_files() {
   done
 }
 
-# A secret setup makes (and the receipt key): 32 random bytes as hex, written once to $1, root's alone after that.
+# A secret setup makes: 32 random bytes as hex, written once to $1, root's alone after that.
 ensure_hex_secret() {
   python3 -I - "$1" <<'PY'
 import os, secrets, stat, sys
@@ -1683,9 +1674,10 @@ echo "Request client $CLIENT: $CLIENT_PLAN."
 install -m 755 -o root -g root "$SCRIPT_DIR/factory-op-request" "$CLIENT.new"
 mv -f "$CLIENT.new" "$CLIENT"
 
-# Keys. The receipt key signs results; the deploy key (made by the bootstrap) is for the daily drift fetch. The broker
-# block's secrets: setup writes each one it makes, once; CD writes the others by hand, and setup never reads them.
-ensure_hex_secret "$ETC/receipt.key" || die "the receipt key (above)"
+# Keys. The deploy key (made by the bootstrap) is for the daily drift fetch. The broker block's secrets: setup writes each
+# one it makes, once; CD writes the others by hand, and setup never reads them. An install that signed receipts left its
+# signing key, which nothing reads now.
+rm -f "$ETC/receipt.key"
 cd_actions=()
 for i in ${SECRET_LABELS[@]+"${!SECRET_LABELS[@]}"}; do
   f=$ETC/${SECRET_FILES[$i]}
@@ -1703,12 +1695,6 @@ for i in ${SECRET_LABELS[@]+"${!SECRET_LABELS[@]}"}; do
     cd_actions+=("write the ${SECRET_LABELS[$i]} secret to $f by hand (root, 0600), over SSH, from the terminal")
   fi
 done
-pub=$("$BROKER_CMD" pubkey)
-printf '%s\n' "$pub" > "$LIB/receipt.pub"; chmod 644 "$LIB/receipt.pub"
-if [[ ! -f $PROD/receipt.pub || $(tr -d '[:space:]' < "$PROD/receipt.pub") != "$pub" ]]; then
-  echo "ACTION NEEDED: commit this public key as .github/factory/production/receipt.pub (until then no gate result verifies):"
-  echo "  $pub"
-fi
 # The clone was made and fetched by the bootstrap. The broker's `fetch` command (acceptance, and the drift timer) names
 # the SSH command itself; nothing is configured in the clone. The operator reads the clone through its group; nobody else does.
 chown -R "root:$OP_USER" "$CLONE"; chmod 755 "$CLONE_BASE"; chmod 750 "$CLONE"
@@ -1959,7 +1945,7 @@ sys.exit(1)' "$s" 2>/dev/null; then
   fi
 done
 files=()
-for f in receipt.key github-deploy-key ${SECRET_FILES[@]+"${SECRET_FILES[@]}"}; do [[ -f $ETC/$f ]] && files+=("$ETC/$f"); done
+for f in github-deploy-key ${SECRET_FILES[@]+"${SECRET_FILES[@]}"}; do [[ -f $ETC/$f ]] && files+=("$ETC/$f"); done
 [[ -f $STATE/ledger.jsonl ]] && files+=("$STATE/ledger.jsonl")
 # The host's shared memory: a file root puts there must not be readable from the step.
 shm_marker=

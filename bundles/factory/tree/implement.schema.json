@@ -21,6 +21,7 @@
       "enum": [
         "done",
         "escalated",
+        "unfinished",
         "needs-input",
         "rescope",
         "failed",
@@ -33,7 +34,7 @@
       "maxLength": 3
     },
     "reason": {
-      "description": "Why, for escalated, needs-input, rescope and failed, in 1-2 sentences; empty for done. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
+      "description": "Why, for escalated, needs-input, rescope and failed, in 1-2 sentences; for unfinished, what is left; empty for done. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
       "type": "string",
       "maxLength": 600
     },
@@ -272,7 +273,7 @@
       "maxItems": 3
     },
     "findings": {
-      "description": "Open findings: critical/major when escalated, open minors otherwise",
+      "description": "Open findings: critical/major when escalated, any still open when unfinished, open minors otherwise",
       "type": "array",
       "items": {
         "type": "object",
@@ -383,23 +384,18 @@
       }
     },
     "follow_ups": {
-      "description": "Work for later, one issue each: on an executed plan the checked ones are filed when CD merges; ids F1 to F10 in order",
+      "description": "Work for later, one issue each, in order: on an executed plan the checked ones are filed when CD merges",
       "type": "array",
       "maxItems": 10,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
           "title",
           "summary",
           "why_not_now"
         ],
         "properties": {
-          "id": {
-            "type": "string",
-            "maxLength": 3
-          },
           "title": {
             "type": "string",
             "maxLength": 80

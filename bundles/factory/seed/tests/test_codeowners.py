@@ -1,8 +1,10 @@
-"""This project's CODEOWNERS against the factory's publish guard (z-sdlc process/factory.md, Enablement step 9):
-what agents may never change, what they may write, and the SDLC changelog's real publish path. The path lists
-are this project's; edit them with its CODEOWNERS. Run by CI: python -m unittest discover -s .github/factory/tests"""
+"""This project's paths against the factory's publish guard, with its real settings (z-sdlc process/factory.md,
+Enablement step 9): what no factory commit may change, what reaches a draft for review, what production runs from
+while it deploys execution PRs, and the SDLC changelog's real publish path. The guard reads no CODEOWNERS, so this
+test doesn't either: GitHub's required code-owner review holds the file to its owners. The path lists are this
+project's; extend them with its other directories' lockfiles, its source paths and its test and build configuration.
+Run by CI: python -m unittest discover -s .github/factory/tests"""
 
-import json
 import os
 import pathlib
 import re
@@ -15,9 +17,6 @@ FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 import implement_guard as guard  # noqa: E402
 
-PATH = FACTORY.parent / "CODEOWNERS"
-CODEOWNERS = PATH.read_text() if PATH.exists() else ""
-
 # A project may track files with Git LFS, and CI's checkout leaves them as pointers: a local clone would make
 # git-lfs fetch objects that aren't there. These tests never read LFS content.
 GIT_ENV = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}
@@ -27,91 +26,39 @@ def run(*args, cwd):
     subprocess.run(args, cwd=cwd, check=True, capture_output=True, env=GIT_ENV)
 
 
-class CodeownersPaths(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        # The guard refuses an empty file (it fails closed), so these fail until .github/CODEOWNERS exists.
-        cls.patterns = guard.codeowners_patterns(CODEOWNERS)
-
-    def test_protected(self):
-        # Enablement's minimum. Add this project's test and build configuration (what CI's checks load).
+class PublishGuard(unittest.TestCase):
+    def test_refused(self):
+        # The factory's and the agents' own files, at any depth and in any letter case, and the lockfiles a profile
+        # installs from. Add your other directories' lockfiles.
         for path in [".github/workflows/ci.yml", ".github/CODEOWNERS", ".github/factory/implement_guard.py",
                      ".claude/settings.json", ".claude/skills/sdlc-implement/SKILL.md", "CLAUDE.md", "docs/CLAUDE.md",
-                     ".mcp.json", "ops/sdlc/process/review-fix-loop.md"]:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
+                     "Claude.md", ".mcp.json", "ops/sdlc/process/factory.md",
+                     "ops/sdlc/knowledge/agent-context-map.yaml", "package-lock.json", "pnpm-lock.yaml", "uv.lock"]:
+            self.assertIsNotNone(guard.refused(path), path)
 
-    def test_other_agents_and_tools_configuration(self):
-        # What other agents, editors and environment tools load on CD's machine just because it exists.
-        for path in ["AGENTS.md", "api/AGENTS.md", "GEMINI.md", ".codex/config.toml", ".gemini/settings.json",
-                     ".cursor/rules/x.mdc", ".vscode/tasks.json", ".devcontainer/devcontainer.json", ".envrc",
-                     ".gitattributes", "mise.toml", ".tool-versions"]:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
+    def test_what_production_runs_from_while_it_deploys_execution_prs(self):
+        # D4 rule 13's fallback: with no release.branch, the production tier's deny_deploy_paths stay CD's. Add
+        # what this project's production builds and runs from.
+        infrastructure = guard.fallback_paths()
+        if not infrastructure:
+            self.skipTest("production follows a release branch, or there is no production tier")
+        for path in ["Dockerfile", "docker-compose.yml", ".env"]:
+            self.assertIsNotNone(guard.refused(path, infrastructure), path)
 
-    def test_any_case(self):
-        # A case-insensitive checkout (macOS) reads .Claude/ as .claude/; the guard matches owned lines in any case.
-        for path in ["Claude.md", ".Claude/settings.local.json", ".GitHub/workflows/x.yml", "docs/claude.MD"]:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
-
-    def test_github_owns_every_casing_agents_load(self):
-        # GitHub matches CODEOWNERS case-sensitively, the guard doesn't: a casing CODEOWNERS doesn't list gets no
-        # code owner on a person's PR. So list each casing the tools load, early and again after the owner-less
-        # lines (last match wins). Add the casings your own tools load.
-        names = ["CLAUDE.md", "claude.md", "Claude.md", "CLAUDE.local.md", "claude.local.md", "Claude.local.md",
-                 "AGENTS.md", "agents.md", "Agents.md", "GEMINI.md"]
-        for path in names + ["docs/" + n for n in names] + ["ops/sdlc/disciplines/" + n for n in names]:
-            self.assertIsNotNone(guard.owner_on_github(path, self.patterns), path)
-
-    def test_agent_files_stay_owned_under_the_owner_less_lines(self):
-        # Last match wins: CLAUDE.md, CLAUDE.local.md and AGENTS.md are owned again after the owner-less lines.
-        for path in ["ops/sdlc/disciplines/CLAUDE.md", "ops/sdlc/disciplines/CLAUDE.local.md",
-                     "ops/sdlc/disciplines/AGENTS.md"]:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
-
-    def test_the_profiles_build_files(self):
-        # A revise run installs a factory branch's dependencies outside the sandbox, and CI builds a factory PR. The
-        # guard keeps each profile's list (z-sdlc process/factory.md, § Stack Profiles, What CODEOWNERS must cover),
-        # so a release that changes one reaches this test on migration. Add your other directories' own files (a
-        # second uv project, a second Node app) in a test of your own below.
-        stack = json.loads((FACTORY / "factory.json").read_text())["stack"]
-        paths = guard.profile_build_files(stack)
-        self.assertTrue(paths, f"the guard has no build files for profile {stack.get('profile')!r}")
-        for path in paths:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
-
-    def test_not_protected(self):
-        # Add this project's source paths: agents must be able to change them.
-        for path in ["README.md", "docs/_index.md", "notCLAUDE.md", "docs/CLAUDE.md.txt",
-                     "ops/sdlc/disciplines/testing.md"]:
-            self.assertIsNone(guard.protected(path, self.patterns), path)
-
-    def test_owner_less_lines_unown_only_the_files_they_name(self):
-        for path in ["ops/sdlc/disciplines/x.md/CLAUDE.md", "ops/sdlc/disciplines/x.md/notes.txt",
-                     "ops/sdlc/disciplines/x.md/.claude/settings.json"]:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
-
-    def test_disciplines_only_in_the_real_file(self):
-        for path in ["ops/sdlc/disciplines/README.txt", "ops/sdlc/disciplines/x/y.md", "ops/sdlc/knowledge/README.md",
-                     "ops/sdlc/knowledge/provenance_log.md", "ops/sdlc/process/review-fix-loop.md"]:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
-
-    def test_knowledge_writable_except_what_governs_agents(self):
-        # Agent-writable on purpose (SDLC hygiene), with CD's PR review as the control (z-sdlc process/factory.md,
-        # Enablement step 9); the files that route or govern agents are owned again. The guard keeps the list.
-        for path in ["ops/sdlc/knowledge/x.yaml", "ops/sdlc/knowledge/coding/shell-patterns.yaml"]:
-            self.assertIsNone(guard.protected(path, self.patterns), path)
-        for path in guard.GOVERNING_KNOWLEDGE:
-            self.assertIsNotNone(guard.protected(path, self.patterns), path)
-
-    def test_the_changelog_and_only_it_is_writable(self):
-        self.assertIsNone(guard.protected("ops/sdlc/process/sdlc_changelog.md", self.patterns))
-        self.assertIsNotNone(guard.protected("ops/sdlc/process/sdlc_changelog.md.bak", self.patterns))
-        self.assertIsNotNone(guard.protected("ops/sdlc/process/review-fix-loop.md", self.patterns))
+    def test_reaches_a_draft(self):
+        # Add this project's source paths and its test and build configuration: agents must be able to change them,
+        # and CI and CD's review decide.
+        infrastructure = guard.fallback_paths()
+        for path in ["README.md", "docs/_index.md", "notCLAUDE.md", "docs/CLAUDE.md.txt", "package.json",
+                     "tsconfig.json", "ops/sdlc/disciplines/testing.md", "ops/sdlc/process/sdlc_changelog.md",
+                     "ops/sdlc/process/review-fix-loop.md", "ops/sdlc/knowledge/coding/shell-patterns.yaml"]:
+            self.assertIsNone(guard.refused(path, infrastructure), path)
 
 
 class RealChangelog(unittest.TestCase):
     """The publish path a stage takes to commit to the SDLC changelog, on the real file: a shallow clone of
     this repository (publish checks out the base at depth 1), an entry added the way an agent adds one, the
-    bundle, and the guard's commit check with the real CODEOWNERS and each stage's path rules. Nothing is
+    bundle, and the guard's commit check with the real settings and each stage's path rules. Nothing is
     pushed. It holds whether or not the changelog is over the blob cap."""
 
     LOG = "ops/sdlc/process/sdlc_changelog.md"
@@ -146,7 +93,7 @@ class RealChangelog(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(self.dst)
         try:
-            return guard.check_commits(str(self.bundle), self.base, guard.codeowners_patterns(CODEOWNERS), allowed)
+            return guard.check_commits(str(self.bundle), self.base, allowed)
         finally:
             os.chdir(cwd)
 

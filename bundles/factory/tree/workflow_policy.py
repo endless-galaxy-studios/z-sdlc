@@ -5,7 +5,11 @@ Usage: python3 workflow_policy.py <workflows-dir> [<factory-dir>]
        (factory-dir defaults to <workflows-dir>/../factory, where the *-tools.args files live)
 
 This is a drift check, not the security boundary. It catches a workflow edit that weakens an
-agent job by mistake. A workflow is a program (expressions, $GITHUB_ENV writes, other actions), so
+agent job by mistake: a credential that reaches it, a production job off its environment or
+shape, a headless setting lost. It reads each job's structure (permissions, env, inputs, runners,
+the agent step's flags), not how a run step spells a command: a shell line can be written too many
+ways for a pattern to recognize, so such a rule refuses a harmless rewording and passes a real
+change. A workflow is a program (expressions, $GITHUB_ENV writes, other actions), so
 no static check is complete against someone editing workflows on purpose. The boundary is
 CODEOWNERS review of .github/ (enforced by the main ruleset), the Claude App having no `workflows`
 permission, and the runtime sandbox probe (factory-smoke). The factory's design rules say what
@@ -17,31 +21,31 @@ Allowlists, not blocklists:
   runner carries, nor a factory runner's). A listed label counts as hosted wherever the policy asks:
   the container rule, the App key's job and the fixtures job. Any other job needs a container
   whose only options are the factory seccomp profile and systempaths=unconfined, with no volumes, no
-  service containers, no docker:// steps and no docker CLI, unless policy.self_hosted_exemptions
+  service containers and no docker:// steps, unless policy.self_hosted_exemptions
   names it: one of the project's own CI jobs (never in a factory workflow, on the factory's runners
   or running an agent), by workflow and job, with a written reason. An exemption lifts only that
   container rule; the secret rules below hold in every job. An exemption that names no job, or a
   job that doesn't need it, is a violation, so the list stays exact.
 - Actions: a local action (`uses: ./...`) is scanned: a composite action's steps are checked as the
-  calling job's own, nested local actions included. One that can't be scanned (a docker or
-  JavaScript action, a path with no action.yml or outside the repository, one that uses itself) is
-  refused, as is an agent step inside one, any local action in an agent job, and any action naming
-  claude other than `anthropics/claude-code-action@`.
+  calling job's own, nested local actions included. One that can't be
+  scanned (a docker or JavaScript action, a path with no action.yml or outside the repository, one
+  that uses itself) is refused, as is an agent step inside one (the agent rules read the workflow's
+  own steps) and any action naming claude other than `anthropics/claude-code-action@`.
 - Agent steps (`anthropics/claude-code-action@`): only allowlisted inputs. claude_code_oauth_token is
   the OAuth secret, github_token the job's own token, settings a frozen settings file. claude_args
-  is parsed the way the action parses it: each flag at most once, from an allowlist, with its value
-  checked; printable ASCII only (the action splits words on a non-breaking space, shlex doesn't);
-  exactly one ${{ env.FACTORY_TOOL_ARGS }}; --model a literal model ID or a choice input of model
-  IDs; --setting-sources user or user,project, and project only with a checkout pinned to the
-  default branch.
+  carries exactly one ${{ env.FACTORY_TOOL_ARGS }}, --strict-mcp-config and --setting-sources, and
+  --permission-mode, --permission-prompts, --setting-sources and --append-system-prompt take only
+  their headless values, each given as its own word (FLAG_VALUES): a typo would otherwise run the
+  agent with every tool, or with MCP servers, settings or permissions it wasn't given. Printable
+  ASCII only, and no '#': the action splits words on a non-breaking space and reads '#' as a shell
+  comment, so either would hide a flag from this check.
 - Agent jobs: exactly one checkout, of this repository into the workspace, without persisted
-  credentials, and `git remote remove origin` before the agent step (the action would write the
-  job token into origin's URL).
-- Bash: a tool policy that grants Bash (or sets no --tools, which grants every tool) needs the
+  credentials.
+- Bash: a tool policy that grants Bash (or none named, which grants every tool) needs the
   sandbox: a frozen --settings file also passed as the settings input, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
   set to 1, and the factory container options.
-- Agent jobs: an explicit read-only permissions block; the tool policy set only by
-  `tr ... < .github/factory/*-tools.args`; no env (workflow, job or agent step) that sets
+- Agent jobs: an explicit read-only permissions block; FACTORY_TOOL_ARGS set from a
+  .github/factory/*-tools.args file that exists; no env (workflow, job or agent step) that sets
   FACTORY_TOOL_ARGS, an Anthropic variable or a token, or references any secret but CONTEXT7_API_KEY.
   The services' credential slots are the exception, in an agent step whose job builds its settings with
   services.py: FACTORY_SVC_1..4 in a planning job only, FACTORY_EXEC_SVC_1..2 in an implement or
@@ -50,26 +54,26 @@ Allowlists, not blocklists:
   a run step in an agent job (the probes and scans that compare against it).
 - The factory App's key appears only as the private-key input of actions/create-github-app-token,
   in a job on a GitHub-hosted runner that uses the writer environment and runs no agent.
-- No run step starts Claude Code or the Agent SDK directly.
 - Agent jobs set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" (headless runs dispatch in the foreground).
 - Runner tiers (design rule D3): only the planning workflows (PLANNING_WORKFLOWS) run on the
   planning runners, and their agent jobs must; only jobs there may use the planning
   environment, which holds the read-only database password. The one exception is the planning
   stages' sandbox probe (PLANNING_PROBES: factory-smoke.yml's planning-sandbox job, D2 rule 5),
-  which runs in their tier and job setup, service credential slots included. Only that job may
-  judge its probe by the planning tier's open internet (sandbox_check.py's `open`): every other
-  sandbox probe is held to the allowlist.
+  which runs in their tier and job setup, service credential slots included.
 - Production tier (design rule D4): only factory-gate.yml's `execute` job runs on the production
   runner. It runs on the host with no container (it only talks to the root broker's socket), so the
   container rule doesn't apply; instead it has the production environment (CD's approval), exactly
   read-only permissions, no `uses:` steps, no secrets and no agent. The production environment is
   for that job only (CD gates run through it too). factory-gate.yml has no agent job.
 - CI tier (factory.json's runners.ci, host/setup.sh TIER=ci): a project's own CI jobs that must run
-  self-hosted, pull requests' code included, each in a disposable runner container (ci_launcher.py).
-  A job on its label runs in that container, so it names no container or service containers and no
-  docker:// step (the container rule above doesn't apply to it). It is in one of the project's own
-  workflows (never a factory-*.yml), runs no agent, has explicit read-only permissions, checks out
-  without persisted credentials, and holds no secret and no job token.
+  self-hosted, pull requests' code included, on registered runners, each job in a fresh container of
+  its own. Its container has an image, no volumes and only the tier's options (CI_OPTIONS): its CPU,
+  memory and process caps, which it must set, and optionally its swap, its /dev/shm and a GPU; no
+  service containers, no docker:// step and no docker CLI (the container rule above, with the tier's
+  options in place of the factory's). It is in one of the project's own workflows (never a
+  factory-*.yml), runs no agent, has explicit read-only permissions (packages: read pulls a ghcr.io
+  image: the runner logs in with the job's token itself), checks out without persisted credentials,
+  and holds no secret and no job token.
 - Fixtures (design rule D2 rule 7): a factory workflow's job named `fixtures` is in the implement or
   revise workflow and runs on a GitHub-hosted runner with no agent, container, environment or
   outputs, permissions exactly contents: read, one checkout of the default branch without persisted
@@ -96,6 +100,9 @@ import sys
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import settings as factory_settings  # noqa: E402
+
 ACTION = "anthropics/claude-code-action@"
 HOSTED = {
     "ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
@@ -115,38 +122,20 @@ DEFAULT_BRANCH_REFS = {"${{ github.event.repository.default_branch }}", "main"}
 AGENT_INPUTS = {"claude_code_oauth_token", "github_token", "prompt", "claude_args", "settings", "allowed_bots",
                 "classify_inline_comments", "bot_name", "bot_id"}
 SETTINGS_INPUT = re.compile(r"^\$\{\{ env\.CHECKS \}\}/[\w.-]+\.settings\.json$")
-REMOVE_REMOTE = re.compile(r"^\s*git remote remove origin\s*$", re.M)
-TOOL_ARGS_SETTER = re.compile(r"FACTORY_TOOL_ARGS=\$\(tr '\\n' ' ' < \.github/factory/[\w-]+-tools\.args\)")
 TOOL_ARGS_FILE = re.compile(r"\.github/factory/([\w-]+-tools\.args)")
-EXPR = re.compile(r"\$\{\{.*?\}\}")
-HEADLESS = "SDLC headless mode: no person is present."
-# One directory level is allowed (the brief rewrite resumes from its own), never `..`.
-RESUME_FILE = re.compile(r"^\$\{\{ env\.CHECKS \}\}/(?:[\w-][\w.-]*/)?[\w.-]+\.jsonl$")
 PRINTABLE = re.compile(r"^[\x20-\x7e\t\n]*$")
-MODEL_ID = re.compile(r"^claude-[a-z0-9.-]+$")
-MODEL_INPUT = re.compile(r"^\$\{\{ inputs\.model(?: \|\| '(claude-[a-z0-9.-]+)')? \}\}$")
-# claude_args flags an agent step may set, with a check for each value (None: takes no value).
-# --model is checked separately (it depends on the workflow's inputs).
-FLAGS = {
-    "model": lambda v: True,
-    "json-schema": lambda v: True,
-    "mcp-config": lambda v: True,
-    "strict-mcp-config": None,
-    "setting-sources": lambda v: v in ("user", "user,project"),
-    "permission-mode": lambda v: v == "auto",
-    "permission-prompts": lambda v: v == "none",
-    "max-turns": lambda v: v.isdigit(),
-    "settings": lambda v: bool(SETTINGS_INPUT.match(v)),
-    # The headless declaration (process/headless-mode.md), verbatim.
-    "append-system-prompt": lambda v: v == HEADLESS,
-    # A literal advisor, or the one the workflow chose from its choice input.
-    "advisor": lambda v: v in ("opus", "fable", "${{ env.FACTORY_ADVISOR }}"),
-    "effort": lambda v: v in ("low", "medium", "high", "xhigh", "max"),
-    # Resume a saved session: only a file in the frozen checks directory.
-    "resume": lambda v: bool(RESUME_FILE.match(v)),
+EXPR = re.compile(r"\$\{\{.*?\}\}")
+# Headless runs (process/headless-mode.md): the flags every agent step needs, and the values these may take when
+# given. Other flags are the step's own.
+REQUIRED_FLAGS = ("--strict-mcp-config", "--setting-sources")
+FLAG_VALUES = {
+    "--permission-mode": {"auto"},
+    "--permission-prompts": {"none"},
+    "--setting-sources": {"user", "user,project"},
+    # The headless declaration, verbatim.
+    "--append-system-prompt": {"SDLC headless mode: no person is present."},
 }
 ENV_NAME = re.compile(r"TOKEN|^ANTHROPIC_|^CLAUDE_CODE_OAUTH|^FACTORY_TOOL_ARGS$|_PAT$|PRIVATE_KEY", re.I)
-DIRECT_CLAUDE = re.compile(r"@anthropic-ai/|claude-agent-sdk|(^|[\s;&|(/])claude(\s|$)", re.M)
 
 
 SERVICE_SLOTS = {f"FACTORY_SVC_{n}" for n in range(1, 5)}
@@ -158,7 +147,9 @@ PLANNING_WORKFLOWS = {"factory-plan.yml", "factory-spec.yml", "factory-revise-do
 # The planning stages' sandbox probe (D2 rule 5): proven in their tier and job setup, so it runs where they run.
 PLANNING_PROBES = {("factory-smoke.yml", "planning-sandbox")}
 PRODUCTION_WORKFLOW = "factory-gate.yml"
-PRODUCTION_JOBS = {"execute": "runner"}
+# Its one job on the production runner; CD's gates go through the broker there too, so no hosted job takes the
+# production environment.
+PRODUCTION_JOB = "execute"
 PRODUCTION_PERMISSIONS = {"actions": "read", "contents": "read", "issues": "read", "pull-requests": "read"}
 SECRET_REF = re.compile(r"secrets\.|secrets\[|toJSON\(\s*secrets", re.I)
 FIXTURES_JOB = "fixtures"
@@ -178,7 +169,7 @@ FIXTURE_VALUES = {
 
 LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Labels GitHub gives every self-hosted runner (matched without regard to case): never a hosted label. The same set is
-# in host/ci_launcher.py, and tests/test_runner_labels.py holds every copy to it.
+# in host/setup.sh and runner_audit.py, and tests/test_runner_labels.py holds every copy to it.
 SELF_HOSTED_DEFAULTS = {"self-hosted", "linux", "windows", "macos", "x64", "x86", "arm", "arm64"}
 WORKFLOW_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$")
 JOB_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
@@ -200,7 +191,7 @@ def configure(factory_dir):
     policy block. Returns the policy block's own violations."""
     global PLANNING_LABEL, PRODUCTION_LABEL, WRITER_ENVIRONMENT, PLANNING_ENVIRONMENT, PRODUCTION_ENVIRONMENT
     global FACTORY_LABELS, HOSTED_EXTRA, EXEMPTIONS, CI_LABEL
-    config = json.loads((pathlib.Path(factory_dir) / "factory.json").read_text())
+    config = factory_settings.load(pathlib.Path(factory_dir) / "factory.json")
     PLANNING_LABEL, PRODUCTION_LABEL = config["runners"]["planning"], config["runners"]["production"]
     FACTORY_LABELS = frozenset(v for k, v in config["runners"].items() if isinstance(v, str))
     CI_LABEL = config["runners"].get("ci") if isinstance(config["runners"].get("ci"), str) else None
@@ -262,7 +253,7 @@ def production_failures(workflow_name, name, job, is_agent_job):
     if workflow_name == PRODUCTION_WORKFLOW and is_agent_job:
         failures.append(f"{name}: {PRODUCTION_WORKFLOW} may not run an agent")
     if on_prod:
-        if workflow_name != PRODUCTION_WORKFLOW or PRODUCTION_JOBS.get(name) != "runner":
+        if workflow_name != PRODUCTION_WORKFLOW or name != PRODUCTION_JOB:
             failures.append(f"{name}: only {PRODUCTION_WORKFLOW}'s execute job may run on {PRODUCTION_LABEL} runners")
         if job.get("container") or job.get("services"):
             failures.append(f"{name}: the production job runs no container or service")
@@ -275,13 +266,9 @@ def production_failures(workflow_name, name, job, is_agent_job):
                 failures.append(f"{name}: the production job runs only plain run steps")
         if SECRET_REF.search(str(job)):
             failures.append(f"{name}: the production job references a secret")
-    if environment == PRODUCTION_ENVIRONMENT:
-        kind = PRODUCTION_JOBS.get(name) if workflow_name == PRODUCTION_WORKFLOW else None
-        if kind is None or (kind == "runner") != on_prod or (kind == "hosted" and not hosted(job.get("runs-on", []))):
-            failures.append(f"{name}: the {PRODUCTION_ENVIRONMENT} environment is for {PRODUCTION_WORKFLOW}'s gate jobs only")
-        if kind == "hosted" and (job.get("permissions") != {} or SECRET_REF.search(str(job))
-                                 or any("uses" in s for s in job.get("steps") or [])):
-            failures.append(f"{name}: the CD-gate job has no permissions, secrets or actions")
+    if environment == PRODUCTION_ENVIRONMENT and (workflow_name != PRODUCTION_WORKFLOW or name != PRODUCTION_JOB
+                                                  or not on_prod):
+        failures.append(f"{name}: the {PRODUCTION_ENVIRONMENT} environment is for {PRODUCTION_WORKFLOW}'s execute job only")
     return failures
 
 
@@ -302,17 +289,6 @@ def tier_failures(workflow_name, name, job, is_agent_job):
     if environment == PLANNING_ENVIRONMENT and not on_planning:
         failures.append(f"{name}: the {PLANNING_ENVIRONMENT} environment is for planning-tier jobs only")
     return failures
-
-
-OPEN_VERDICT = re.compile(r'sandbox_check\.py"?\s+agent\b[^\n|]*\sopen\b')
-
-
-def probe_network_failures(workflow_name, name, job):
-    """Only the planning stages' probe is judged by the planning tier's open internet (D3 rule 5)."""
-    if (workflow_name, name) in PLANNING_PROBES:
-        return []
-    return [f"{name}: only the planning stages' sandbox probe may be judged by the open internet (`open`)"
-            for step in job.get("steps") or [] if OPEN_VERDICT.search(str(step.get("run", "")))]
 
 
 def hosted(runs_on):
@@ -401,8 +377,6 @@ def container_failures(name, job):
     for step in job.get("steps") or []:
         if str(step.get("uses", "")).startswith("docker://"):
             failures.append(f"{name}: docker:// step off GitHub-hosted runners")
-        if re.search(r"(^|[\s;&|(])docker\s", str(step.get("run", "")), re.M):
-            failures.append(f"{name}: runs the docker CLI off GitHub-hosted runners")
     return failures
 
 
@@ -419,66 +393,27 @@ def claude_words(args):
     return words
 
 
-def model_failures(label, value, model_input):
-    """--model: a literal model ID, or the workflow's model input when it's a choice of model IDs."""
-    if MODEL_ID.match(value):
-        return []
-    match = MODEL_INPUT.match(value)
-    if not match:
-        return [f"{label}: --model must be a model ID or ${{{{ inputs.model }}}}: {value}"]
-    options = (model_input or {}).get("options") if isinstance(model_input, dict) else None
-    if (model_input or {}).get("type") != "choice" or not options or not all(MODEL_ID.match(str(o)) for o in options):
-        return [f"{label}: --model takes inputs.model, which must be a choice input of model IDs"]
-    return []
-
-
-def claude_args_failures(label, args, pinned, model_input):
-    """Parse claude_args like the action does (shell words, '--flag value'), refuse anything off the list."""
-    failures = []
+def claude_args_failures(label, args):
+    """The agent's tool policy and the flags every headless run needs, in claude_args."""
     if not PRINTABLE.match(args):
         return [f"{label}: claude_args has a character outside printable ASCII"]
     if "#" in args:
         return [f"{label}: '#' in claude_args (the action parses it as a shell comment)"]
+    failures = []
     if EXPR.findall(args).count("${{ env.FACTORY_TOOL_ARGS }}") != 1:
         failures.append(f"{label}: claude_args needs exactly one ${{{{ env.FACTORY_TOOL_ARGS }}}}")
     try:
         words = claude_words(args)
     except ValueError:
         return failures + [f"{label}: claude_args don't parse"]
-    seen = set()
-    i = 0
-    while i < len(words):
-        word = words[i]
-        i += 1
-        if word == "${{ env.FACTORY_TOOL_ARGS }}":
-            continue
-        if not word.startswith("--") or "=" in word:
-            failures.append(f"{label}: unexpected claude_args word: {word}")
-            continue
-        flag = word[2:]
-        if flag not in FLAGS:
-            failures.append(f"{label}: claude_args flag not allowed: --{flag}")
-            continue
-        if flag in seen:
-            failures.append(f"{label}: --{flag} given twice")
-        seen.add(flag)
-        check = FLAGS[flag]
-        if check is None:
-            continue
-        if i >= len(words) or words[i].startswith("--"):
-            failures.append(f"{label}: --{flag} has no value")
-            continue
-        value = words[i]
-        i += 1
-        if flag == "model":
-            failures += model_failures(label, value, model_input)
-        elif not check(value):
-            failures.append(f"{label}: --{flag} value not allowed: {value}")
-        if flag == "setting-sources" and "project" in value.split(",") and not pinned:
-            failures.append(f"{label}: loads project settings without a checkout pinned to the default branch")
-    for flag in ("strict-mcp-config", "setting-sources"):
-        if flag not in seen:
-            failures.append(f"{label}: no --{flag}")
+    failures += [f"{label}: no {flag}" for flag in REQUIRED_FLAGS if flag not in words]
+    failures += [f"{label}: {w.split('=')[0]} takes its value as the next word" for w in words
+                 if w.split("=")[0] in (*REQUIRED_FLAGS, *FLAG_VALUES) and "=" in w]
+    for flag, allowed in FLAG_VALUES.items():
+        for at in (i + 1 for i, w in enumerate(words) if w == flag):
+            value = words[at] if at < len(words) else ""
+            if value not in allowed:
+                failures.append(f"{label}: {flag} {value!r} isn't {' or '.join(sorted(allowed))}")
     return failures
 
 
@@ -497,37 +432,35 @@ def grants_bash(text):
     return False
 
 
-def tool_args_failures(name, setters, factory_dir):
-    """Read the *-tools.args files the job's setters name. Returns (failures, grants Bash)."""
+def tool_args_failures(name, steps, factory_dir):
+    """The *-tools.args files the steps that set FACTORY_TOOL_ARGS name. Returns (failures, grants Bash): with none
+    named, the agent gets every tool, Bash included."""
+    files = sorted({f for s in steps if "FACTORY_TOOL_ARGS=" in str(s.get("run", ""))
+                    for f in TOOL_ARGS_FILE.findall(str(s["run"]))})
+    if not files:
+        return [f"{name}: agent job sets FACTORY_TOOL_ARGS from no .github/factory/*-tools.args file"], True
     failures, bash = [], False
-    for file in sorted({f for s in setters for f in TOOL_ARGS_FILE.findall(str(s["run"]))}):
+    for file in files:
         path = factory_dir / file
         try:
-            text = path.read_text()
+            bash = grants_bash(path.read_text()) or bash
         except OSError:
             failures.append(f"{name}: tool policy {file} not found in {factory_dir}")
-            continue
-        if not PRINTABLE.match(text):
-            failures.append(f"{name}: tool policy {file} has a character outside printable ASCII")
-            continue
-        try:
-            bash = grants_bash(text) or bash
         except ValueError:
             failures.append(f"{name}: tool policy {file} doesn't parse")
     return failures, bash
 
 
 def checkout_failures(name, steps):
-    """Exactly one checkout, of this repository into the workspace, credentials not persisted.
-    Returns (failures, pinned to the default branch)."""
+    """Exactly one checkout, of this repository into the workspace, credentials not persisted."""
     checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
     if len(checkouts) != 1:
-        return [f"{name}: agent job needs exactly one checkout (has {len(checkouts)})"], False
+        return [f"{name}: agent job needs exactly one checkout (has {len(checkouts)})"]
     with_ = checkouts[0].get("with") or {}
     failures = [f"{name}: agent job checkout sets {k}" for k in ("repository", "path") if k in with_]
     if str(with_.get("persist-credentials", "")).strip().lower() != "false":
         failures.append(f"{name}: agent job checkout must set persist-credentials: false")
-    return failures, str(with_.get("ref", "")).strip() in DEFAULT_BRANCH_REFS
+    return failures
 
 
 def sandbox_failures(name, job, workflow_env, agent_steps):
@@ -560,7 +493,7 @@ def sandbox_failures(name, job, workflow_env, agent_steps):
     return failures
 
 
-def agent_failures(name, job, workflow_env, model_input, factory_dir, workflow_name=""):
+def agent_failures(name, job, workflow_env, factory_dir, workflow_name=""):
     failures = []
     steps = job.get("steps") or []
     perms = job.get("permissions")
@@ -568,20 +501,11 @@ def agent_failures(name, job, workflow_env, model_input, factory_dir, workflow_n
         failures.append(f"{name}: agent job needs an explicit permissions block")
     elif any(v not in ("read", "none") for v in perms.values()):
         failures.append(f"{name}: agent job grants a write permission")
-    checkout, pinned = checkout_failures(name, steps)
-    failures += checkout
-
-    setters = [s for s in steps if "FACTORY_TOOL_ARGS=" in str(s.get("run", ""))]
-    if not setters or any(len(re.findall(r"FACTORY_TOOL_ARGS=", str(s["run"])))
-                          != len(TOOL_ARGS_SETTER.findall(str(s["run"]))) for s in setters):
-        failures.append(f"{name}: FACTORY_TOOL_ARGS must be set only from .github/factory/*-tools.args")
-    policy, bash = tool_args_failures(name, setters, factory_dir)
+    failures += checkout_failures(name, steps)
+    policy, bash = tool_args_failures(name, steps, factory_dir)
     failures += policy
     agent_steps = [s for s in steps if str(s.get("uses", "")).startswith(ACTION)]
-    # The action writes the job token into origin's URL, where the agent can read it.
     first_agent = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith(ACTION))
-    if not any(REMOVE_REMOTE.search(str(s.get("run", ""))) for s in steps[:first_agent]):
-        failures.append(f"{name}: agent job must run `git remote remove origin` before the agent step")
     if bash:
         failures += sandbox_failures(name, job, workflow_env, agent_steps)
 
@@ -615,7 +539,7 @@ def agent_failures(name, job, workflow_env, model_input, factory_dir, workflow_n
             failures.append(f"{label}: github_token must be the job's own read-only token")
         if "settings" in with_ and not SETTINGS_INPUT.match(str(with_["settings"]).strip()):
             failures.append(f"{label}: settings must be a frozen file under ${{{{ env.CHECKS }}}}")
-        failures += claude_args_failures(label, str(with_.get("claude_args", "")), pinned, model_input)
+        failures += claude_args_failures(label, str(with_.get("claude_args", "")))
     return failures
 
 
@@ -670,13 +594,55 @@ def app_key_failures(name, job, workflow_env, is_agent_job):
 
 
 JOB_TOKEN_REF = re.compile(r"github\.token|secrets\.GITHUB_TOKEN|secrets\[\s*['\"]GITHUB_TOKEN", re.I)
+# A CI-tier job container's options, each a flag and its value: the caps (the first three required), and the host's
+# GPUs. A size is Docker's (a number and b, k, m or g).
+SIZE = r"[1-9][0-9]*[bkmg]"
+CI_OPTIONS = {
+    "--cpus": re.compile(r"[0-9]+(\.[0-9]+)?"),
+    "--memory": re.compile(SIZE),
+    "--pids-limit": re.compile(r"[1-9][0-9]*"),
+    "--memory-swap": re.compile(SIZE),
+    "--shm-size": re.compile(SIZE),
+    "--device": re.compile(r"nvidia\.com/gpu=(all|[0-9]{1,3}|GPU-[0-9A-Za-z-]{1,80})"),
+}
+CI_REQUIRED = ("--cpus", "--memory", "--pids-limit")
+
+
+def ci_container_failures(name, job):
+    """A CI-tier job's container: an image, no volumes, and only the tier's options, its caps among them."""
+    container = job.get("container")
+    if not isinstance(container, dict) or not str(container.get("image") or "").strip():
+        return [f"{name}: a CI-tier job runs in a container of its own, with an image (container.image)"]
+    failures = []
+    if container.get("volumes"):
+        failures.append(f"{name}: a CI-tier job's container mounts no volumes")
+    if container.get("credentials"):
+        failures.append(f"{name}: a CI-tier job's container has no credentials (the runner pulls a ghcr.io image with "
+                        "the job's own token, given packages: read)")
+    try:
+        tokens = shlex.split(str(container.get("options") or ""))
+    except ValueError:
+        return failures + [f"{name}: container options don't parse"]
+    seen = set()
+    while tokens:
+        flag, value = tokens[0], tokens[1] if len(tokens) > 1 else ""
+        tokens = tokens[2:]
+        if flag not in CI_OPTIONS or not CI_OPTIONS[flag].fullmatch(value):
+            failures.append(f"{name}: container option not allowed on the CI tier: {flag} {value}".rstrip())
+        elif flag in seen:
+            failures.append(f"{name}: container option given twice: {flag}")
+        seen.add(flag)
+    missing = [flag for flag in CI_REQUIRED if flag not in seen]
+    if missing:
+        failures.append(f"{name}: a CI-tier job's container sets its caps: {', '.join(missing)}")
+    return failures
 
 
 def ci_tier_failures(workflow_name, name, job, is_agent_job):
-    """The CI tier: a project's own CI jobs, pull requests' code included, each in a disposable runner container.
-    The job runs in that container: no container or services of its own (the runner image has no Docker), and
-    nothing for a pull request's code to take: no secret, no job token, read-only permissions, checkouts that keep
-    no credentials. (job: its steps expanded.)"""
+    """The CI tier: a project's own CI jobs, pull requests' code included, on registered runners, each job in a fresh
+    container of its own with its caps (ci_container_failures), no services or Docker, and nothing for a pull
+    request's code to take: no secret, no job token, read-only permissions, checkouts that keep no credentials.
+    (job: its steps expanded.)"""
     if not on_ci_tier(job):
         return []
     failures = []
@@ -684,9 +650,9 @@ def ci_tier_failures(workflow_name, name, job, is_agent_job):
         failures.append(f"{name}: only a project's own workflows run on the CI tier ({CI_LABEL})")
     if is_agent_job:
         failures.append(f"{name}: no agent job runs on the CI tier ({CI_LABEL})")
-    for key, what in (("container", "container"), ("services", "service containers")):
-        if job.get(key):
-            failures.append(f"{name}: a CI-tier job runs in its disposable runner, with no {what} of its own")
+    failures += ci_container_failures(name, job)
+    if job.get("services"):
+        failures.append(f"{name}: a CI-tier job runs no service containers")
     perms = job.get("permissions")
     if not isinstance(perms, dict) or any(v not in ("read", "none") for v in perms.values()):
         failures.append(f"{name}: a CI-tier job needs explicit read-only permissions")
@@ -695,7 +661,9 @@ def ci_tier_failures(workflow_name, name, job, is_agent_job):
         if uses.startswith("actions/checkout@") and (step.get("with") or {}).get("persist-credentials") is not False:
             failures.append(f"{name}: a CI-tier job's checkout sets persist-credentials: false")
         if uses.startswith("docker://"):
-            failures.append(f"{name}: a CI-tier job runs no docker:// step (its runner has no Docker)")
+            failures.append(f"{name}: a CI-tier job runs no docker:// step")
+        if re.search(r"(^|[\s;&|(])docker\s", str(step.get("run", "")), re.M):
+            failures.append(f"{name}: a CI-tier job runs no docker CLI")
     if SECRET_REF.search(str(job)) or JOB_TOKEN_REF.search(str(job)):
         failures.append(f"{name}: a CI-tier job runs pull requests' code, so it holds no secret and no job token")
     return failures
@@ -810,7 +778,7 @@ def condition_failures(path, workflow):
 
 
 def fixture_value_failures(factory_dir):
-    config = json.loads((pathlib.Path(factory_dir) / "factory.json").read_text())
+    config = factory_settings.load(pathlib.Path(factory_dir) / "factory.json")
     fixtures = config.get("fixtures") or {}
     failures = []
     for key, pattern in FIXTURE_VALUES.items():
@@ -849,12 +817,10 @@ def upload_failures(name, steps, is_agent_job):
     return failures
 
 
-def job_failures(name, job, workflow_env, model_input, factory_dir, workflow_name="", used_exemptions=None):
+def job_failures(name, job, workflow_env, factory_dir, workflow_name="", used_exemptions=None):
     # Every rule below reads the job with its local composite actions' steps in place.
     steps, failures = expand_steps(name, job.get("steps") or [])
     is_agent_job = any(str(s.get("uses", "")).startswith(ACTION) for s in job.get("steps") or [])
-    if is_agent_job and any(str(s.get("uses", "")).startswith("./") for s in job.get("steps") or []):
-        failures.append(f"{name}: an agent job runs no local action")
     job = {**job, "steps": steps}
     runs_on = job.get("runs-on", [])
     labels = [runs_on] if isinstance(runs_on, str) else runs_on if isinstance(runs_on, list) else []
@@ -873,16 +839,13 @@ def job_failures(name, job, workflow_env, model_input, factory_dir, workflow_nam
             print(f"::notice::{workflow_name}: {name}: runs on a self-hosted runner without the factory "
                   f"container (factory.json policy.self_hosted_exemptions: {reason})")
     elif reason is not None:
-        where = "on the CI tier's disposable runners" if on_ci_tier(job) else "hosted"
+        where = "on the CI tier" if on_ci_tier(job) else "hosted"
         failures.append(f"{name}: has an exemption from the container rule it doesn't need (it runs {where})")
     for step in steps:
         uses = str(step.get("uses", ""))
         if "claude" in uses.lower() and not uses.startswith(ACTION):
             failures.append(f"{name}: Claude action other than {ACTION}: {uses}")
-        if DIRECT_CLAUDE.search(str(step.get("run", ""))):
-            failures.append(f"{name} / {step.get('name', 'run')}: runs Claude Code outside the action")
     failures += tier_failures(workflow_name, name, job, is_agent_job)
-    failures += probe_network_failures(workflow_name, name, job)
     failures += production_failures(workflow_name, name, job, is_agent_job)
     failures += fixtures_failures(workflow_name, name, job, is_agent_job)
     failures += ci_tier_failures(workflow_name, name, job, is_agent_job)
@@ -891,7 +854,7 @@ def job_failures(name, job, workflow_env, model_input, factory_dir, workflow_nam
         # Headless mode: the run ends with the orchestrator's turn, so a background agent's work is lost.
         failures.append(f"{name}: agent job without CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: \"1\"")
     if is_agent_job:
-        failures += agent_failures(name, job, workflow_env, model_input, factory_dir, workflow_name)
+        failures += agent_failures(name, job, workflow_env, factory_dir, workflow_name)
     failures += oauth_failures(name, job, workflow_env, is_agent_job)
     failures += app_key_failures(name, job, workflow_env, is_agent_job)
     return failures
@@ -910,23 +873,21 @@ def main():
     for path in paths:
         workflow = yaml.safe_load(path.read_text()) or {}
         workflow_env = workflow.get("env") or {}
-        # YAML 1.1 reads a bare `on` key as the boolean True.
-        triggers = workflow.get("on") or workflow.get(True) or {}
-        dispatch = triggers.get("workflow_dispatch") if isinstance(triggers, dict) else None
-        model_input = ((dispatch or {}).get("inputs") or {}).get("model")
         for name, job in (workflow.get("jobs") or {}).items():
-            failures += [f"{path}: {f}" for f in job_failures(name, job, workflow_env, model_input, factory_dir,
-                                                               path.name, used)]
+            failures += [f"{path}: {f}" for f in job_failures(name, job, workflow_env, factory_dir, path.name, used)]
         failures += fixture_secret_failures(path, workflow)
         failures += condition_failures(path, workflow)
     failures += fixture_value_failures(factory_dir)
     # An exemption names a job that exists: the list stays exactly what it lets through.
     for workflow, job in sorted(set(EXEMPTIONS) - used):
         failures.append(f"factory.json policy.self_hosted_exemptions: {workflow} has no job {job}")
-    # claude_args wraps each result schema in single quotes: one apostrophe breaks every run of that stage.
+    # claude_args wraps each result schema in single quotes; agent_job.sh's `schema` writes an apostrophe as \u0027,
+    # so a schema may hold one. A schema that isn't JSON would still fail every run of its stage.
     for schema in sorted(factory_dir.glob("*.schema.json")):
-        if "'" in schema.read_text():
-            failures.append(f"{schema}: contains a single quote (claude_args wraps schemas in single quotes)")
+        try:
+            json.loads(schema.read_text())
+        except ValueError as e:
+            failures.append(f"{schema}: isn't JSON ({e})")
     # The services the planning stages may use: a malformed entry would fail every planning run.
     services_file = factory_dir / "services.json"
     if services_file.exists():

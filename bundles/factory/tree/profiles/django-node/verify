@@ -4,7 +4,7 @@
 # agent could have edited. Installed read-only at /opt/factory by agent_job.sh workspace, beside verify.conf
 # (python=<Django dir>, node=<stack.node>, database=<name>, test_settings=<module> and suite_minutes=<minutes>, from
 # factory.json's stack; deadline= and ceiling=, the job's own limits; and what `record` wrote before the agent started:
-# node_roots=, and each root's config pins and checks), `record`, python_names.py and the Python names it recorded.
+# node_roots=, and each root's checks).
 # Usage: verify [--print] [django [<test label>...]|migrations|<node root>...|probe ...]
 #   no area      django, migrations and every Node root
 #   django       manage.py test --settings=<test_settings> --noinput --parallel=1, through with-test-services; labels
@@ -16,15 +16,10 @@
 #                would. No downgrade: the pgvector migration's reverse drops the extension
 #   <root>       a Node root (a top-level directory with a pnpm-lock.yaml; `record` lists them): eslint, tsc --noEmit,
 #                vitest run and the production build (vite build, or next build with telemetry off), whichever the
-#                root's package.json has, with the config files recorded before the agent started
-#   probe        what an agent job needs works here: the test database through the project's own settings, the Node
-#                toolchain, every root's recorded Vite and Vitest config loading as Vite does, and the sys.path check
-#                (factory-smoke's implement-tools probe, in the sandbox); prints probe-ok when they do
+#                root's package.json has, each loading its own config as it does in CI
+#   probe        what an agent job needs works here: the test database through the project's own settings and the
+#                Node toolchain (factory-smoke's implement-tools probe, in the sandbox); prints probe-ok when they do
 #   --print      print the commands and run nothing (to run a narrower one, such as a single test)
-# manage.py puts its own directory first on sys.path, so a module there named like a standard-library or installed one
-# replaces it for the whole run. The django, migrations and probe areas first run `python_names.py check` against the
-# names agent_job.sh workspace recorded in this image before the agent started: the publish guard refuses the same
-# names in the run's commits, and this says so before a long run.
 # Deadline and ceiling. The agent step is stopped at its time limit, and the packaging step after it runs only if the
 # agent step ended in time, so a run that outlasts the step loses every commit the job made. agent_job.sh workspace
 # writes the latest stop time as deadline= (none when the job gave no step limit) and the Bash call's ceiling as
@@ -54,7 +49,6 @@ conf=$here/verify.conf
 # any root's key) is refused; a key it doesn't use is ignored, so a key a later release adds doesn't break this profile.
 dir_re='[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*'
 root_re='[A-Za-z0-9_-][A-Za-z0-9._-]*'
-cfg_re='((\.\./)*[A-Za-z0-9._-]+)?'
 mod_re='[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*'
 check_re='(eslint|tsc|vitest|vite|next)'
 dotted() { [[ /$1/ == */../* || /$1/ == */./* ]]; }
@@ -65,7 +59,6 @@ conf_line_ok() { # <line>
   if [[ $key == *:* ]]; then
     [[ ${key%%:*} =~ ^$root_re$ ]] || return 1
     case ${key#*:} in
-      eslint_config|vite_config|vitest_config|vitest_workspace) [[ $val =~ ^$cfg_re$ ]] ;;
       checks) [[ $val =~ ^($check_re( $check_re)*)?$ ]] ;;
       *) return 0 ;;
     esac
@@ -105,8 +98,6 @@ read -ra roots <<< "$(conf_value node_roots)"
 [ ${#roots[@]} -gt 0 ] || { echo "verify: no node_roots= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
 wrap=$here/with-test-services
 bin=node_modules/.bin
-record="/usr/local/bin/python3 -I $here/record"
-syspath="/usr/local/bin/python3 -I $here/python_names.py check $python_dir $here/python-names.json"
 
 areas=()
 labels=()
@@ -125,17 +116,6 @@ for a in "$@"; do
   esac
 done
 [ ${#areas[@]} -gt 0 ] || areas=(django migrations "${roots[@]}")
-
-# The pin of one Node tool in one root, as a command-line flag in $flag ("" when none was recorded). ESLint is pinned only
-# from the root's own directory: given --config, it reads the config's paths from the working directory rather than the
-# config's own.
-pin_flag() { # <root> <key>
-  local v
-  grep -q "^$1:$2=" "$conf" || { echo "verify: no $1:$2= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
-  v=$(sed -n "s/^$1:$2=//p" "$conf")
-  [[ $2 == eslint_config && $v == ../* ]] && v=
-  flag=${v:+ --config $v}
-}
 
 # The offline `next build` needs every name the project's code requires at module load (a CMS project ID, an API
 # token), and a project's values live in untracked env files a job doesn't have, so the build would fail on every job.
@@ -166,20 +146,20 @@ build_env() { # <root>
 # and a large app's build with source maps outgrew it (about 2 GB, on a GitHub-hosted runner). The heap is a
 # limit, not a reservation; the strict tier's slice cap (STRICT_MEMORY_MAX) still bounds every job together.
 root_command() { # <root>
-  local r=$1 c checks tools="" steps="" flag=""
+  local r=$1 c checks steps=""
   grep -q "^$r:checks=" "$conf" || { echo "verify: no $r:checks= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
   checks=$(sed -n "s/^$r:checks=//p" "$conf")
   for c in $checks; do
     case $c in
-      eslint) pin_flag "$r" eslint_config; tools+=" eslint"; steps+=" && $bin/eslint .$flag" ;;
+      eslint) steps+=" && $bin/eslint ." ;;
       tsc) steps+=" && $bin/tsc --noEmit" ;;
-      vitest) pin_flag "$r" vitest_config; tools+=" vitest"; steps+=" && $bin/vitest run$flag" ;;
-      vite) pin_flag "$r" vite_config; tools+=" vite"; steps+=" && NODE_OPTIONS=--max-old-space-size=4096 $bin/vite build$flag" ;;
+      vitest) steps+=" && $bin/vitest run" ;;
+      vite) steps+=" && NODE_OPTIONS=--max-old-space-size=4096 $bin/vite build" ;;
       next) steps+=" && $(build_env "$r")NEXT_TELEMETRY_DISABLED=1 $bin/next build" ;;
     esac
   done
   [ -n "$steps" ] || { echo "verify: $r has no check to run (no eslint, typescript, vitest or build in its package.json)" >&2; exit 2; }
-  printf '%s' "${tools:+$record check $r $conf$tools && }cd $r$steps"
+  printf '%s' "cd $r$steps"
 }
 
 # The fresh databases for migrations: one per alias in the test settings' DATABASES (with POSTGRES_DB overridden, so the
@@ -221,14 +201,11 @@ command_for() {
   case "$1" in
     django)
       # exec: the run is the `timeout` process itself, so a signal to verify can be handed to it.
-      printf '%s' "$syspath && exec timeout -k 30 ${django_cap:-REFUSED} $wrap bash -c 'cd $python_dir && python manage.py test --settings=$test_settings --noinput --parallel=1${labels[*]:+ ${labels[*]}}'" ;;
+      printf '%s' "exec timeout -k 30 ${django_cap:-REFUSED} $wrap bash -c 'cd $python_dir && python manage.py test --settings=$test_settings --noinput --parallel=1${labels[*]:+ ${labels[*]}}'" ;;
     migrations)
-      printf '%s' "$syspath && $wrap bash -c $(printf %q "$(migrations_script)")" ;;
+      printf '%s' "$wrap bash -c $(printf %q "$(migrations_script)")" ;;
     probe)
-      printf '%s' "$syspath && $wrap bash -c 'cd $python_dir && python manage.py migrate --plan --settings=$test_settings > /dev/null && echo db-ok' && (cd $node_dir && $bin/tsc --version)"
-      local r
-      for r in "${roots[@]}"; do printf ' && %s' "$record load $r $conf"; done
-      printf ' && echo probe-ok' ;;
+      printf '%s' "$wrap bash -c 'cd $python_dir && python manage.py migrate --plan --settings=$test_settings > /dev/null && echo db-ok' && (cd $node_dir && $bin/tsc --version) && echo probe-ok" ;;
     *) root_command "$1" ;;
   esac
 }

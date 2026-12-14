@@ -591,3 +591,115 @@ changes:
       backend doesn't hold, and restore from the source, or list in
       post-operation, a file off disk it doesn't hold; match CLAUDE.md in the post-file-write filter and
       drop any CLAUDE.md transform done elsewhere at initialize.
+
+  - id: "0027"
+    date: "2026-12-14"
+    title: "The factory's gate-request workflow goes, and the migration deletes its rendered copy"
+    type: other
+    changelog_ref: "2026-12-14: The factory imported from the incubator (14576f0..b2fcca4): the v4 work, the CI tier's registered runners, and the migration's contract changes [contract-change]"
+    notes: >
+      Non-optional for a project with the factory bundle. A production gate's
+      request is now built once, in the gate run CD approves, so
+      templates/factory-gate-request.yml left the bundle. §2.1a removes it with
+      the other tree files the bundle dropped: ed25519.py, python_names.py,
+      node_configs.py, mask_probe.sh, host/ci_launcher.py, host/setup-ci.sh,
+      host/ci-runner.Dockerfile and their tests. The rendered
+      .github/workflows/factory-gate-request.yml isn't a tree file: migrate
+      deletes it before it renders (sdlc-migrate, Render after the copy), since
+      render refuses a factory-*.yml with no template. A factory-held marker
+      that names it re-runs into a dispatch that fails; CD's
+      factory:gate-retry asks for the gate again.
+
+  - id: "0028"
+    date: "2026-12-14"
+    title: "factory.json's cd block goes"
+    type: other
+    changelog_ref: "2026-12-14: The factory imported from the incubator (14576f0..b2fcca4): the v4 work, the CI tier's registered runners, and the migration's contract changes [contract-change]"
+    notes: >
+      Non-optional for a project with the factory bundle. CD is whoever the
+      repository lets push, so no setting names CD, and render refuses a
+      factory.json setting no template uses. factory.json is a seed, so migrate
+      never edits it: render's refusal is a migration finding, and § After
+      migrating lists the step for CD, who deletes the cd block in the
+      migration's PR.
+
+  - id: "0029"
+    date: "2026-12-14"
+    title: "services.json's header key goes"
+    type: other
+    changelog_ref: "2026-12-14: The factory imported from the incubator (14576f0..b2fcca4): the v4 work, the CI tier's registered runners, and the migration's contract changes [contract-change]"
+    notes: >
+      Non-optional for a project with the factory bundle. services.py refuses
+      an MCP entry's header key ("unknown fields ['header']"), which nothing
+      read. services.json is a seed, so migrate lists the step for CD (§ After
+      migrating), who deletes the key from each entry in the migration's PR.
+
+  - id: "0030"
+    date: "2026-12-14"
+    title: "The seeded CODEOWNERS test is replaced"
+    type: other
+    changelog_ref: "2026-12-14: The factory imported from the incubator (14576f0..b2fcca4): the v4 work, the CI tier's registered runners, and the migration's contract changes [contract-change]"
+    notes: >
+      Non-optional for a project with the factory bundle. The publish guard
+      reads no CODEOWNERS now, and its CODEOWNERS functions are gone
+      (codeowners_patterns, protected, owner_on_github, profile_build_files).
+      A project's seeded .github/factory/tests/test_codeowners.py that calls
+      one fails. It's a seed, so migrate lists the step for CD (§ After
+      migrating, The seeded paths test): replace it with the bundle's seed,
+      which checks the project's paths against the guard
+      (implement_guard.refused), and carry the project's own path lists into
+      it, in the migration's PR.
+
+  - id: "0031"
+    date: "2026-12-14"
+    title: "The CI tier runs registered runners"
+    type: other
+    changelog_ref: "2026-12-14: The CI tier runs registered runners, each job in a container of its own [contract-change]"
+    notes: >
+      Non-optional for a project whose CI tier ran the launcher (its
+      host/host.conf sets CI_APP_CLIENT_ID, or its workflows run a job on
+      runners.ci). The migration's PR fails the workflow policy until each job
+      on the tier has a container: an image the project's image workflow
+      publishes to GHCR, its caps as options, and packages: read. After the
+      merge, CD runs the tier's setup with a registration token
+      (TIER=ci, .github/factory/host/reg-token). Setup removes the launcher and
+      registers the runners. After one real job, CD removes the
+      registration App's key and images and deletes the App. Then the runner
+      audit's expected state is taken again. process/factory.md § After
+      migrating, The CI tier, has the steps; migrate puts them in its report.
+
+  - id: "0032"
+    date: "2026-12-14"
+    title: "The general tier, once per organization"
+    type: other
+    changelog_ref: "2026-12-14: The factory imported from the incubator (14576f0..b2fcca4): the v4 work, the CI tier's registered runners, and the migration's contract changes [contract-change]"
+    notes: >
+      Non-optional, once per organization. factory-smoke's general and
+      general-replies jobs run on runners.general and
+      runners.general_replies (defaults.json: factory-general,
+      factory-general-replies), so smoke waits on them until the shared host
+      runs the general tier. Before the migration's PR merges, so smoke can run
+      once it does, the shared
+      host's own repository takes the release's host/ and defaults.json, and
+      CD runs TIER=general setup there with a registration token (TIER_OWNER
+      on its first run) and adds its runners to the runner audit's expected
+      state (process/factory.md Enablement step 8, The general tier). An
+      organization that already runs it does nothing.
+
+  - id: "0033"
+    date: "2026-12-14"
+    title: "The factory-broker bundle's receipts are unsigned and it keeps no approver list"
+    type: other
+    changelog_ref: "2026-12-14: The factory-broker bundle's receipts are unsigned, it keeps no approver list, and it reads a gate's request from the execute job [contract-change]"
+    notes: >
+      For a project with the factory-broker bundle (a pilot). The broker
+      signs nothing and checks no approver list, and it needs the factory
+      bundle's gates.py from the same release. Both files are the project's,
+      so migrate lists the step for CD (process/factory-broker.md § After
+      migrating), who deletes .github/factory/production/receipt.pub and the
+      approvers key in production/config.json in the migration's PR. After
+      the merge, CD
+      re-runs setup-production.sh, which deletes the host's receipt signing
+      key and the installed ed25519.py and receipt.pub, before the next gate
+      (the digest moved). The ledger keeps its records: no new baseline.
+      process/factory-broker.md § After migrating has the steps.

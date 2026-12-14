@@ -6,33 +6,92 @@
 #                         and print its commit
 #   check <branch> <head> <code|doc>
 #                         fetch <branch>, refuse it unless it is still at <head>, and refuse any path
-#                         it changes since its merge base with HEAD (the default branch) that main's
-#                         CODEOWNERS owns or that is agent or gate configuration; doc also refuses
-#                         anything outside the document stages' paths. Anyone with write access can
-#                         push to a factory branch, and the job loads its agent configuration and runs
-#                         its dependency manifests (the publish guard refused those paths in every
-#                         factory commit, so a factory branch has none). Prints nothing on success.
+#                         it changes since its merge base with HEAD (the default branch) that the
+#                         publish guard refuses in a factory commit (implement_guard.refused); doc also
+#                         refuses anything outside the document stages' paths. A run on the branch
+#                         publishes only what that guard accepts, so it starts from the same rules.
+#                         Prints the merge base on success.
 #   switch <head>         detach at <head> with HEAD's agent configuration, CODEOWNERS and services list
 #                         (services.py and services.json, which the stage's MCP step runs from the
 #                         working tree) laid over the branch's older copy and hidden from git: the run
 #                         has current skills, path rules and services, and nothing of them can be
 #                         committed (tracked copies are skip-worktree, new files excluded)
 #   push <branch> <base>  (writer job) fast-forward <branch> from <base> to $RUNNER_TEMP/out/head
-#                         with GH_TOKEN, refusing if the branch moved since the run started
-# check and switch run in an agent job before its agent, from the frozen copy in $CHECKS; check reads
-# CODEOWNERS from the workspace, so it runs before switch.
+#                         with GH_TOKEN, refusing if the branch moved since the run started; a branch
+#                         already at that head (the job re-run after its push) is left as it is
+#   onto <branch> <base> <default-branch> <bundle>
+#                         (writer job, a new branch, after the guard accepted $RUNNER_TEMP/out/head on <base>)
+#                         print the base the branch is published on. GitHub judges a new branch's workflow
+#                         files against the default branch, so a workflow that changed there during the run
+#                         reads as one this branch undoes, which the App (no workflows permission) can't
+#                         push. Then the commits are replayed onto the default branch's tip (fetched with
+#                         READ_TOKEN), keeping each one's author, committer and message, so the same commits
+#                         on the same tip replay to the same SHAs. Otherwise <base> is printed and nothing
+#                         changes. A branch that already exists is this run's push when the commits replayed
+#                         onto the commit below its own reproduce it (a re-run after the push, even once the
+#                         tip has moved on), and anything else is printed <base>, for create to refuse.
+#                         On a move: the replayed commits are bundled to <bundle> (beside the run's own, so the
+#                         guard finds what the job handed over with it), the
+#                         checkout is detached at the new base (the writer's checkout is always the base its
+#                         commits sit on), and the first pass's refs/factory/head and $RUNNER_TEMP/out are
+#                         cleared, for the guard to check the commits again there. Exit 3: they don't replay
+#                         cleanly (a conflict, or a commit the default branch already made), and the
+#                         checkout is left as it was. Where both sides only added lines at the same place in the
+#                         changelog or the catalog (each run's entry at the changelog's top, its row at the catalog's
+#                         end), the replay keeps both (keep-both): that is no conflict.
+#   create <branch>       (writer job) push $RUNNER_TEMP/out/head as the new branch <branch> with GH_TOKEN; a
+#                         branch already at that head (the job re-run after its push) is left as it is, and
+#                         one anywhere else is another run's, refused
+#   keep-both <first> <base> <main> <replayed>
+#                         (git's merge driver, set by onto's replay for the changelog and the catalog only) merge a
+#                         file the default branch (<main>) and a replayed commit both changed, from <base>: where
+#                         both only added lines at the same place, both are kept whole, <first>'s (main or replayed)
+#                         above; a line either side changed or removed there is a conflict (exit 1). The result is
+#                         written to <main>
+# check and switch run in an agent job before its agent, from the frozen copy in $CHECKS, check first.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 cmd=${1:-}
 if [ $# -gt 0 ]; then shift; fi
 
-fetch() {
+# git with hooks and fsmonitor off, as the guards run it.
+g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+
+# git with READ_TOKEN sent as a header, never stored.
+authed() {
   local auth
   auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$READ_TOKEN" | base64 -w0)"
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="$auth" git fetch -q origin "refs/heads/$1"
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="$auth" "$@"
+}
+
+# fetch <branch> [depth]: print its commit.
+fetch() {
+  authed git fetch -q ${2:+--depth="$2"} origin "refs/heads/$1"
   git rev-parse FETCH_HEAD
   rm -f .git/FETCH_HEAD
+}
+
+# replay <tree> <from> <to>: cherry-pick from..to onto the worktree <tree>'s HEAD, one commit at a time, each with
+# its own committer (the runner has no identity; the author and message come with the pick), and print the new head.
+# Fails on a conflict, and on a commit that comes out empty (the default branch already made it).
+# Two runs that both add a changelog entry, or a catalog row, add them at the same place, which git calls a conflict.
+# keep-both merges those two files instead: the run's entry above the default branch's in the changelog (newest
+# first), its row after the default branch's in the catalog (in the order they merge). It is set on these
+# cherry-picks alone, through an attributes file beside the tree, so the repository's own merges are as they were.
+replay() {
+  local tree=$1 attrs="${1%/*}/attributes" c
+  printf '%s\n' "/ops/sdlc/process/sdlc_changelog.md merge=factory-newest-first" \
+    "/docs/_index.md merge=factory-appended" > "$attrs"
+  for c in $(g rev-list --reverse "$2..$3"); do
+    GIT_COMMITTER_NAME=$(g log -1 --format=%cn "$c") GIT_COMMITTER_EMAIL=$(g log -1 --format=%ce "$c") \
+      GIT_COMMITTER_DATE=$(g log -1 --date=raw --format=%cd "$c") \
+      g -C "$tree" -c commit.gpgSign=false -c core.attributesFile="$attrs" \
+        -c merge.factory-newest-first.driver="bash '$here/factory_branch.sh' keep-both replayed %O %A %B" \
+        -c merge.factory-appended.driver="bash '$here/factory_branch.sh' keep-both main %O %A %B" \
+        cherry-pick --allow-empty "$c" >&2 || return 1
+  done
+  g -C "$tree" rev-parse HEAD
 }
 
 case "$cmd" in
@@ -42,20 +101,22 @@ case "$cmd" in
 
   check)
     branch=$1 head=$2 kind=$3
-    case "$kind" in code|doc) ;; *) echo "::error::unknown branch kind $kind"; exit 1 ;; esac
+    # Its one line of output is the merge base, which a caller keeps, so anything else goes to stderr.
+    case "$kind" in code|doc) ;; *) echo "::error::unknown branch kind $kind" >&2; exit 1 ;; esac
     fetched=$(fetch "$branch")
-    [ "$fetched" = "$head" ] || { echo "::error::$branch is at $fetched, not $head (pushed to since this run started); re-run"; exit 1; }
+    [ "$fetched" = "$head" ] || { echo "::error::$branch is at $fetched, not $head (pushed to since this run started); re-run" >&2; exit 1; }
     merge_base=$(git merge-base HEAD "$head")
     if git diff --name-only "$merge_base" "$head" | python3 -I -c '
 import sys; sys.path.insert(0, sys.argv[1]); import implement_guard as g
-patterns = g.codeowners_patterns(open(".github/CODEOWNERS").read())
-bad = [p for p in sys.stdin.read().split() if g.agent_config(p) or g.protected(p, patterns)
+infrastructure = g.fallback_paths()
+bad = [p for p in sys.stdin.read().split() if g.refused(p, infrastructure)
        or (sys.argv[2] == "doc" and not p.startswith(g.DOC_STAGE_PATHS))]
 if bad:
-    print("\n".join(bad))
+    print("\n".join(bad), file=sys.stderr)
 sys.exit(1 if bad else 0)' "$here" "$kind"; then :; else
-      echo "::error::$branch changes paths this stage may not (above); not using it"; exit 1
+      echo "::error::$branch changes paths this stage may not (above); not using it" >&2; exit 1
     fi
+    echo "$merge_base"
     ;;
 
   switch)
@@ -71,13 +132,104 @@ sys.exit(1 if bad else 0)' "$here" "$kind"; then :; else
   push)
     branch=$1 base=$2
     remote="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+    head=$(cat "$RUNNER_TEMP/out/head")
     now=$(git ls-remote "$remote" "refs/heads/$branch" | cut -f1)
+    if [ "$now" = "$head" ]; then echo "$branch is already at $head"; exit 0; fi
     [ "$now" = "$base" ] || { echo "::error::$branch moved since this run started ($base -> $now); not pushing"; exit 1; }
-    git -c core.hooksPath=/dev/null push --quiet "$remote" "$(cat "$RUNNER_TEMP/out/head"):refs/heads/$branch"
+    git -c core.hooksPath=/dev/null push --quiet "$remote" "$head:refs/heads/$branch"
+    ;;
+
+  onto)
+    branch=$1 base=$2 default=$3 bundle=$4
+    case "$bundle" in /*) ;; *) bundle="$PWD/$bundle" ;; esac
+    # Its one line of output is the base, which the caller checks the commits on, so anything else goes to stderr.
+    head=$(cat "$RUNNER_TEMP/out/head")
+    work="$RUNNER_TEMP/onto"
+    now=$(authed git ls-remote origin "refs/heads/$branch" | cut -f1)
+    if [ -z "$now" ]; then
+      # The tip alone (the checkout is one commit deep): replaying needs only its tree.
+      onto=$(fetch "$default" 1)
+      # Only a workflow change needs the move: any other change on the default branch is the PR's to merge, as
+      # it always was, so a file both changed (the changelog, the catalog) never costs the run.
+      if [ "$onto" = "$base" ] || g diff --quiet "$base" "$onto" -- .github/workflows; then echo "$base"; exit 0; fi
+    elif [ "$now" = "$head" ]; then
+      echo "$base"; exit 0
+    else
+      # This run's earlier push sits on the commit just below its own commits; anything else is another run's.
+      n=$(g rev-list --count "$base..$head")
+      fetch "$branch" $((n + 1)) > /dev/null
+      onto=$(g rev-parse -q --verify "$now~$n^{commit}") || { echo "$base"; exit 0; }
+    fi
+    rm -rf "$work"
+    mkdir -p "$work"
+    g worktree add -q --detach "$work/tree" "$onto" >&2
+    if replayed=$(replay "$work/tree" "$base" "$head"); then :; else replayed=""; fi
+    if [ -n "$replayed" ] && { [ -z "$now" ] || [ "$replayed" = "$now" ]; }; then
+      g -C "$work/tree" bundle create -q "$bundle" "$onto..HEAD"
+    fi
+    g worktree remove --force "$work/tree"
+    if [ -z "$replayed" ] && [ -z "$now" ]; then
+      echo "::error::the default branch changed what this run touched since it started (a workflow changed there too, so the commits had to move onto it, and they don't replay onto $onto); re-run. The commits are in this run's bundle artifact." >&2
+      exit 3
+    fi
+    if [ -n "$now" ] && [ "$replayed" != "$now" ]; then echo "$base"; exit 0; fi
+    g checkout -q --detach "$onto"
+    g update-ref -d refs/factory/head 2> /dev/null || true
+    rm -rf "$RUNNER_TEMP/out"
+    echo "$onto"
+    ;;
+
+  create)
+    branch=$1
+    remote="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+    head=$(cat "$RUNNER_TEMP/out/head")
+    now=$(git ls-remote "$remote" "refs/heads/$branch" | cut -f1)
+    if [ -n "$now" ] && [ "$now" != "$head" ]; then
+      echo "::error::$branch already exists (an open factory PR?); close it and delete the branch, then re-run"; exit 1
+    fi
+    [ -n "$now" ] || git -c core.hooksPath=/dev/null push --quiet "$remote" "$head:refs/heads/$branch"
+    ;;
+
+  keep-both)
+    # git's diff3 merge leaves each place both sides changed whole, as one hunk, and its base part is empty where both
+    # only added lines there. Its markers are 40 characters long, and a file with a line that starts like one is a
+    # conflict, so no line is misread as one.
+    python3 -I -c '
+import subprocess, sys
+first, base, main, replayed = sys.argv[1:]
+size = 40
+marks = tuple(c * size for c in (b"<", b"|", b"=", b">"))
+for path in (base, main, replayed):
+    with open(path, "rb") as f:
+        if any(line.startswith(marks) for line in f):
+            sys.exit(1)
+merged = subprocess.run(["git", "merge-file", "-p", "-q", "--diff3", f"--marker-size={size}", main, base, replayed],
+                        capture_output=True)
+if merged.returncode > 127:
+    sys.exit(1)
+out, hunk = [], None
+for line in merged.stdout.splitlines(keepends=True):
+    if line.startswith(marks[0]):
+        hunk, side = {"main": [], "base": [], "replayed": []}, "main"
+    elif hunk is None:
+        out.append(line)
+    elif line.startswith(marks[1]):
+        side = "base"
+    elif line.startswith(marks[2]):
+        side = "replayed"
+    elif line.startswith(marks[3]):
+        if hunk["base"]:
+            sys.exit(1)
+        out += hunk[first] + hunk["replayed" if first == "main" else "main"]
+        hunk = None
+    else:
+        hunk[side].append(line)
+with open(main, "wb") as f:
+    f.write(b"".join(out))' "$@"
     ;;
 
   *)
-    echo "usage: factory_branch.sh fetch|check|switch|push ..." >&2
+    echo "usage: factory_branch.sh fetch|check|switch|push|onto|create|keep-both ..." >&2
     exit 2
     ;;
 esac

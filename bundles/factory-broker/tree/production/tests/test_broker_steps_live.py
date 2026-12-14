@@ -5,7 +5,6 @@ units still runs, naming it, and never removes a live step's directory; and a st
 unit is gone (or, past the kill margin, keeps its directory and leaves the refusal to the next command)."""
 
 import fcntl
-import json
 import pathlib
 import shutil
 import subprocess
@@ -90,7 +89,7 @@ class LiveBase(unittest.TestCase):
 
     def baseline(self):
         self.live = []
-        self.assertEqual(fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, self.env.svc_factory(),
+        self.assertEqual(fo.cmd_baseline(self.cfg, self.env.cat, "n", False, self.env.svc_factory(),
                                          fakes.Console()), 0)
         self.live = [f"{UNIT} (active)"]
 
@@ -114,13 +113,13 @@ class RefusalTest(LiveBase):
         with fo.broker_lock(0, steps_dir=self.steps):
             self.assertFalse(self.step_dir.exists())  # once it is gone, its directory is a stale one
 
-    def test_a_gate_is_a_signed_refusal_and_nothing_starts(self):
+    def test_a_gate_is_a_refusal_and_nothing_starts(self):
         self.baseline()
-        routes, _ = fakes.gate_routes(self.env)
+        routes, request = fakes.gate_routes(self.env)
         gh = fo.GitHub(self.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
-        signed = fo.serve_one(self.cfg, gates, self.env.cat, json.dumps({"run_id": 55, "pr": 7, "token": TOKEN}),
-                              self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh))
-        receipt = gates.verify_receipt(self.env.public, signed)
+        reply = fo.serve_one(self.cfg, gates, self.env.cat, fakes.serve_line(request),
+                             svc_factory=lambda cfg, token: self.env.services(gh))
+        receipt = gates.receipt_of(reply)
         self.assertEqual(receipt["status"], "refused")
         self.assertNamesTheUnit(receipt["reason"])
         self.assertNotIn("minutes at most", receipt["reason"])  # it isn't a lock that was held too long
@@ -130,16 +129,16 @@ class RefusalTest(LiveBase):
         fo.ledger_append(self.cfg["ledger"], {"event": "start", "run": "r9", "repo": self.cfg["repo"], "pr": 7, "issue": 3,
                                               "gate": "G1", "attempt": 1, "digest": "d" * 64, "github_run": 5})
         with self.assertRaises(fo.StepsLive) as cm:
-            fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "looked", lock_wait_s=0)
+            fo.cmd_resolve(self.cfg, "r9", "looked", lock_wait_s=0)
         self.assertNamesTheUnit(str(cm.exception))
         self.assertEqual(fo.unfinished(fo.ledger_entries(self.cfg["ledger"])), ["r9"])
         self.live = []
-        self.assertEqual(fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "looked", lock_wait_s=0), 0)
+        self.assertEqual(fo.cmd_resolve(self.cfg, "r9", "looked", lock_wait_s=0), 0)
 
     def test_every_command_that_runs_steps_refuses(self):
         svc = self.env.svc_factory()
         calls = {
-            "baseline": lambda: fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, svc, fakes.Console()),
+            "baseline": lambda: fo.cmd_baseline(self.cfg, self.env.cat, "n", False, svc, fakes.Console()),
             "health": lambda: fo.cmd_health(self.cfg, self.env.cat, svc, fakes.Console(), clock=self.env.clock,
                                             stamp=self.env.tmp / "stamp"),
             "diagnose": lambda: fo.cmd_diagnose(self.cfg, self.env.cat, "host-check", svc, fakes.Console()),
@@ -149,7 +148,7 @@ class RefusalTest(LiveBase):
             with self.subTest(name), self.assertRaises(fo.Refused) as cm:
                 call()
             self.assertNamesTheUnit(str(cm.exception))
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, svc)
+        issues, line = fo.drift_check(self.cfg, self.env.cat, svc)
         self.assertIsNone(issues)
         self.assertNamesTheUnit(line)
         self.assertEqual(self.env.sandbox.runs, [])

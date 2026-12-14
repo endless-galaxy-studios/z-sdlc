@@ -224,7 +224,10 @@ class Signals(unittest.TestCase):
                 f"repos/{REPO}/issues/21/comments": [comment(
                     80, APP, "2026-10-15T10:00:00Z",
                     "<!-- factory-revise: 1 -->\n\n**Revision 1 of 3:** x\n\n### What you asked for\n\n"
-                    "1. **Fix X**: Done. ok\n2. **Fix Y**: Declined. out of scope\n3. **Fix Z**: Needs your call. which?\n")],
+                    "1. **Fix X**: Done. ok\n2. **Fix Y**: Declined. out of scope\n3. **Fix Z**: Needs your call. which?\n"),
+                    comment(82, APP, "2026-10-15T11:00:00Z",
+                            "<!-- factory-revise: 4 -->\n\n**Revision 4, past the usual 3:** y\n\n### What you asked for\n\n"
+                            "1. **Fix W**: Done. ok\n")],
                 f"repos/{REPO}/issues/24/comments": [comment(81, CD, "2026-10-14T09:00:00Z", "Wrong approach; plan the cache first.")]}
         for p in pulls:
             data[f"repos/{REPO}/pulls/{p['number']}"] = p
@@ -234,13 +237,15 @@ class Signals(unittest.TestCase):
         rejected, = [s for s in kinds(digest, "pr-outcome") if s["pr"] == 24]
         self.assertEqual((rejected["text"], rejected["stage"], rejected["issue"]), ("Wrong approach; plan the cache first.", "plan", 7))
         merged, = [s for s in kinds(digest, "pr-outcome") if s["pr"] == 21]
-        self.assertEqual((merged["cost"], merged["turns"], merged["revisions"], merged["changes_requested"]), (4.2, 30, 1, 1))
+        self.assertEqual((merged["cost"], merged["turns"], merged["revisions"], merged["changes_requested"]), (4.2, 30, 2, 1))
         review, = kinds(digest, "review")
         self.assertEqual((review["id"], review["inline_comments"], review["state"]), ("review:70", 1, "changes_requested"))
         self.assertIn("[a.py] here", review["text"])
-        revision, = kinds(digest, "revision")
+        revision, past = kinds(digest, "revision")
         self.assertEqual(revision["answers"], {"done": 1, "declined": 1, "needs_your_call": 1})
         self.assertEqual(revision["text"], "out of scope\nwhich?")
+        # A revision past the limit still runs (CD, 2026-12-13); the signal says it was over.
+        self.assertEqual((revision["past_limit"], past["revision"], past["past_limit"]), (False, 4, True))
 
     def test_follow_ups_reactions_failures_commits(self):
         data = {

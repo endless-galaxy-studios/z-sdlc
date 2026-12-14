@@ -37,7 +37,170 @@ Each entry contains:
 
 ---
 
-## 2026-12-14: The CI tier runs registered runners, each job in a container of its own
+## 2026-12-14: The factory imported from the incubator (b2fcca4..c8a8971): the import's fixes handed back
+
+**Origin:** The incubator took the files z-sdlc changed after its import at `b2fcca4` in its PR #222, merged by CD.
+
+**Changes made:**
+
+1. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to the incubator's merge of #222,
+   `c8a8971`. Every bundle file is in sync, and no bundle code or seed changed.
+   - The incubator took the guard fix and the two test fixes in the entry below, with z-sdlc's `factory.md` and runbook.
+   - The proof passed in the incubator and in an empty project, with nothing left for the incubator.
+
+**Rationale:** The incubator's next factory change builds on these fixes instead of reading them as conflicts.
+
+---
+
+## 2026-12-14: An Approval Brief that still holds the template's placeholders is unwritten, and a migration's seed edits are CD's
+
+**Origin:** A dry run of the pilot project's migration to this release, after the import above. The pilot's own
+workflows passed the policy, its CI-tier jobs included. With z-sdlc's current plan, spec and lite-plan templates in
+place, the imported guard took an unwritten Approval Brief for a written one. A review of the import's contract
+entries found they had migrate edit seed files, which it never does.
+
+**What happened:**
+- z-sdlc's templates open the brief with a summary line of placeholders (`**[deliverable ID] plan, for your
+  approval:** [...]`), then the guidance quote.
+- The guard skipped only blank and quote lines at the brief's start, so it read that summary line as written.
+- The incubator's own templates are older, without the line, so its tests never saw it.
+- An agent that never wrote the brief would have published the template as the PR description.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/implement_guard.py`:** `approval_brief` counts a line as written only when it's not a
+   heading, a quote or the Review line, and holds no placeholder (square brackets not followed by a link's `(`).
+2. **`bundles/factory/tree/tests/test_implement_guard.py`:** the case of a brief in the current templates' shape, so
+   a project whose templates are older still tests it. The handback to the incubator carries both files.
+3. **`skeleton/contract_changes.yaml` 0028 to 0030 and 0033:** the seed edits are CD's steps, which migrate lists from
+   § After migrating. Migrate never edits a seed (contract 0019).
+4. **`process/factory.md`:** Enablement step 2 sets `improve.cron` in `factory.json` over the default.
+5. **`process/factory-runbook.md` § 6:** `improve.cron`'s default is `defaults.json`'s.
+
+**Rationale:** A guard that passes the template's own text checks nothing. The seeds are the project's, so every
+change to one goes through CD, as § After migrating already said of the seeded test.
+
+---
+
+## 2026-12-14: The factory imported from the incubator (14576f0..b2fcca4): the v4 work, the CI tier's registered runners, and the migration's contract changes [contract-change]
+
+**Origin:** The design for v4.0.0 (its § Build, step 4: one import at the end). The incubator merged its factory PRs
+from #158 to #221. The last of them, #221, merged by CD, took the pilot project's CI tier change, merged with the
+incubator's own, and z-sdlc's copies of its factory docs and stage skills.
+
+**What happened:**
+- The import brought the code behind the 2026-12-13 and 2026-12-14 entries below:
+  - the general tier, the stage registry, markers and text checks, and who counts as CD;
+  - `factory:stop` and `factory:pause` and the start listener, and carrying on unfinished work;
+  - the revision limit, the audits' cuts, the writer jobs and the gate request built once;
+  - the pause hook, and the proof's drawn pointer.
+- Two fixes from the incubator's own runs have no entry of their own:
+  - A stage that opens a new branch replays its commits onto the default branch's tip when a workflow changed
+    there during the run (the incubator's #215). GitHub refuses the App a new branch whose workflow files differ
+    from the default branch's.
+  - A replayed branch keeps both sides' changelog entries and catalog rows (#220).
+- The bundle code: 21 files added, 96 changed and 12 removed.
+- Four film files had changed on both sides. The incubator's #217 holds z-sdlc's change, so they were taken from
+  the incubator.
+- The proof passed in the incubator and in an empty project, once two of the incubator's tests stopped reading files
+  only it has.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`:** imported.
+   - Added: `defaults.json`, `settings.py`, `people.py`, `markers.py`, `halt.py`, `unfinished.py`, `stages.json`,
+     `stages.py`, `pause_hook.py`, `pause_watch.sh`, and the templates `factory-start.yml`, `factory-pause-stop.yml`
+     and `factory-merged.yml`, with their tests.
+   - Removed: `ed25519.py`, `python_names.py`, `node_configs.py`, `mask_probe.sh`, `templates/factory-gate-request.yml`,
+     `host/ci_launcher.py`, `host/setup-ci.sh` and `host/ci-runner.Dockerfile`, with their tests.
+   - Fixed here, found by the proof's empty project, and handed back to the incubator:
+     - `tests/test_unfinished.py` writes its own empty production catalog instead of copying the incubator's
+       `production/ops.json`, which no other project has.
+     - `tests/test_implement_guard.py` reads the SDLC's plan and spec templates only where `ops/sdlc/templates/`
+       exists.
+2. **Seeds:**
+   - `factory.json` keeps only what `defaults.json` doesn't hold. The runner labels other than `runners.ci`, the
+     environments, the models, the limits other than `command_minutes`, and the improve schedule now come from the
+     defaults. Each value the seed dropped was the default's.
+   - `tests/test_codeowners.py` matches the incubator's: the project's paths against the publish guard, which reads
+     no CODEOWNERS. Its path lists are generic.
+   - `host/host.conf`'s header says setup runs from its checkout.
+3. **`process/factory.md`:** What the bundle installs and Names say `factory.json` is merged over `defaults.json`.
+4. **`.claude/skills/zsdlc-import-factory/`:** `import.json` records `b2fcca4`, and gains `defaults`, naming
+   `factory.json`'s defaults file. A setting that file holds needs no place in the seed, and the incubator may leave
+   it out. The script reads it, `SKILL.md` says so, and `tests/test_import_factory.py` has its case.
+5. **`tests/test_factory_runner_labels.py`:** the code's copy of GitHub's runner labels is `workflow_policy.py`'s,
+   since the launcher is gone.
+6. **`skeleton/contract_changes.yaml`, 0027 to 0033:**
+   - 0027: migrate deletes a leftover rendered `factory-gate-request.yml`, which render refuses.
+   - 0028: CD deletes `factory.json`'s `cd` block, which render refuses.
+   - 0029: CD deletes `services.json`'s `header` key, which `services.py` refuses.
+   - 0030: CD replaces the seeded `tests/test_codeowners.py`, whose CODEOWNERS functions are gone.
+   - 0031: the CI tier's move to registered runners (the entry below).
+   - 0032: the general tier, once per organization, which smoke's general jobs need.
+   - 0033: the `factory-broker` bundle's one-time cleanup (the entry below).
+
+7. **`skills/sdlc-migrate/SKILL.md`, Render after the copy:** before the render, migrate deletes each generated file
+   whose template §2.1a just removed. It's the bundle's output, and the factory's render refuses a workflow with no
+   template (contract 0027).
+8. **`process/factory.md` § After migrating:** two new items. One is the general tier, once per organization. The
+   other is the settings nothing reads: `factory.json`'s `cd` block and `services.json`'s `header`, which CD deletes
+   in the migration's PR, since migrate never edits a seed.
+
+**Project action:**
+- The migration deletes the leftover rendered workflow itself (0027).
+- The seed edits are CD's, in the migration's PR, from the report's list (0028 to 0030, and 0033 with the broker).
+- CD sets up the general tier once per organization (0032), and a project with a CI tier makes the move (0031).
+- § After migrating lists the rest: the operations digest, the action pins and smoke, and the runner version.
+
+**Rationale:** One import for the whole v4 design, as its § Build planned. Each part was proven in the incubator, and
+the pilot proved the CI tier. The proof checks the whole together.
+
+---
+
+## 2026-12-14: The factory-broker bundle's receipts are unsigned, it keeps no approver list, and it reads a gate's request from the execute job [contract-change]
+
+**Origin:** The factory's own broker in the incubator dropped signed receipts and the approver list (its PR #185), and
+a production gate's request is now built once, in the gate run CD approves (its PR #192). The `factory-broker` bundle
+calls the factory's `gates.py`, which this release's import changes, so it changes with it.
+
+**Changes made:**
+
+1. **`bundles/factory-broker/tree/production/factory_op.py`:**
+   - Signing is gone: the `pubkey` command, the key, the OpenSSL guard, and `check`'s key and signature checks.
+     Receipts, baselines, gate states and torn-line notes go into the ledger unsigned. Only root writes the ledger.
+   - The approver list is gone from the config's checks, from provenance and from the release PR's check. The
+     production environment's required reviewers decide who approves, and the release branch's ruleset decides who
+     merges.
+   - The broker reads a gate's request identity from the execute job's line (`gates.identity`), and requires the
+     run's title to be `factory-gate #<pr>`. A refusal names the request only once the run checks out.
+   - A ledger written by a broker that signed still reads: each record counts as it stands, and the release head
+     and recorded state carry over.
+2. **`bundles/factory-broker/tree/host/setup-production.sh`:** no `ed25519.py`, `receipt.pub`, key or OpenSSL. It
+   deletes the installed copies and the host's `receipt.key`, as the incubator's setup does.
+3. **`bundles/factory-broker/tree/production/tests/`:** 18 signature, OpenSSL and approver tests go, and 2 come in
+   for unsigned records and the request's identity. 665 pass against this release's factory code.
+4. **`bundles/factory-broker/seed/production/config.json`:** no `approvers`.
+5. **`process/factory-broker.md`:**
+   - It requires `gates.py` and the request client, not `ed25519.py`.
+   - § What a gate run sends is new.
+   - The ledger's records and a refusal are unsigned.
+   - Enablement drops committing the public key.
+   - § After migrating has the one-time cleanup.
+6. **`process/factory.md` D4 rules 13 and 17, and `process/production-gates.md` § With a Release Branch:** no signed
+   receipt or signed results, and no broker that follows the release branch.
+
+**Project action:** a project with the bundle, once, in the migration's PR: delete `production/receipt.pub` and
+`approvers` in `production/config.json` (contract 0033). After the merge, re-run `setup-production.sh` before the
+next gate. **Check:** `sudo factory-op check` prints `"ok": true`.
+
+**Rationale:** The bundle's broker must take the factory's `gates.py` from the same release, which no longer signs
+or parses a run's title. Its approver list and signatures duplicated what GitHub's environment reviewers, the
+release branch's ruleset and a root-only ledger already decide.
+
+---
+
+## 2026-12-14: The CI tier runs registered runners, each job in a container of its own [contract-change]
 
 **Origin:** CD approved replacing the CI tier's launcher (the second external review's S1, 2026-12-14). The CI tier's
 only workload is the pilot project's browser suites, which the incubator doesn't have, so the change was built and
@@ -93,7 +256,9 @@ The bundle code comes with the next import from the incubator. The pilot's chang
 since the last import, goes to the incubator first.
 
 **Project action:** a project with a CI tier makes the move in § After migrating before its migration's PR can pass
-the workflow policy.
+the workflow policy. This release's `host/setup.sh` hasn't run on a host yet. It is the incubator's setup, which runs
+from its checkout, merged with the pilot's CI block. The pilot's own version ran on its CI host, so the first CI-tier
+setup from this release is the merged version's first run: read its output against § After migrating's step 3.
 
 **Rationale:** The launcher's App key could change every runner group in the organization, and its code and checks
 outweighed what one tier gained from a fresh runner per job. Registered runners are what the other tiers already run,

@@ -26,7 +26,7 @@ OPERATIONS = {
 
 
 def catalog(**fields):
-    return gates.load_catalog(json.dumps({"version": 1, "release_gates": True, "operations": OPERATIONS, **fields}))
+    return gates.load_catalog(json.dumps({"release_gates": True, "operations": OPERATIONS, **fields}))
 
 
 def plan(gate_body):
@@ -137,7 +137,7 @@ class CatalogDeclarations(unittest.TestCase):
     def test_a_rollback_only_operation_can_t_be_the_wait(self):
         ops = {**OPERATIONS, "undo-wait": {"kind": "read", "summary": "x", "timeout_s": 60, "rollback_only": True}}
         with self.assertRaisesRegex(gates.Invalid, "release_wait must name a read operation"):
-            gates.load_catalog(json.dumps({"version": 1, "operations": ops, "release_wait": "undo-wait"}))
+            gates.load_catalog(json.dumps({"operations": ops, "release_wait": "undo-wait"}))
 
 
 class GateShapes(unittest.TestCase):
@@ -154,7 +154,7 @@ class GateShapes(unittest.TestCase):
         self.assertEqual(gates.check_plan(plan(RELEASE), catalog()), [])
         for declared in (None, False):
             with self.subTest(release_gates=declared):
-                text = {"version": 1, "operations": OPERATIONS}
+                text = {"operations": OPERATIONS}
                 if declared is not None:
                     text["release_gates"] = declared
                 errors = gates.check_plan(plan(RELEASE), gates.load_catalog(json.dumps(text)))

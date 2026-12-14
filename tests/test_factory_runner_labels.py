@@ -9,12 +9,12 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-def launcher_labels():
-    tree = ast.parse((ROOT / "bundles/factory/tree/host/ci_launcher.py").read_text())
+def code_labels():
+    tree = ast.parse((ROOT / "bundles/factory/tree/workflow_policy.py").read_text())
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "SELF_HOSTED_DEFAULTS" for t in node.targets):
             return ast.literal_eval(node.value)
-    raise AssertionError("ci_launcher.py has no SELF_HOSTED_DEFAULTS")
+    raise AssertionError("workflow_policy.py has no SELF_HOSTED_DEFAULTS")
 
 
 def documented_labels():
@@ -27,8 +27,8 @@ def documented_labels():
 
 class RunnerLabels(unittest.TestCase):
     def test_the_docs_name_the_labels_the_code_treats_as_githubs(self):
-        self.assertTrue(launcher_labels())
-        self.assertEqual(documented_labels(), launcher_labels())
+        self.assertTrue(code_labels())
+        self.assertEqual(documented_labels(), code_labels())
 
 
 if __name__ == "__main__":

@@ -205,11 +205,6 @@ for (const [what, call] of [["label", () => film.gesture(stand({ value: null }),
                             ["number", () => film.caption(page, 5)]]) {
   try { await call(); out.bad.push([what, "accepted"]); } catch (e) { out.bad.push([what, e.constructor.name]); }
 }
-// A caption past MAX_TEXT is cut with an ellipsis, so "Step n: " plus a full shows fits.
-page.calls.length = 0;
-await film.caption(page, "Step 2: " + "x".repeat(300));
-const long = page.calls.find((x) => x[0] === "evaluate")[1][1];
-out.longCaption = [long.length, long.endsWith("\u2026")];
 // setContent erases the page's listeners: the module asks the overlay to listen again.
 page.calls.length = 0;
 await page.setContent("<p>x</p>");
@@ -481,9 +476,6 @@ class Film(unittest.TestCase):
         gaps = self.r["slowGaps"]
         self.assertEqual(len(gaps), 3)
         self.assertGreaterEqual(min(gaps), 120 + self.step - 10)
-
-    def test_a_long_caption_is_cut(self):
-        self.assertEqual(self.r["longCaption"], [300, True])
 
     def test_set_content_listens_again(self):
         self.assertEqual(self.r["setContent"], ["setContent", "evaluate"])

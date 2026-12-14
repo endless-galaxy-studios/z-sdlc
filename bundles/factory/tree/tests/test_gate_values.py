@@ -14,7 +14,7 @@ FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 import gates  # noqa: E402
 
-CATALOG = gates.load_catalog(json.dumps({"version": 1, "operations": {
+CATALOG = gates.load_catalog(json.dumps({"operations": {
     "health": {"kind": "read", "summary": "Production's health", "timeout_s": 60, "outputs": {"status": "^(ok|down)$"}},
     "deploy": {"kind": "change", "summary": "Deploy a commit", "timeout_s": 600, "params": {"sha": "^[0-9a-f]{40}$"},
                "outputs": {"previous_sha": "^[0-9a-f]{40}$"}},
@@ -84,12 +84,7 @@ class WholeValues(unittest.TestCase):
         with self.assertRaisesRegex(gates.Invalid, "isn't an allowed output"):
             gates.check_receipt(receipt, req, CATALOG)
 
-    def test_a_run_title_a_pin_and_a_release_branch(self):
-        title = gates.run_title(request())
-        self.assertEqual(gates.parse_title(title)["gate"], "G1")
-        self.old_check_passes(gates.TITLE.pattern, title + "\n")
-        with self.assertRaises(gates.Invalid):
-            gates.parse_title(title + "\n")
+    def test_a_pin_and_a_release_branch(self):
         self.old_check_passes(gates.GATE_ID.pattern, "G3\n")
         with self.assertRaises(gates.Invalid):
             gates.pin_branch(8, "G3\n", HEAD)

@@ -6,22 +6,20 @@
 #   full, part of a split reusing an approved spec -> the plan from that spec, for the part's scope
 # A spec or plan run that finds the deliverable must split writes a split record and the parts' catalog
 # rows instead and returns status split (branch factory/<n>-split, stage split). Merging that PR files the
-# parts (factory-advance.yml -> factory-split.yml).
+# parts (factory-advance.yml -> factory-merged.yml -> factory-split.yml).
 # The agent runs on the planning tier (design rule D3: read-only production data, open internet); a
-# publish job opens the PR; a report job comments and labels. Merging a spec PR starts the plan run,
-# and merging a plan PR starts execution (factory-advance.yml). A question for CD stops the run; the
+# writer job opens the PR, then comments and labels. Merging a spec PR starts the plan run,
+# and merging a plan PR starts execution (factory-advance.yml -> factory-merged.yml). A question for CD stops the run; the
 # reply restarts this stage, which resumes the saved session (discovery keeps its context).
 # Stage contract: .github/factory/README.md.
 name: factory-plan
-run-name: "factory-plan #${{ github.event.issue.number || inputs.issue_number }}"
+run-name: "factory-plan #${{ inputs.issue_number }}"
 
 on:
-  issues:
-    types: [labeled]
   workflow_dispatch:
     inputs:
       issue_number:
-        description: Issue to plan (triage and factory-resume dispatch this)
+        description: Issue to plan (factory-start, triage and factory-resume dispatch this)
         type: number
         required: true
       model:
@@ -46,33 +44,88 @@ on:
 
 permissions: {}
 
-# One factory run per issue at a time; unrelated label events, and labels set by a bot (the
-# factory App's start workflows), get their own group.
+# One factory run per issue at a time.
 concurrency:
-  group: >-
-    ${{ (github.event_name == 'workflow_dispatch' ||
-         (github.event.label.name == 'factory:ready-to-plan' && github.event.sender.type != 'Bot'))
-        && format('factory-issue-{0}', github.event.issue.number || inputs.issue_number)
-        || github.run_id }}
+  group: factory-issue-${{ inputs.issue_number }}
 
 env:
-  ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+  ISSUE_NUMBER: ${{ inputs.issue_number }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
   # The agent steps' time limit (CD, 2026-10-11: a full-tier plan ran past 2 hours). The plan job's
-  # timeout-minutes can't read env: keep it above this plus the brief rewrite.
+  # timeout-minutes can't read env: keep it above this.
   AGENT_MINUTES: "%{limits.agent_minutes}"
 
 jobs:
+  # Every start is a dispatch, and comes here first, never on an agent runner: CD's label goes through
+  # factory-start.yml, which checks it's CD's. A start for an issue under `factory:stop` or `factory:pause` is held
+  # (halt.py), as this run, to be re-run when CD lifts it: a halt that arrived after factory-start looked holds it
+  # here. The stage runs only on go.
+  start:
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Only the fallback, if the App token can't be made.
+      issues: write
+    outputs:
+      go: ${{ steps.start.outputs.go }}
+    steps:
+      # halt.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # A failed read fails the job: whether to hold isn't known.
+      - name: Is the issue halted
+        id: halt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          code=0
+          label=$(python3 -I .github/factory/halt.py halted "$ISSUE_NUMBER") || code=$?
+          case $code in 0) echo "halted=$label" >> "$GITHUB_OUTPUT" ;; 1) echo "halted=" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
+
+      # Issues only, scoped to this repository: the held marker shows as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        if: steps.halt.outputs.halted != ''
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+
+      # Held as this run: lifting the halt re-runs it, with its inputs.
+      - name: Start or hold
+        id: start
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          HALTED: ${{ steps.halt.outputs.halted }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HALTED" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 -I .github/factory/halt.py hold "$ISSUE_NUMBER" factory-plan.yml "$ISSUE_NUMBER" "$RUN_ID"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "Held: #$ISSUE_NUMBER is under $HALTED." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # The deliverable ID, reserved by a bot comment on the issue (no push to main): the highest of the
   # catalog's Next ID, its rows, and every earlier reservation, plus one. One claim at a time across
   # the repository. A restart reuses the issue's existing reservation.
   claim:
-    # A label starts planning only when a person adds it: triage and resume set it as the factory
-    # App, which (unlike GITHUB_TOKEN) starts workflows, and they dispatch anyway.
+    # Only once the start job says go: a start that isn't held.
+    needs: start
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'factory:ready-to-plan' && github.event.issue.state == 'open' &&
-       github.event.sender.type != 'Bot')
+      !cancelled() && needs.start.outputs.go == 'true'
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}
@@ -142,10 +195,13 @@ jobs:
           TIER: ${{ inputs.tier || 'auto' }}
         run: |
           set -euo pipefail
-          bot='select(.user.type == "Bot" and (.user.id == %{app.user_id} or .user.login == "github-actions[bot]"))'
-          tier=$(gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --paginate \
-                 --jq ".[] | $bot | .body | capture(\"\\\\A(<!-- [^\\\\n]*-->\\\\n)*<!-- factory-triage: (?<m>\\\\{[^<>]*\\\\}) -->\")? | .m | fromjson | .tier // empty" | tail -1)
-          [ "$TIER" = auto ] || tier=$TIER
+          tier=$TIER
+          # auto: the tier from the latest triage decision (an explicit tier needs no lookup).
+          if [ "$tier" = auto ]; then
+            bot='select(.user.type == "Bot" and (.user.id == %{app.user_id} or .user.login == "github-actions[bot]"))'
+            tier=$(gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --paginate \
+                   --jq ".[] | $bot | .body | capture(\"\\\\A(<!-- [^\\\\n]*-->\\\\n)*<!-- factory-triage: (?<m>\\\\{[^<>]*\\\\}) -->\")? | .m | fromjson | .tier // empty" | tail -1)
+          fi
           spec=""
           case "$tier" in
             lite) mode=lite; stage=plan ;;
@@ -171,12 +227,15 @@ jobs:
 
   plan:
     needs: claim
+    # A status function: without one GitHub adds success(), which reads every job before this one.
+    if: >-
+      !cancelled() && needs.claim.result == 'success'
     # The planning tier (design rule D3): its own runners, user and firewall exception.
     runs-on: [self-hosted, %{runners.planning}]
     # The read-only database password; only the default branch may use this environment.
     environment: %{environments.planning}
-    # Above AGENT_MINUTES plus the brief rewrite (20) and the steps around them.
-    timeout-minutes: %{limits.agent_minutes+45}
+    # Above AGENT_MINUTES plus the steps around the agent.
+    timeout-minutes: %{limits.agent_minutes+30}
     # Read-only: the agent job can read the repo, the issue and earlier runs' artifacts, and write nothing.
     permissions:
       contents: read
@@ -193,12 +252,11 @@ jobs:
         --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
         --security-opt systempaths=unconfined
     outputs:
-      result: ${{ steps.shorten.outputs.structured_output || steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
-      # The base the agent's commits sit on (the package step measures it), which publish checks them from.
+      result: ${{ steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
+      # The base the agent's commits sit on (the package step measures it), which the writer job checks them from.
       base: ${{ steps.package.outputs.base || steps.prepare.outputs.base }}
       prepared: ${{ steps.prepare.outcome }}
       packaged: ${{ steps.package.outcome }}
-      status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
       # Cost, turns and models for the PR's agent record.
       stats: ${{ steps.stats.outputs.stats }}
@@ -325,14 +383,14 @@ jobs:
           fi
           hygiene="Commit the document, the catalog and any SDLC hygiene (discipline parking-lot entries in ops/sdlc/disciplines/, knowledge YAML corrections in ops/sdlc/knowledge/, the changelog ops/sdlc/process/sdlc_changelog.md) locally when it is ready for approval; this stage may change nothing else. agent-context-map.yaml, the rest of ops/sdlc/ in .github/CODEOWNERS, .claude/ and everything else there are CD's (the publish job refuses them): put those notes in the result's deferred or notes fields."
           budget="Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps. With 20 minutes left, start nothing new: commit what is done and stop with status needs-input and one question saying what is done and what is left. The factory keeps your session and your work tree, and CD's reply resumes both."
-          brief="The result's brief is the PR description CD approves: fill it from the document's Approval Brief (written per ops/sdlc/process/writing-for-cd.md and the plan variant of ops/sdlc/templates/pr_description_template.md), never from the document body, which stays the agents' contract. Put the FACTS scores in orchestrator.facts when the skill produces them."
+          brief="The PR description CD approves is the document's Approval Brief as you commit it (a split's, its split record): the factory publishes that section word for word, so write it per ops/sdlc/process/writing-for-cd.md and the plan variant of ops/sdlc/templates/pr_description_template.md, and return no copy of it. Put the FACTS scores in orchestrator.facts when the skill produces them."
           idline="Deliverable ID: $DELIVERABLE, reserved by the factory. Use it in step 0 instead of reading Next ID, and set the catalog's Next ID past it if it is lower. Link the catalog row to issue #$ISSUE_NUMBER."
           if [[ $DELIVERABLE =~ ^D[0-9]+[a-z]$ ]]; then
             # A part of a split: its row exists; it never splits again.
             idline="$idline This deliverable is a part of a split: its catalog row already exists, and its row and the split record in docs/current_work/planning/ give its scope. Plan only that scope. A part can't split again: if it is still too big, stop with status needs-input and say so."
             splitline=""
           else
-            splitline="If the deliverable must split (the Feasibility Gate shows it is several deliverables, or the plan would need an eighth phase), follow sdlc-plan § Splitting a Deliverable instead of writing the plan: write the split record and the parts' catalog rows (IDs ${DELIVERABLE}a, ${DELIVERABLE}b, ..., with Depends on, and the parent row depending on its parts), commit them, and stop with status split, the split record as the document and the parts in parts exactly as its table lists them. A full-tier part reuses an approved spec only if one covers its scope. Never return rescope for a split; leave parts empty for every other status."
+            splitline="If the deliverable must split (the Feasibility Gate shows it is several deliverables, or the plan would need an eighth phase), follow sdlc-plan § Splitting a Deliverable instead of writing the plan: write the split record and the parts' catalog rows (IDs ${DELIVERABLE}a, ${DELIVERABLE}b, ..., with Depends on, and the parent row depending on its parts), commit them, and stop with status split and the split record as the document: its parts table is what CD approves. A full-tier part reuses an approved spec only if one covers its scope. Never return rescope for a split."
           fi
           case "$MODE" in
             lite) prompt="/sdlc-lite-plan Plan GitHub issue #$ISSUE_NUMBER for the factory. The issue, its comments and the triage decision are in $ctx.
@@ -430,7 +488,7 @@ jobs:
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/planning-sandbox.settings.json
           prompt: |
-            CD has replied on issue #${{ env.ISSUE_NUMBER }}. The updated thread is in ${{ env.FACTORY_ISSUE_CONTEXT }}. ${{ env.FACTORY_RESUME_TREE }} Read the new comments, then continue the ${{ env.STAGE }} from where you stopped, with the same deliverable ID (${{ env.DELIVERABLE }}). Commit only the document, the catalog and SDLC hygiene (parking lots, knowledge YAMLs, the SDLC changelog); other framework notes go in deferred or notes. Fill the result's brief from the document's Approval Brief, per ops/sdlc/templates/pr_description_template.md (plan variant).
+            CD has replied on issue #${{ env.ISSUE_NUMBER }}. The updated thread is in ${{ env.FACTORY_ISSUE_CONTEXT }}. ${{ env.FACTORY_RESUME_TREE }} Read the new comments, then continue the ${{ env.STAGE }} from where you stopped, with the same deliverable ID (${{ env.DELIVERABLE }}). Commit only the document, the catalog and SDLC hygiene (parking lots, knowledge YAMLs, the SDLC changelog); other framework notes go in deferred or notes. The document's Approval Brief as committed is the PR description CD approves: the factory publishes it word for word.
             ${{ env.FACTORY_BUDGET }}
           claude_args: >-
             --model ${{ inputs.model || '%{models.plan.default}' }}
@@ -446,77 +504,6 @@ jobs:
             --permission-mode auto --permission-prompts none
             --max-turns 300
 
-      # The publish guard refuses a brief over its word limit (CD wants reviewable PRs). Check it here,
-      # with the guard copied before the agent ran, and if it's over, resume the session to rewrite only
-      # the brief, instead of losing the run. This check and the rewrite only help: if either fails, the
-      # agent's own result is packaged and the publish guard, which is authoritative, decides.
-      - name: Check the brief against the publish limits
-        id: briefcheck
-        if: steps.fresh.outcome == 'success' || steps.resumed.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        env:
-          RESULT: ${{ steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
-          SESSION: ${{ steps.resumed.outputs.session_id || steps.fresh.outputs.session_id }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$RESULT" > "$RUNNER_TEMP/brief-check.json"
-          reason=$(python3 -I -c '
-          import json, sys
-          sys.path.insert(0, sys.argv[1])
-          import implement_guard as g
-          r = json.load(open(sys.argv[2]))
-          if r.get("status") not in ("awaiting-approval", "escalated") or sys.argv[3] not in g.DOC_STAGES:
-              sys.exit(0)
-          try:
-              g.check_brief(r.get("brief"), sys.argv[3])
-          except g.Refused as e:
-              print(e)
-          ' "$CHECKS" "$RUNNER_TEMP/brief-check.json" "$STAGE")
-          if [ -n "$reason" ] && [ -n "$SESSION" ]; then
-            # A resumed session continues beside the file it resumed from; a fresh one is under HOME.
-            f="$CHECKS/$SESSION.jsonl"
-            [ -s "$f" ] || f=$(find /github/home -name "$SESSION.jsonl" -path '*/projects/*' 2> /dev/null | head -1)
-            if [ -n "$f" ]; then
-              # Its own directory: the rewrite's session continues there, apart from the planning session.
-              install -d -m 700 "$CHECKS/brief"
-              cp "$f" "$CHECKS/brief/session.jsonl"
-              { echo "fix=yes"; echo "reason=$reason"; } >> "$GITHUB_OUTPUT"
-              echo "Brief over the limit, rewriting: $reason" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-
-      - name: Shorten the brief
-        id: shorten
-        if: steps.briefcheck.outputs.fix == 'yes'
-        continue-on-error: true
-        timeout-minutes: 20
-        # No MCP servers: rewriting the brief needs none, and the services' credential slots (FACTORY_SVC_n) aren't
-        # in this step's env, which a config naming them would need.
-        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
-          allowed_bots: github-actions
-          classify_inline_comments: "false"
-          bot_name: %{app.login}
-          bot_id: "%{app.user_id}"
-          settings: ${{ env.CHECKS }}/planning-sandbox.settings.json
-          prompt: |
-            The factory's publish check refused your result: ${{ steps.briefcheck.outputs.reason }}. Return the same result again, unchanged except for the brief: rewrite the brief to fit ops/sdlc/templates/pr_description_template.md (plan variant), about 450 words, never more than 900, in plain language, keeping every decision, risk and review-focus point CD needs. Change no files and make no commits.
-          claude_args: >-
-            --model ${{ inputs.model || '%{models.plan.default}' }}
-            --resume ${{ env.CHECKS }}/brief/session.jsonl
-            --effort medium
-            --settings ${{ env.CHECKS }}/planning-sandbox.settings.json
-            ${{ env.FACTORY_TOOL_ARGS }}
-            --setting-sources user,project
-            --append-system-prompt "SDLC headless mode: no person is present."
-            --json-schema '${{ env.FACTORY_PLAN_SCHEMA }}'
-            --strict-mcp-config
-            --permission-mode auto --permission-prompts none
-            --max-turns 20
-
       - name: Package the plan
         id: package
         if: steps.fresh.outcome == 'success' || steps.resumed.outcome == 'success'
@@ -524,7 +511,7 @@ jobs:
         env:
           BASE: ${{ steps.prepare.outputs.base }}
           MAIN: ${{ steps.prepare.outputs.main }}
-          RESULT: ${{ steps.shorten.outputs.structured_output || steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
+          RESULT: ${{ steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
           SESSION: ${{ steps.resumed.outputs.session_id || steps.fresh.outputs.session_id }}
         run: |
           set -euo pipefail
@@ -540,15 +527,11 @@ jobs:
             BASE=$MAIN
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          # The output rule its schema can't state; the schema itself the agent step enforces with --json-schema.
           printf '%s' "$RESULT" | jq -e '
-            (.status | IN("awaiting-approval", "split", "escalated", "needs-input", "rescope", "failed"))
-            and ([.reason, .title, .document, .deliverable, .notes] | all(type == "string")) and (.brief | type == "object")
-            and (.parts | type == "array") and (if .status == "split" then (.parts | length) >= 2 else (.parts | length) == 0 end)
-            and (.questions | type == "array") and all(.questions[]; type == "string")
-            and ((.questions | length) as $n | if .status == "needs-input" then $n >= 1 and $n <= 3 else $n == 0 end)
+            (.questions | length) as $n | if .status == "needs-input" then $n >= 1 else $n == 0 end
           ' > /dev/null || { echo "::error::the agent's result breaks the output rules"; exit 1; }
           status=$(printf '%s' "$RESULT" | jq -r .status)
-          echo "status=$status" >> "$GITHUB_OUTPUT"
           # Keep the session for the restart that a question leads to (the file lives in HOME, which
           # the agent can neither read nor write).
           install -d -m 700 "$RUNNER_TEMP/session"
@@ -626,7 +609,7 @@ jobs:
              && { [ -z "$GHTOKEN" ] || ! grep -qF -- "$GHTOKEN" "$session"; }; then
             install -d -m 700 "$RUNNER_TEMP/session"
             cp "$session" "$RUNNER_TEMP/session/session.jsonl"
-            if "$CHECKS/git_guard.sh" "$CHECKS/git-hooks.sha256" > /dev/null 2>&1; then
+            if "$CHECKS/git_guard.sh" > /dev/null 2>&1; then
               # Saved from the base its commits sit on, as the package step measures it, or restore refuses them.
               measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
               if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" = "$MAIN" ]; then BASE=$MAIN; fi
@@ -662,7 +645,7 @@ jobs:
         shell: bash
         env:
           EXEC: ${{ steps.resumed.outputs.execution_file || steps.fresh.outputs.execution_file }}
-          RESULT: ${{ steps.shorten.outputs.structured_output || steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
+          RESULT: ${{ steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
           LOST: ${{ steps.lost.outputs.why }}
           INPUTS: ${{ toJSON(inputs) }}
           RUN_ID: ${{ github.run_id }}
@@ -688,49 +671,81 @@ jobs:
         shell: bash
         run: rm -rf "$GITHUB_WORKSPACE/.git"
 
-  publish:
+  # The one writer, on a hosted runner once the agent has finished: it publishes the document when there is one
+  # (bundle), then reports the outcome on the issue, with or without it. A contents token is made only to publish.
+  # Re-running it after its push keeps the branch and PR and finishes the report.
+  writer:
     needs: [claim, plan]
-    if: needs.plan.outputs.bundle == 'yes'
+    if: >-
+      !cancelled() && needs.plan.result == 'success'
     env:
       BRANCH: ${{ needs.claim.outputs.branch }}
       STAGE: ${{ needs.claim.outputs.stage }}
     runs-on: ubuntu-latest
     environment: %{environments.writer}
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
+      # Which step failed, and the PR if it was opened, for the failure comment.
+      checked: ${{ steps.check.outcome }}
+      conflict: ${{ steps.check.outputs.conflict }}
+      published: ${{ steps.pr.outcome }}
       url: ${{ steps.pr.outputs.url }}
     steps:
+      # The guard and the report's scripts, at the base the agent's commits sit on (or the newer one the check step
+      # moves them onto).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.base }}
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.bundle == 'yes'
         with:
           name: plan-bundle
           path: ${{ runner.temp }}/in
 
       - name: Check the plan and the result
         id: check
+        if: needs.plan.outputs.bundle == 'yes'
         env:
           BASE: ${{ needs.plan.outputs.base }}
           RESULT: ${{ needs.plan.outputs.result }}
           STATS: ${{ needs.plan.outputs.stats }}
+          DELIVERABLE: ${{ needs.claim.outputs.id }}
+          READ_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          set -euo pipefail
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           # A split publishes the split record on its own branch (factory-advance.yml files the parts on merge).
           if [ "$(jq -r .status "$RUNNER_TEMP/result.json")" = split ]; then
             STAGE=split; BRANCH="factory/$ISSUE_NUMBER-split"
           fi
-          { echo "stage=$STAGE"; echo "branch=$BRANCH"; } >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           printf '%s' "$STATS" > "$RUNNER_TEMP/stats.json"
-          python3 -I .github/factory/implement_guard.py "$RUNNER_TEMP/in/plan.bundle" "$BASE" \
-            "$RUNNER_TEMP/result.json" "$ISSUE_NUMBER" "$RUN_URL" "$RUNNER_TEMP/out" "$STAGE" "$RUNNER_TEMP/stats.json"
+          guard() {  # <bundle> <base>
+            python3 -I .github/factory/implement_guard.py "$1" "$2" \
+              "$RUNNER_TEMP/result.json" "$ISSUE_NUMBER" "$RUN_URL" "$RUNNER_TEMP/out" "$STAGE" "$RUNNER_TEMP/stats.json"
+          }
+          guard "$RUNNER_TEMP/in/plan.bundle" "$BASE"
+          # A new branch: when a workflow changed on the default branch during the run, GitHub would read this base as
+          # undoing it and refuse the App's push, so the commits move onto the tip and are checked again there
+          # (factory_branch.sh onto; exit 3 is a conflict). A re-run after the push finds its own branch.
+          rc=0; onto=$(.github/factory/factory_branch.sh onto "$BRANCH" "$BASE" "$DEFAULT_BRANCH" "$RUNNER_TEMP/in/onto.bundle") || rc=$?
+          if [ "$rc" = 3 ]; then echo "conflict=yes" >> "$GITHUB_OUTPUT"; fi
+          [ "$rc" = 0 ] || exit 1
+          if [ "$onto" != "$BASE" ]; then
+            MOVED_FROM="$BASE" guard "$RUNNER_TEMP/in/onto.bundle" "$onto"
+            echo "Moved the commits from $BASE onto $onto, the default branch's tip: a workflow changed there during the run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$RUNNER_TEMP/out/parts.json" ]; then echo "parts=$(jq -c . "$RUNNER_TEMP/out/parts.json")" >> "$GITHUB_OUTPUT"; fi
 
+      # Contents and pull requests, only to push and open the PR.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: app
+        id: publish-token
+        if: needs.plan.outputs.bundle == 'yes'
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
@@ -740,43 +755,27 @@ jobs:
       # Doc PRs open ready for review (F17): CD approves the plan by merging it.
       - name: Push the branch and open the plan PR
         id: pr
+        if: needs.plan.outputs.bundle == 'yes'
         env:
           # The split's own branch when the run returned a split (the check step decides).
           BRANCH: ${{ steps.check.outputs.branch }}
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
-          if git ls-remote --exit-code --heads "$remote" "$BRANCH" > /dev/null; then
-            echo "::error::$BRANCH already exists; close it and delete the branch, then re-run"; exit 1
-          fi
-          git -c core.hooksPath=/dev/null push --quiet "$remote" "$(cat "$RUNNER_TEMP/out/head"):refs/heads/$BRANCH"
-          if ! url=$(gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" \
-                       --title "$(cat "$RUNNER_TEMP/out/title")" --body-file "$RUNNER_TEMP/out/pr-body.md"); then
+          # A re-run of this job after its push finds the branch at this head, and its PR if it was opened: it goes
+          # on to report. A branch anywhere else is another run's.
+          .github/factory/factory_branch.sh create "$BRANCH"
+          url=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // ""')
+          if [ -z "$url" ] && ! url=$(gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" \
+                                      --title "$(cat "$RUNNER_TEMP/out/title")" --body-file "$RUNNER_TEMP/out/pr-body.md"); then
             git -c core.hooksPath=/dev/null push --quiet "$remote" --delete "$BRANCH" || true
             echo "::error::opening the PR failed; the branch was deleted"; exit 1
           fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "${STAGE^} PR: $url" >> "$GITHUB_STEP_SUMMARY"
-
-  report:
-    needs: [claim, plan, publish]
-    if: >-
-      always() && needs.plan.result == 'success' &&
-      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
-    runs-on: ubuntu-latest
-    environment: %{environments.writer}
-    timeout-minutes: 5
-    # Only to check out the posting checks (report.sh), from the default branch.
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
 
       # Issues only, scoped to this repository: comments and labels show as the factory App.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -792,10 +791,12 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           RESULT: ${{ needs.plan.outputs.result }}
-          PR_URL: ${{ needs.publish.outputs.url }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          PARTS: ${{ steps.check.outputs.parts }}
         run: |
           set -euo pipefail
           printf '%s' "$RESULT" > result.json
+          printf '%s' "${PARTS:-[]}" > parts.json
           .github/factory/report.sh check plan result.json '[.reason, .notes, .questions[]]'
           status=$(jq -r .status result.json)
           # No markers, @mentions or #refs from agent text (README § Stage contract; report.jq).
@@ -817,8 +818,8 @@ jobs:
                 printf '**%s ready for your approval:** %s\n\nMerge the PR to %s; request changes or close it otherwise.\n' "${STAGE^}" "$PR_URL" "$next" ;;
               escalated) printf '**%s PR opened with open review findings:** %s\n\nThe review hit its cap with findings still open; they are listed in the PR. %s\n' "${STAGE^}" "$PR_URL" "$reason" ;;
               split)
-                printf '**This splits into %s parts, for your approval:** %s\n\n' "$(jq '.parts | length' result.json)" "$PR_URL"
-                q '.parts[] | "- **\(.part)** (\(.tier)): \(.name | clean)"'
+                printf '**This splits into %s parts, for your approval:** %s\n\n' "$(jq length parts.json)" "$PR_URL"
+                jq -L .github/factory -r 'include "report"; .[] | "- **\(.part)** (\(.tier)): \(.name | clean)"' parts.json
                 printf '\nMerge the PR to approve the split: the factory files an issue per part, linked under this one, each held until you add `factory:go`. Edit the parts table and catalog rows on the branch first to change it. Close this issue by hand once the parts are done.\n' ;;
               needs-input)
                 printf '**Planning stopped for your input.** %s\n\n### Questions\n\n' "$reason"
@@ -842,7 +843,7 @@ jobs:
           .github/factory/report.sh labels "$new"
 
   report-failure:
-    needs: [claim, plan, publish, report]
+    needs: [start, claim, plan, writer]
     if: failure()
     runs-on: ubuntu-latest
     environment: %{environments.writer}
@@ -864,6 +865,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
+          START: ${{ needs.start.result }}
           CLAIM: ${{ needs.claim.result }}
           PLAN: ${{ needs.plan.result }}
           PREPARED: ${{ needs.plan.outputs.prepared }}
@@ -872,25 +874,37 @@ jobs:
           LOST_LOG: ${{ needs.plan.outputs.lost-log }}
           RESUMABLE: ${{ needs.plan.outputs.resumable }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
-          PUBLISH: ${{ needs.publish.result }}
+          WRITER: ${{ needs.writer.result }}
+          CHECKED: ${{ needs.writer.outputs.checked }}
+          CONFLICT: ${{ needs.writer.outputs.conflict }}
+          PUBLISHED: ${{ needs.writer.outputs.published }}
+          PR_URL: ${{ needs.writer.outputs.url }}
         run: |
           # An agent that ended with no result but kept its session and work: a resumable stop, posted as the
           # App with the stage marker (D1), so CD's reply continues it instead of starting over.
           if [ "$PLAN" = failure ] && [ -n "$LOST" ] && [ "$RESUMABLE" = yes ] && [ -n "$APP_TOKEN" ]; then
             body=$(printf '<!-- factory-stage: plan -->\n**Planning stopped before it finished:** the agent %s. Its session and its work so far are saved.\n\n_Reply on this issue to continue from where it stopped._\n\n<sub>factory plan · [run](%s)</sub>\n' "$LOST" "$RUN_URL")
             GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE_NUMBER" --body "$body"
+            # report.sh's property labels, inline: a failure report posts even when a checkout would fail
+            # (test_report.py holds this copy to report.sh's list).
             old=$(GH_TOKEN="$APP_TOKEN" gh issue view "$ISSUE_NUMBER" --json labels \
-                  -q '[.labels[].name | select(startswith("factory:") and . != "factory:needs-input" and (IN("factory:advisor", "factory:follow-up", "factory:go") | not))] | join(",")')
+                  -q '[.labels[].name | select(startswith("factory:") and . != "factory:needs-input" and (IN("factory:advisor", "factory:follow-up", "factory:go", "factory:needs-repro", "factory:pause", "factory:stop") | not))] | join(",")')
             GH_TOKEN="$APP_TOKEN" gh issue edit "$ISSUE_NUMBER" --add-label factory:needs-input ${old:+--remove-label "$old"}
             exit 0
           fi
-          if [ "$CLAIM" = failure ]; then why="Reserving the deliverable ID failed."
+          if [ "$START" = failure ]; then
+            why="The start check failed: whether the issue is under \`factory:stop\` or \`factory:pause\` couldn't be read, or holding the run failed. Nothing ran; the run page says which."
+          elif [ "$CLAIM" = failure ]; then why="Reserving the deliverable ID failed."
           elif [ "$PLAN" = failure ] && [ "$PREPARED" != success ]; then why="The job failed before the agent started (an existing plan branch, the database proxy, or installing dependencies)."
           elif [ "$PLAN" = failure ] && [ "$PACKAGED" = failure ]; then why="The agent's result was refused (the output rules, no commit, or the repository checks); the run page says which."
           elif [ "$PLAN" = failure ] && [ -n "$LOST" ]; then
             why="The planning agent $LOST."
             if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (plan-session-log)."; fi
           elif [ "$PLAN" = failure ]; then why="The planning agent failed: it may have run out of plan usage, hit its time or turn limit, or returned no result."
-          elif [ "$PUBLISH" = failure ]; then why="The plan was refused or could not be pushed (only docs/ may change; the run page says which)."
+          elif [ "$WRITER" = failure ] && [ "$CONFLICT" = yes ]; then why="The default branch changed what this run touched while it ran. A workflow changed there too, so the commits had to move onto it to be pushed, and they don't apply there. Its commits are in the run's plan-bundle artifact; a re-run starts the agent again from the default branch."
+          elif [ "$WRITER" = failure ] && [ "$CHECKED" = failure ]; then why="The plan was refused (only docs/ may change, and the document needs its Approval Brief; the run page says which)."
+          elif [ "$WRITER" = failure ] && [ "$PUBLISHED" = failure ]; then why="The plan could not be pushed or its PR could not be opened; the run page says which."
           else why="The result could not be reported."; fi
-          gh issue comment "$ISSUE_NUMBER" --body "Factory plan failed ([run]($RUN_URL)). $why Check the labels, then re-run the workflow."
+          next="Check the labels, then re-run the workflow."
+          if [ -n "$PR_URL" ]; then next="The PR is open ($PR_URL). Re-run the failed jobs: the writer job keeps the PR and finishes the report."; fi
+          gh issue comment "$ISSUE_NUMBER" --body "Factory plan failed ([run]($RUN_URL)). $why $next"

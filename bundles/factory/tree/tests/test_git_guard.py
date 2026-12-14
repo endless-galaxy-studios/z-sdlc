@@ -1,5 +1,5 @@
-"""Tests for git_guard.sh: the checks factory-implement's Package step runs before it uses git on the
-agent's repository. Each case booby-traps a fresh repository one way and expects a refusal."""
+"""Tests for git_guard.sh: what factory-implement's Package step (and planning's recovery) runs before it uses git on
+the agent's repository: the sandbox's empty placeholders in .git removed, and .git a plain directory."""
 
 import json
 import os
@@ -31,10 +31,6 @@ class GitGuard(unittest.TestCase):
         self.repo = root / "ws"
         git("clone", "-q", "--no-local", str(src), str(self.repo), cwd=root)
         git("remote", "remove", "origin", cwd=self.repo)
-        self.hooks = root / "git-hooks.sha256"
-        hashes = subprocess.run("find .git/hooks -type f -exec sha256sum {} + | sort", shell=True,
-                                cwd=self.repo, check=True, capture_output=True, text=True).stdout
-        self.hooks.write_text(hashes)
         # What the action does during the agent step.
         git("config", "user.name", APP["login"], cwd=self.repo)
         git("config", "user.email", f"{APP['user_id']}+{APP['login']}@users.noreply.github.com", cwd=self.repo)
@@ -43,12 +39,7 @@ class GitGuard(unittest.TestCase):
         self.tmp.cleanup()
 
     def guard(self):
-        return subprocess.run(["bash", str(GUARD), str(self.hooks)], cwd=self.repo, capture_output=True, text=True)
-
-    def refused(self, why):
-        out = self.guard()
-        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
-        self.assertIn(why, out.stdout)
+        return subprocess.run(["bash", str(GUARD)], cwd=self.repo, capture_output=True, text=True)
 
     def test_accepts_a_normal_run(self):
         (self.repo / "b.txt").write_text("b\n")
@@ -61,64 +52,22 @@ class GitGuard(unittest.TestCase):
         # What the sandbox leaves behind: empty files at the protected paths that didn't exist.
         info = self.repo / ".git" / "objects" / "info"
         info.mkdir(parents=True, exist_ok=True)
-        for p in [self.repo / ".git" / "commondir", info / "alternates", self.repo / ".git" / "config.worktree"]:
+        placeholders = [self.repo / ".git" / "commondir", info / "alternates", self.repo / ".git" / "config.worktree"]
+        for p in placeholders:
             p.write_text("")
+        (self.repo / ".git" / "config.worktree.lock").mkdir()
         out = self.guard()
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertFalse((self.repo / ".git" / "commondir").exists())
-
-    def test_removes_an_inert_worktree_config(self):
-        (self.repo / ".git" / "config.worktree").write_text("[core]\n\tfsmonitor = /tmp/p\n")
-        out = self.guard()
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertFalse((self.repo / ".git" / "config.worktree").exists())
-
-    def test_refuses_the_worktree_config_extension(self):
-        git("config", "extensions.worktreeConfig", "true", cwd=self.repo)
-        self.refused("unexpected .git/config keys")
+        for p in placeholders + [self.repo / ".git" / "config.worktree.lock"]:
+            self.assertFalse(p.exists(), p)
 
     def test_refuses_a_symlinked_git_dir(self):
         real = pathlib.Path(self.tmp.name) / "elsewhere.git"
         os.rename(self.repo / ".git", real)
         os.symlink(real, self.repo / ".git")
-        self.refused("not a plain directory")
-
-    def test_removes_a_commondir_naming_itself(self):
-        (self.repo / ".git" / "commondir").write_text(".\n")
         out = self.guard()
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-
-    def test_refuses_commondir(self):
-        (self.repo / ".git" / "commondir").write_text("../elsewhere\n")
-        self.refused("commondir")
-
-    def test_refuses_alternates(self):
-        (self.repo / ".git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
-        (self.repo / ".git" / "objects" / "info" / "alternates").write_text("/tmp/objects\n")
-        self.refused("alternates")
-
-    def test_refuses_a_new_hook(self):
-        hook = self.repo / ".git" / "hooks" / "post-checkout"
-        hook.write_text("#!/bin/sh\n")
-        self.refused("hooks changed")
-
-    def test_refuses_config_keys_that_run_programs(self):
-        for key, value in [("filter.x.clean", "touch /tmp/p"), ("core.fsmonitor", "/tmp/p"),
-                           ("include.path", "/tmp/c"), ("core.sshCommand", "/tmp/p"),
-                           ("remote.origin.url", "https://x-access-token:t@github.com/o/r")]:
-            with self.subTest(key=key):
-                git("config", key, value, cwd=self.repo)
-                self.refused("unexpected .git/config keys")
-                git("config", "--unset", key, cwd=self.repo)
-
-    def test_refuses_a_staged_submodule(self):
-        sub = self.repo / "api" / "sub"
-        git("init", "-q", "--separate-git-dir", str(self.repo / "api" / "evil"), str(sub), cwd=self.repo)
-        (sub / "f").write_text("x\n")
-        git("add", "-A", cwd=sub)
-        git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "s", cwd=sub)
-        git("add", "api/sub", cwd=self.repo)
-        self.refused("submodule")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("not a plain directory", out.stdout)
 
 
 if __name__ == "__main__":

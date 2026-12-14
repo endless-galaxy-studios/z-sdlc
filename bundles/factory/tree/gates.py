@@ -1,5 +1,5 @@
 """Production gates (cc-sdlc design rule D4): a plan's gates, checked against the operations catalog,
-turned into gate requests CD approves, and the signed results the production broker returns.
+turned into gate requests CD approves, and the results the production broker returns.
 
 Pure functions over text and JSON, plus a CLI the workflows call. The broker on the production host
 (production/factory_op.py) runs its installed copy of this module, so the workflows and the host build
@@ -8,15 +8,17 @@ the same request and the same digest.
   plan          ops/sdlc/process/production-gates.md: `### Gate G<n>: title` sections, each with an
                 optional ```gate-ops block of catalog operations.
   catalog       production/ops.json.
-  request       what CD approves: the gate's steps with values filled in, bound by a digest that the
-                gate run's title carries. CD approves the run in environment factory-production.
-  receipt       what the broker did, signed with its root-only key (production/receipt.pub verifies).
+  request       what CD approves: the gate's steps with values filled in, bound by a digest. The gate run
+                (factory-gate.yml) builds it once, shows it in its summary, and hands its identity to the
+                broker; CD approves the run in environment factory-production.
+  receipt       what the broker did, which its ledger on the host keeps.
   PR comments   display records by the App, each led by one marker line:
-                  <!-- factory-gate-tracker: {...} -->  the plan, issue and the gate execution stopped at
-                  <!-- factory-gate-request: {...} -->  a request and its run
-                  <!-- factory-gate-result: {...} -->   a signed receipt (or a CD gate's approval)
-                Comments can be edited by any writer, so nothing here authorizes anything: the broker
-                re-derives every request and checks CD's approval with GitHub's deployment records.
+                  <!-- factory-gate-tracker: {...} -->  the plan and the gate execution stopped at
+                  <!-- factory-gate-request: {...} -->  a request's gate, attempt, kind and digest, and its run
+                  <!-- factory-gate-result: {...} -->   the broker's receipt (or a CD gate's approval)
+                Only the App's own comments are read. Nothing here authorizes anything: the broker
+                re-derives every request, takes earlier gates' results from its own ledger, and checks
+                CD's approval with GitHub's deployment records.
 """
 
 import argparse
@@ -26,7 +28,7 @@ import pathlib
 import re
 import sys
 
-# python3 -I leaves this directory off the path: ed25519 and implement_guard live beside this file.
+# python3 -I leaves this directory off the path: implement_guard lives beside this file.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 GATE_HEAD = re.compile(r"^###\s+Gate\s+(G[1-9][0-9]?)\s*:\s*(.+?)\s*$")
@@ -51,7 +53,8 @@ MAX_STEPS = 12
 GATE_JOB_S = 300 * 60
 MARKER = re.compile(r"\A<!-- (factory-gate-(?:tracker|request|result)): (\{.*?\}) -->\n", re.S)
 TRACKER, REQUEST, RESULT = "factory-gate-tracker", "factory-gate-request", "factory-gate-result"
-TITLE = re.compile(r"^factory-gate #([0-9]+) (G[1-9][0-9]?) a([0-9]+) (ops|cd|release) ([0-9a-f]{64})$")
+# A request's kind: the broker runs its block (ops), CD runs the runbook (cd), or CD merged its release PR (release).
+REQUEST_KINDS = ("ops", "cd", "release")
 # A release gate (D4 rule 13, a project whose production follows a release branch): a gate section's
 # `**Release:**` line, saying what production needs from the work so far. Its commit is pinned on a branch of
 # its own, `factory/release/<pr>-<gate>-<first 12 of the commit>`, which a ruleset keeps from moving.
@@ -86,8 +89,8 @@ def load_catalog(text):
         cat = json.loads(text)
     except json.JSONDecodeError as e:
         raise Invalid(f"catalog isn't JSON: {e}") from e
-    if not isinstance(cat, dict) or not isinstance(cat.get("version"), int) or not isinstance(cat.get("operations"), dict):
-        raise Invalid("catalog needs an integer version and an operations object")
+    if not isinstance(cat, dict) or not isinstance(cat.get("operations"), dict):
+        raise Invalid("catalog needs an operations object")
     ops = cat["operations"]
     for name, op in ops.items():
         if not STEP_ID.fullmatch(name) or not isinstance(op, dict):
@@ -152,7 +155,7 @@ RELEASE_GATES_REFUSED = ("a release gate, but the production broker doesn't take
 
 def ops_digest(files):
     """sha256 over the operation package: {canonical name: bytes}. The names are the installed layout
-    (gates.py, ed25519.py, factory_op.py, ops.json, ops/<name>.sh, and each of BROKER_MODULES present, with
+    (gates.py, factory_op.py, ops.json, ops/<name>.sh, and each of BROKER_MODULES present, with
     config.json beside them), so main's copy and the host's installed copy hash the same when they match."""
     h = hashlib.sha256()
     for name in sorted(files):
@@ -163,7 +166,7 @@ def ops_digest(files):
 # A broker's own modules beside factory_op.py, hashed by exact name when present: the factory-broker bundle's host
 # module, which runs inside the broker's sandboxed steps. Named, never globbed, so a stray file can't enter the digest.
 # A broker with one (the bundle's) also reads its config.json from beside it, and that file sets what root checks (the
-# approvers, the App's id, the release branch and its start, the environment, the host block): it is in the digest too.
+# App's id, the release branch and its start, the environment, the host block): it is in the digest too.
 # A broker without one (a project's own) hashes what it always has.
 BROKER_MODULES = ("factory_op_host.py",)
 BROKER_CONFIG = "config.json"
@@ -172,7 +175,7 @@ BROKER_CONFIG = "config.json"
 def repo_ops_files(factory_dir):
     """The operation package as it is in the repository (.github/factory)."""
     d = pathlib.Path(factory_dir)
-    files = {"gates.py": (d / "gates.py").read_bytes(), "ed25519.py": (d / "ed25519.py").read_bytes(),
+    files = {"gates.py": (d / "gates.py").read_bytes(),
              "factory_op.py": (d / "production" / "factory_op.py").read_bytes(),
              "ops.json": (d / "production" / "ops.json").read_bytes()}
     modules = [name for name in BROKER_MODULES if (d / "production" / name).is_file()]
@@ -188,7 +191,7 @@ def repo_ops_files(factory_dir):
 def installed_ops_files(lib_dir):
     """The operation package as setup installs it on the host (/usr/local/lib/factory-prod)."""
     d = pathlib.Path(lib_dir)
-    files = {n: (d / n).read_bytes() for n in ("gates.py", "ed25519.py", "factory_op.py", "ops.json")}
+    files = {n: (d / n).read_bytes() for n in ("gates.py", "factory_op.py", "ops.json")}
     modules = [name for name in BROKER_MODULES if (d / name).is_file()]
     for name in modules:
         files[name] = (d / name).read_bytes()
@@ -392,12 +395,17 @@ def budget_errors(g, catalog):
 
 
 def check_plan(plan, catalog):
-    """Every error in the plan's gates against the catalog. A gate without a block is a CD gate, or, with a Release
-    line, a release gate whose broker runs only its own wait."""
+    """Every error in the plan's gates against the catalog (check_gates, after parsing them)."""
     try:
         gates = parse_gates(plan)
     except Invalid as e:
         return [str(e)]
+    return check_gates(gates, catalog)
+
+
+def check_gates(gates, catalog):
+    """Every error in a plan's parsed gates (parse_gates) against the catalog. A gate without a block is a CD gate,
+    or, with a Release line, a release gate whose broker runs only its own wait."""
     errors, outputs_of = [], {}
     for g in gates:
         # Before the block is looked at: a release gate needs a broker that takes it, with or without a block.
@@ -548,41 +556,33 @@ def build_request(*, repo, issue, pr, plan, plan_blob, plan_text, gate_id, attem
     return request
 
 
-def run_title(request):
-    """The gate run's title, fixed at dispatch: the broker reads the digest from it."""
-    return f"factory-gate #{request['pr']} {request['gate']} a{request['attempt']} {request['kind']} {request['digest']}"
-
-
-def parse_title(title):
-    m = TITLE.fullmatch(title or "")
-    if not m:
-        raise Invalid(f"not a gate run title: {title!r}")
-    pr, gate_id, attempt, kind, dig = m.groups()
-    return {"pr": int(pr), "gate": gate_id, "attempt": int(attempt), "kind": kind, "digest": dig}
+def identity(msg):
+    """{pr, gate, attempt, kind, digest}: the request a gate run's prepare job built and CD approved, as its execute
+    job hands it to the broker. Raises Invalid."""
+    try:
+        out = {"pr": int(msg["pr"]), "gate": msg["gate"], "attempt": int(msg["attempt"]), "kind": msg["kind"],
+               "digest": msg["digest"]}
+    except (KeyError, TypeError, ValueError):
+        raise Invalid("no request's identity") from None
+    if not (isinstance(out["gate"], str) and GATE_ID.fullmatch(out["gate"]) and 1 <= out["attempt"] <= 99
+            and out["kind"] in REQUEST_KINDS and isinstance(out["digest"], str) and DIGEST.fullmatch(out["digest"])):
+        raise Invalid("not a request's identity")
+    return out
 
 
 # ---------------------------------------------------------------- receipts
 
-def sign_receipt(secret, receipt):
-    import ed25519
-    return {"receipt": receipt, "sig": ed25519.sign(secret, canonical(receipt).encode()).hex()}
-
-
-def verify_receipt(public_hex, signed):
-    """The receipt, if its signature verifies with the committed public key. Raises Invalid."""
-    import ed25519
-    try:
-        receipt, sig = signed["receipt"], bytes.fromhex(signed["sig"])
-        ok = isinstance(receipt, dict) and ed25519.verify(bytes.fromhex(public_hex.strip()), canonical(receipt).encode(), sig)
-    except (KeyError, TypeError, ValueError):
-        ok = False
-    if not ok:
-        raise Invalid("the receipt's signature doesn't verify")
+def receipt_of(payload):
+    """The broker's receipt in its reply or a result marker, {"receipt": {...}}. A reply from a broker installed
+    before this one also carries "sig", which nothing reads. Raises Invalid."""
+    receipt = payload.get("receipt") if isinstance(payload, dict) else None
+    if not isinstance(receipt, dict):
+        raise Invalid("no receipt")
     return receipt
 
 
 def check_receipt(receipt, request, catalog):
-    """A verified receipt that answers this request: same digest, a known status, the request's steps
+    """A receipt that answers this request: same digest, a known status, the request's steps
     in order (a prefix, when it stopped early), and outputs the catalog allows."""
     if receipt.get("digest") != request["digest"] or receipt.get("status") not in RECEIPT_STATUSES \
             or receipt.get("pr") != request["pr"] or receipt.get("gate") != request["gate"]:
@@ -604,22 +604,22 @@ def check_receipt(receipt, request, catalog):
 
 def unbound_refusal(receipt):
     """A refusal the broker made before it could read the request (a malformed request, no usable token,
-    the production lock, a run it couldn't check): signed, but bound to no digest, PR or gate."""
+    the production lock, a run it couldn't check): bound to no digest, PR or gate."""
     return receipt.get("status") == "refused" and not receipt.get("digest") and receipt.get("pr") is None \
         and receipt.get("gate") is None and not receipt.get("steps") and not receipt.get("rollback")
 
 
-def report_result(payload, request, catalog, public_hex):
-    """(the result to post, its status) for the runner's signed receipt. Raises Invalid. An unbound refusal
-    can't be this request's result, so it's posted unsigned, with the broker's reason: display only, like a
-    rejected run, never done."""
-    receipt = verify_receipt(public_hex, payload)
+def report_result(payload, request, catalog):
+    """(the result to post, its status) for the broker's reply. Raises Invalid. An unbound refusal can't be this
+    request's result, so it's posted as the report job's own (unsigned: not the broker's receipt), with the broker's
+    reason: display only, like a rejected run, never done."""
+    receipt = receipt_of(payload)
     if unbound_refusal(receipt):
         reason = receipt.get("reason") or "no reason given"
-        return ({"unsigned": True, "digest": request["digest"], "gate": request["gate"], "status": "refused",
-                 "kind": request["kind"], "reason": f"the production broker refused before reading the request: {reason}"},
+        return ({"unsigned": True, "digest": request["digest"], "status": "refused",
+                 "reason": f"the production broker refused before reading the request: {reason}"},
                 "refused")
-    return payload, check_receipt(receipt, request, catalog)["status"]
+    return {"receipt": receipt}, check_receipt(receipt, request, catalog)["status"]
 
 
 # ---------------------------------------------------------------- PR comments
@@ -643,31 +643,39 @@ def parse_marker(body):
     return (m.group(1), payload) if isinstance(payload, dict) else None
 
 
-def pr_state(comments, app_id, public_hex, pr=None):
-    """What the PR's App comments say: the tracker (and its comment id), requests in order, and results
-    by digest. A result counts only if the broker's signature verifies and it names this PR; an unsigned
-    result (a rejected run, or one that returned nothing) is display only and never counts as done.
-    Comments by anyone but the App are ignored."""
-    state = {"tracker": None, "tracker_comment": None, "requests": [], "results": {}}
+def app_markers(comments, app_id):
+    """(name, payload) of each gate marker the App's comments lead with, oldest first. Comments by anyone but the
+    App are ignored."""
     for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
         user = c.get("user") or {}
-        if user.get("type") != "Bot" or user.get("id") != app_id:
-            continue
-        parsed = parse_marker(c.get("body"))
-        if not parsed:
-            continue
-        name, payload = parsed
+        if user.get("type") == "Bot" and user.get("id") == app_id:
+            parsed = parse_marker(c.get("body"))
+            if parsed:
+                yield parsed
+
+
+def tracker_of(comments, app_id):
+    """The PR's gate tracker (the App's first), or None."""
+    return next((payload for name, payload in app_markers(comments, app_id) if name == TRACKER), None)
+
+
+def pr_state(comments, app_id, pr=None):
+    """What the PR's App comments say: the tracker, requests in order, and results by digest. A result counts
+    only if it's the broker's receipt and names this PR; an unsigned result (the report job's own: a rejected run,
+    or one that returned nothing) is display only and never counts as done."""
+    state = {"tracker": None, "requests": [], "results": {}}
+    for name, payload in app_markers(comments, app_id):
         if name == TRACKER and state["tracker"] is None:
-            state["tracker"], state["tracker_comment"] = payload, c["id"]
+            state["tracker"] = payload
         elif name == REQUEST and isinstance(payload.get("request"), dict):
-            state["requests"].append({**payload, "comment": c["id"]})
+            state["requests"].append(payload)
         elif name == RESULT:
             if payload.get("unsigned"):
                 if payload.get("status") in UNSIGNED_RESULTS:
                     state["results"].setdefault(payload.get("digest"), payload)
                 continue
             try:
-                receipt = verify_receipt(public_hex, payload)
+                receipt = receipt_of(payload)
             except Invalid:
                 continue
             if pr is not None and receipt.get("pr") != pr:
@@ -677,7 +685,7 @@ def pr_state(comments, app_id, public_hex, pr=None):
 
 
 def result_for(state, req):
-    """The result answering a request: same digest and, for a signed receipt, the same gate."""
+    """The result answering a request: same digest and, for the broker's receipt, the same gate."""
     res = state["results"].get(req.get("digest"))
     if res and not res.get("unsigned") and res.get("gate") != req.get("gate"):
         return None
@@ -748,7 +756,10 @@ def render_tracker(tracker, plan_text, state):
 
 def render_request(request, run_url, catalog, plan_text):
     g = gate(plan_text, request["gate"])
-    lines = [marker(REQUEST, {"request": request, "run_url": run_url}).rstrip("\n"), "",
+    # What the PR's readers use (gate_status, next_attempt, gate_outputs, the tracker's run link): the broker rebuilds
+    # the request itself, and the run's summary shows it whole.
+    shown = {k: request[k] for k in ("gate", "attempt", "kind", "digest")}
+    lines = [marker(REQUEST, {"request": shown, "run_url": run_url}).rstrip("\n"), "",
              f"### Gate {request['gate']}: {_literal(g['title'])} (attempt {request['attempt']})", ""]
     if request["kind"] == "cd":
         lines += ["**You run this gate.** Do the runbook in the plan, post the report-back values as a comment "
@@ -779,12 +790,9 @@ def render_request(request, run_url, catalog, plan_text):
         lines.append("")
     lines += [f"**Code at this gate:** `{request['head']}`. **Plan:** `{request['plan']}` (blob `{request['plan_blob'][:12]}`).",
               f"**Approve:** [the gate run]({run_url}) → Review deployments → `factory-production`. "
-              f"Digest `{request['digest'][:16]}`, also in the run's title.", "",
+              f"Digest `{request['digest'][:16]}`, also in the run's summary.", "",
               "<sub>factory gate request · comments are display only; the runner re-checks everything</sub>"]
     return "\n".join(lines) + "\n"
-
-
-RELEASE_PR = "factory-release-gate"
 
 
 def commit_line(c):
@@ -809,9 +817,7 @@ def release_commits(compare_release, compare_default):
 def render_release_pr(*, pr, pr_title, gate_id, gate_title, why, head, branch, default_branch, own, others, total,
                       complete, run_url):
     """A release gate's release PR description: what merging it deploys, every commit by its author."""
-    payload = {"v": 1, "pr": int(pr), "gate": gate_id, "head": head}
-    lines = [f"<!-- {RELEASE_PR}: {canonical(payload)} -->", "",
-             f"**Merging this deploys.** It is release gate {gate_id} of #{pr} ({_literal(pr_title)}): "
+    lines = [f"**Merging this deploys.** It is release gate {gate_id} of #{pr} ({_literal(pr_title)}): "
              f"{_literal(gate_title)}. Every host serving production deploys `{branch}` by itself "
              "(process/factory.md, D4 rule 13).", "",
              f"**Why now:** {_literal(why)}", "",
@@ -834,7 +840,7 @@ def render_release_pr(*, pr, pr_title, gate_id, gate_title, why, head, branch, d
 
 
 def render_result(payload, request, run_url):
-    """A result comment: the signed receipt as its marker, and what happened in words."""
+    """A result comment: the broker's receipt as its marker, and what happened in words."""
     rec = payload if payload.get("unsigned") else payload["receipt"]
     status = rec["status"]
     words = {"done": "done", "failed": "**failed**", "rolled-back": "**failed and rolled back**",
@@ -888,16 +894,16 @@ def _ndjson(path):
 
 def _context(args):
     """Everything a workflow fetched with `gh api`, as files: the PR, its comments (NDJSON), and the
-    plan's contents-API record on the default branch (or none, before the tracker names a plan)."""
+    plan's contents-API record on the default branch (or none, before the tracker names a plan). The report
+    command reads no state: its request comes with the run."""
     factory = pathlib.Path(args.factory_dir)
     catalog = load_catalog((factory / "production" / "ops.json").read_text())
-    public = (factory / "production" / "receipt.pub").read_text().strip()
     pr = json.loads(pathlib.Path(args.pr_json).read_text())
     m = re.fullmatch(r"^factory/([0-9]+)-impl$", (pr.get("head") or {}).get("ref", ""))
     if not m or pr.get("state") != "open" or (pr.get("user") or {}).get("id") != args.app_id \
             or (pr.get("head") or {}).get("repo", {}).get("full_name") != args.repo:
         raise Invalid(f"PR #{pr.get('number')} isn't an open factory execution PR")
-    state = pr_state(_ndjson(args.comments), args.app_id, public, pr["number"])
+    state = None if args.cmd == "report" else pr_state(_ndjson(args.comments), args.app_id, pr["number"])
     return factory, catalog, pr, int(m.group(1)), state
 
 
@@ -919,7 +925,10 @@ def cli(argv):
     sp = sub.add_parser("stopped-at", help="the gate the PR's tracker says execution is stopped at (empty if none)")
     sp.add_argument("--comments", required=True)
     sp.add_argument("--app-id", type=int, required=True)
-    for name in ("request", "verify-request", "tracker", "report", "results", "release-gate", "release-pr"):
+    rd = sub.add_parser("run-digests", help="each gate run that asked, and its request's digest: <run id> <digest>")
+    rd.add_argument("--comments", required=True)
+    rd.add_argument("--app-id", type=int, required=True)
+    for name in ("request", "tracker", "report", "results", "release-gate", "release-pr"):
         s = sub.add_parser(name)
         s.add_argument("--repo", required=True)
         s.add_argument("--app-id", type=int, required=True)
@@ -928,13 +937,13 @@ def cli(argv):
         s.add_argument("--comments", required=True)
         s.add_argument("--plan-meta")
         s.add_argument("--out", required=True)
-        if name == "verify-request":
-            s.add_argument("--request-b64", required=True)
-            s.add_argument("--run-url", required=True)
-        if name in ("request", "verify-request"):
+        if name == "request":
             # A release gate's merged release PR (GitHub's pulls API record), and the branch it merged into.
             s.add_argument("--release-branch", default="")
             s.add_argument("--release-pr")
+            # The PR comment that shows it, for the run that asks for approval.
+            s.add_argument("--run-url")
+            s.add_argument("--comment")
         if name == "release-pr":
             s.add_argument("--release-branch", required=True)
             s.add_argument("--default-branch", required=True)
@@ -945,7 +954,7 @@ def cli(argv):
             s.add_argument("--plan")
             s.add_argument("--stopped-at", default=None, help="the gate execution stopped at; empty clears it")
         if name == "report":
-            s.add_argument("--request-b64", required=True)
+            s.add_argument("--request", required=True, help="the request the run's prepare job built (JSON)")
             s.add_argument("--receipt", help="the broker's signed receipt")
             s.add_argument("--cd-approved", choices=UNSIGNED_STATUSES,
                            help="no receipt: rejected (CD rejected the run) or error (the runner returned nothing)")
@@ -969,6 +978,15 @@ def cli(argv):
         print("")
         return 0
 
+    if args.cmd == "run-digests":
+        # Oldest first: a run that asked twice (re-run from the start) is its last request.
+        for name, payload in app_markers(_ndjson(args.comments), args.app_id):
+            req = payload.get("request")
+            m = re.search(r"/actions/runs/([0-9]+)$", str(payload.get("run_url", "")))
+            if name == REQUEST and m and isinstance(req, dict) and DIGEST.fullmatch(str(req.get("digest", ""))):
+                print(m.group(1), req["digest"])
+        return 0
+
     if args.cmd == "plan-path":
         for c in _ndjson(args.comments):
             parsed = parse_marker(c.get("body"))
@@ -981,7 +999,7 @@ def cli(argv):
 
     factory, catalog, pr, issue, state = _context(args)
     if args.cmd == "tracker":
-        tracker = dict(state["tracker"] or {"v": 1, "issue": issue})
+        tracker = dict(state["tracker"] or {})
         if args.plan:
             tracker["plan"] = args.plan
         if args.stopped_at is not None:
@@ -993,7 +1011,7 @@ def cli(argv):
         out(render_tracker(tracker, plan_text, state))
         return 0
 
-    tracker = state["tracker"] or {}
+    tracker = (state or {}).get("tracker") or {}
     if args.cmd in ("release-gate", "release-pr"):
         # The gate execution is stopped at, if it's a release gate: its pinned branch (release-gate, as JSON),
         # or its release PR's description (release-pr).
@@ -1009,8 +1027,7 @@ def cli(argv):
             # Nothing is pinned for a broker that would refuse the gate run after the release PR's merge.
             if g["release"] and not takes_release_gates(catalog):
                 raise Invalid(f"{gate_id}: {RELEASE_GATES_REFUSED}")
-            out(canonical({"gate": gate_id, "release": bool(g["release"]),
-                           "pin": pin_branch(pr["number"], gate_id, head) if g["release"] else ""}))
+            out(canonical({"gate": gate_id, "pin": pin_branch(pr["number"], gate_id, head) if g["release"] else ""}))
             return 0
         if not g["release"]:
             raise Invalid(f"{gate_id} isn't a release gate")
@@ -1022,19 +1039,14 @@ def cli(argv):
                               complete=complete, run_url=args.run_url))
         return 0
 
-    if args.cmd in ("request", "verify-request"):
+    if args.cmd == "request":
         plan_blob, plan_text = _plan(args)
-        if args.cmd == "request":
-            gate_id = tracker.get("stopped_at")
-            if not gate_id:
-                raise Invalid("execution isn't stopped at a gate on this PR")
-            status, _ = gate_status(state, gate_id)
-            if status == "done":
-                raise Invalid(f"{gate_id} is already done")
-            attempt = next_attempt(state, gate_id)
-        else:
-            asked = json.loads(__import__("base64").b64decode(args.request_b64))
-            gate_id, attempt = asked.get("gate"), asked.get("attempt")
+        gate_id = tracker.get("stopped_at")
+        if not gate_id:
+            raise Invalid("execution isn't stopped at a gate on this PR")
+        status, latest = gate_status(state, gate_id)
+        if status == "done":
+            raise Invalid(f"{gate_id} is already done")
         if tracker.get("plan") is None:
             raise Invalid("no gate tracker on this PR")
         release = None
@@ -1044,35 +1056,42 @@ def cli(argv):
             release = release_binding(json.loads(pathlib.Path(args.release_pr).read_text()), repo=args.repo,
                                       app_id=args.app_id, branch=args.release_branch, pr=pr["number"],
                                       gate_id=gate_id, head=pr["head"]["sha"])
-        request = build_request(repo=args.repo, issue=issue, pr=pr["number"], plan=tracker["plan"], plan_blob=plan_blob,
-                                plan_text=plan_text, gate_id=gate_id, attempt=attempt, head=pr["head"]["sha"],
-                                catalog=catalog, gate_outputs=gate_outputs(state),
-                                ops_digest=ops_digest(repo_ops_files(factory)), release=release)
-        if args.cmd == "request":
-            out(canonical(request))
-            return 0
-        if asked != request:
-            raise Invalid("the dispatched request isn't what the plan, the PR and the earlier results give now")
-        out(render_request(request, args.run_url, catalog, plan_text))
+
+        def build(attempt):
+            return build_request(repo=args.repo, issue=issue, pr=pr["number"], plan=tracker["plan"], plan_blob=plan_blob,
+                                 plan_text=plan_text, gate_id=gate_id, attempt=attempt, head=pr["head"]["sha"],
+                                 catalog=catalog, gate_outputs=gate_outputs(state),
+                                 ops_digest=ops_digest(repo_ops_files(factory)), release=release)
+        request = build(next_attempt(state, gate_id))
+        # Asked again while the gate's last request has no result (its run waits for approval): with nothing changed,
+        # it's that request, attempt and digest, so the gate run finds the run that waits for it and asks for nothing.
+        if status == "waiting":
+            try:
+                again = build(latest["request"].get("attempt"))
+            except Invalid:
+                again = None
+            if again and again["digest"] == latest["request"].get("digest"):
+                request = again
+        out(canonical(request))
+        if args.comment:
+            pathlib.Path(args.comment).write_text(render_request(request, args.run_url, catalog, plan_text))
         return 0
 
     if args.cmd == "report":
-        request = json.loads(__import__("base64").b64decode(args.request_b64))
+        request = json.loads(pathlib.Path(args.request).read_text())
         if args.cd_approved in UNSIGNED_STATUSES:
             # No receipt: CD rejected the run, or the runner returned nothing (the host ledger has the truth).
             status = args.cd_approved
-            payload = {"unsigned": True, "digest": request["digest"], "gate": request["gate"], "status": status,
-                       "kind": request["kind"],
+            payload = {"unsigned": True, "digest": request["digest"], "status": status,
                        "reason": "you rejected the run" if status == "rejected" else
                                  "the runner job returned no receipt (cancelled, timed out or failed)"}
         else:
             text = pathlib.Path(args.receipt).read_text().strip() if args.receipt else ""
             try:
                 payload = json.loads(text.splitlines()[-1]) if text else None
-                payload, status = report_result(payload, request, catalog,
-                                                (factory / "production" / "receipt.pub").read_text())
+                payload, status = report_result(payload, request, catalog)
             except (Invalid, ValueError, IndexError, KeyError, TypeError) as e:
-                print(f"::error::no verified receipt: {e}")
+                print(f"::error::no usable receipt: {e}")
                 return 2
         out(render_result(payload, request, args.run_url))
         print(status)

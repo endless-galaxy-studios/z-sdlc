@@ -1,17 +1,15 @@
-# Factory triage (phase 1). CD adds `factory:triage` to an issue; a read-only agent on the
-# factory runner classifies it with /sdlc-triage; a separate job applies the `factory:<state>`
-# label and posts the comment as the factory App. factory-resume.yml re-dispatches this
+# Factory triage (phase 1). CD adds `factory:triage` to an issue, and factory-start.yml dispatches this;
+# a read-only agent on the factory runner classifies it with /sdlc-triage; a separate job applies the
+# `factory:<state>` label and posts the comment as the factory App. factory-resume.yml re-dispatches this
 # workflow when CD answers a `factory:needs-input` question. Stage contract: README.md.
 name: factory-triage
-run-name: "factory-triage #${{ github.event.issue.number || inputs.issue_number }}"
+run-name: "factory-triage #${{ inputs.issue_number }}"
 
 on:
-  issues:
-    types: [labeled]
   workflow_dispatch:
     inputs:
       issue_number:
-        description: Issue to triage (factory-resume dispatches this)
+        description: Issue to triage (factory-start and factory-resume dispatch this)
         type: number
         required: true
       model:
@@ -22,28 +20,82 @@ on:
 
 permissions: {}
 
-# One factory run per issue at a time; unrelated label events, and labels set by a bot (the
-# factory App's own label changes start workflows), get their own group so they can never
-# displace a pending triage.
+# One factory run per issue at a time.
 concurrency:
-  group: >-
-    ${{ (github.event_name == 'workflow_dispatch' ||
-         (github.event.label.name == 'factory:triage' && github.event.sender.type != 'Bot'))
-        && format('factory-issue-{0}', github.event.issue.number || inputs.issue_number)
-        || github.run_id }}
+  group: factory-issue-${{ inputs.issue_number }}
 
 env:
-  ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+  ISSUE_NUMBER: ${{ inputs.issue_number }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
+  # Every start is a dispatch, and comes here first, never on an agent runner: CD's label goes through
+  # factory-start.yml, which checks it's CD's. A start for an issue under `factory:stop` or `factory:pause` is held
+  # (halt.py), as this run, to be re-run when CD lifts it: a halt that arrived after factory-start looked holds it
+  # here. The stage runs only on go.
+  start:
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Only the fallback, if the App token can't be made.
+      issues: write
+    outputs:
+      go: ${{ steps.start.outputs.go }}
+    steps:
+      # halt.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # A failed read fails the job: whether to hold isn't known.
+      - name: Is the issue halted
+        id: halt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          code=0
+          label=$(python3 -I .github/factory/halt.py halted "$ISSUE_NUMBER") || code=$?
+          case $code in 0) echo "halted=$label" >> "$GITHUB_OUTPUT" ;; 1) echo "halted=" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
+
+      # Issues only, scoped to this repository: the held marker shows as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        if: steps.halt.outputs.halted != ''
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+
+      # Held as this run: lifting the halt re-runs it, with its inputs.
+      - name: Start or hold
+        id: start
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          HALTED: ${{ steps.halt.outputs.halted }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HALTED" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 -I .github/factory/halt.py hold "$ISSUE_NUMBER" factory-triage.yml "$ISSUE_NUMBER" "$RUN_ID"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "Held: #$ISSUE_NUMBER is under $HALTED." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   triage:
-    # A label starts triage only when a person adds it: resume's claim label is set by the
-    # factory App, which (unlike GITHUB_TOKEN) starts workflows, and resume dispatches anyway.
+    # Only once the start job says go: a start that isn't held.
+    needs: start
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'factory:triage' && github.event.issue.state == 'open' &&
-       github.event.sender.type != 'Bot')
+      !cancelled() && needs.start.outputs.go == 'true'
     runs-on: [self-hosted, %{runners.strict}]
     # Backstop only (room for an image re-pull); the Triage step's own timeout is the real bound.
     timeout-minutes: 40
@@ -65,8 +117,6 @@ jobs:
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
       CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "3600000"
       CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
-      # What runs after the agent is copied here before it (D2 rule 4); the agent can't read /__w/_temp.
-      CHECKS: /__w/_temp/factory-checks
     steps:
       # The runner is not ephemeral: start from an empty workspace so nothing a previous
       # job left in .git (hooks, config) runs during checkout.
@@ -92,24 +142,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          .github/factory/agent_job.sh freeze
+          # The checkout's own helpers, before and after the agent: it has no tool that writes the workspace
+          # (triage-tools.args), so nothing needs copying out of its reach first.
           # In the workspace: the agent may not read runner temp dirs (see triage-tools.args).
           mkdir -p "$GITHUB_WORKSPACE/.factory"
           gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
-            --json number,title,body,author,labels,state,url,comments > "$RUNNER_TEMP/issue.json"
+            --json number,title,body,author,labels,state,url > "$RUNNER_TEMP/issue.json"
+          # Each comment with its ID and whether it's CD's (people.py), never author_association.
+          .github/factory/agent_job.sh issue-comments > "$RUNNER_TEMP/issue-comments.json"
           gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 100 \
             --json number,title,labels > "$RUNNER_TEMP/open.json"
-          jq -n --slurpfile i "$RUNNER_TEMP/issue.json" --slurpfile o "$RUNNER_TEMP/open.json" '
+          jq -n --slurpfile i "$RUNNER_TEMP/issue.json" --slurpfile o "$RUNNER_TEMP/open.json" \
+                --slurpfile c "$RUNNER_TEMP/issue-comments.json" '
             ($i[0]) as $x | {
               repo: env.GITHUB_REPOSITORY,
               issue: {number: $x.number, title: $x.title, body: $x.body, author: $x.author.login,
                       labels: [$x.labels[].name], state: $x.state, url: $x.url},
-              comments: [$x.comments[] | {author: .author.login, author_association: .authorAssociation,
-                                          created_at: .createdAt, body: .body}],
+              comments: $c[0],
               related_open_issues: [$o[0][] | select(.number != $x.number)
                                     | {number, title, labels: [.labels[].name]}]
             }' > "$GITHUB_WORKSPACE/.factory/issue-context.json"
-          "$CHECKS/agent_job.sh" schema triage
+          .github/factory/agent_job.sh schema triage
           {
             echo "FACTORY_ISSUE_CONTEXT=$GITHUB_WORKSPACE/.factory/issue-context.json"
             echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/triage-tools.args)"
@@ -118,7 +171,7 @@ jobs:
       - name: Write MCP config
         shell: bash
         run: |
-          "$CHECKS/agent_job.sh" mcp
+          .github/factory/agent_job.sh mcp
 
       - name: Triage
         id: claude
@@ -169,7 +222,7 @@ jobs:
           WORKFLOW: factory-triage
           METRICS_STAGE: triage
         run: |
-          "$CHECKS/agent_job.sh" metrics "$METRICS_STAGE"
+          .github/factory/agent_job.sh metrics "$METRICS_STAGE"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -181,6 +234,9 @@ jobs:
 
   apply:
     needs: triage
+    # A status function: without one GitHub adds success(), which reads every job before this one.
+    if: >-
+      !cancelled() && needs.triage.result == 'success'
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}
@@ -202,30 +258,26 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$RESULT" > result.json
+          # The pairings its schema can't state; the schema itself (fields, types, enums, caps) the agent step
+          # enforces with --json-schema.
           jq -e '
-            (.questions | type == "array") and all(.questions[]; type == "string")
-            and (.estimate | type == "object") and (.comment | type == "string")
-            and (.estimate.validity | IN("low", "medium", "high"))
-            and (.estimate.correctness | IN("low", "medium", "high"))
-            and (.estimate.effort | IN("light", "moderate", "heavy"))
-            and (.state as $s | .tier as $t |
+            (.state as $s | .tier as $t |
               ($s == "ready-for-dispatch" and $t == "direct") or
               ($s == "ready-to-plan" and ($t == "lite" or $t == "full")) or
               (($s == "needs-input" or $s == "wait") and $t == null))
             and ((.questions | length) as $n |
-              if .state == "needs-input" then $n >= 1 and $n <= 3 else $n == 0 end)
-            and (.advisor | IN("fable", "none")) and (.advisor_reason | type == "string")
+              if .state == "needs-input" then $n >= 1 else $n == 0 end)
             and (if .state != "ready-to-plan" then .advisor == "none" else true end)
             and (if .state == "ready-for-dispatch" then
                    .estimate == {"validity":"high","correctness":"high","effort":"light"}
                  else true end)
-            and (.needs_repro | type == "boolean") and (if .needs_repro then .state == "ready-to-plan" else true end)
+            and (if .needs_repro then .state == "ready-to-plan" else true end)
           ' result.json > /dev/null || { echo "::error::triage result breaks the output rules"; jq . result.json; exit 1; }
           # The skill's sentinel for "could not triage" (it must still return schema-valid JSON).
           if jq -e '.comment | startswith("**Triage blocked:**")' result.json > /dev/null; then
             echo "::error::triage reported it was blocked: $(jq -r '.comment' result.json | head -c 300)"; exit 1
           fi
-          # Never post anything token-shaped, or images/embeds (GitHub fetches them on view).
+          # Never post anything token-shaped.
           .github/factory/report.sh check triage result.json '[.comment, .advisor_reason, .questions[]]'
 
       # Issues only, scoped to this repository: comments and labels show as the factory App.
@@ -261,7 +313,7 @@ jobs:
           {
             # The marker block opens the comment (stage marker first); see README § Stage contract.
             if [ "$state" = needs-input ]; then echo "<!-- factory-stage: triage -->"; fi
-            echo "<!-- factory-triage: $(jq -c '{state, tier, estimate, advisor}' result.json) -->"
+            echo "<!-- factory-triage: $(jq -c '{state, tier, advisor}' result.json) -->"
             # Agent text can't add markers (report.jq; triage names related issues, so only unmarked).
             q '.comment | unmark'
             if [ "$state" = ready-to-plan ]; then
@@ -302,7 +354,6 @@ jobs:
           fi
           echo "Triage #$ISSUE_NUMBER: factory:$state (tier $(jq -r '.tier' result.json), advisor $advisor)" >> "$GITHUB_STEP_SUMMARY"
           echo "state=$state" >> "$GITHUB_OUTPUT"
-          echo "tier=$(jq -r '.tier' result.json)" >> "$GITHUB_OUTPUT"
           echo "held=$held" >> "$GITHUB_OUTPUT"
           echo "repro=$repro" >> "$GITHUB_OUTPUT"
 
@@ -335,7 +386,7 @@ jobs:
           fi
 
   report-failure:
-    needs: [triage, apply]
+    needs: [start, triage, apply]
     if: failure()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -357,10 +408,13 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
+          START: ${{ needs.start.result }}
           TRIAGE: ${{ needs.triage.result }}
           APPLY: ${{ needs.apply.result }}
         run: |
-          if [ "$TRIAGE" = failure ]; then
+          if [ "$START" = failure ]; then
+            why="The start check failed: whether the issue is under \`factory:stop\` or \`factory:pause\` couldn't be read, or holding the run failed. Nothing ran; the run page says which."
+          elif [ "$TRIAGE" = failure ]; then
             why="The triage agent failed: it may have run out of plan usage, hit its time or turn limit, or returned no result."
           else
             why="The triage result could not be applied: it broke the output rules, or a label or comment call failed."

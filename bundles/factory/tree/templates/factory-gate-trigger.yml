@@ -1,6 +1,6 @@
 # Factory gate trigger (design rule D4). CD adds factory:gate-retry to a factory execution PR to ask for
 # a fresh gate run: after a failed, rejected or refused gate, or when the request went stale. This job
-# only dispatches factory-gate-request.yml on the default branch, which checks who asked and builds the
+# only dispatches factory-gate.yml on the default branch, whose prepare job checks who asked and builds the
 # request. pull_request_target runs this file from the default branch; it checks out nothing.
 name: factory-gate-trigger
 run-name: "factory-gate-trigger: PR #${{ github.event.pull_request.number }}"
@@ -33,4 +33,4 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SENDER: ${{ github.event.sender.login }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: gh workflow run factory-gate-request.yml --ref "$DEFAULT_BRANCH" -f pr="$PR" -f requester="$SENDER"
+        run: gh workflow run factory-gate.yml --ref "$DEFAULT_BRANCH" -f pr="$PR" -f requester="$SENDER"

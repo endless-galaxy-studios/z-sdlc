@@ -376,13 +376,27 @@ class Import:
                 except ValueError as e:
                     self.needs.append((FIX, f"seed {rel}: isn't JSON ({e})"))
                     continue
-                for k in sorted(theirs_keys - our_keys):
+                # A setting the bundle's defaults file holds (import.json's `defaults`: bundle code, merged under
+                # the project's file key by key) needs no place in the seed, and the incubator may leave it out.
+                defaulted = set()
+                source = (self.rules.get("defaults") or {}).get(rel)
+                if source:
+                    if source not in self.tree:
+                        self.needs.append((FIX, f"seed {rel}: its defaults file {source} isn't bundle code at "
+                                                f"{self.commit[:7]}"))
+                        continue
+                    try:
+                        defaulted = keys(json.loads(self.tree[source][0]))
+                    except ValueError as e:
+                        self.needs.append((FIX, f"seed {rel}: its defaults file {source} isn't JSON ({e})"))
+                        continue
+                for k in sorted(theirs_keys - our_keys - defaulted):
                     self.needs.append((FIX, f"seed {rel}: the incubator has setting {k}; add it to the bundle's "
                                             "seed with a default"))
                 # An optional setting (one the bundle's code reads only when it's there) can be absent in the
                 # incubator, which may not use it.
                 optional = (self.rules.get("optional_settings") or {}).get(rel, [])
-                for k in sorted(our_keys - theirs_keys):
+                for k in sorted(our_keys - theirs_keys - defaulted):
                     if any(k == o or k.startswith(o + ".") for o in optional):
                         continue
                     self.needs.append((FIX, f"seed {rel}: the bundle's seed has setting {k} and the incubator "

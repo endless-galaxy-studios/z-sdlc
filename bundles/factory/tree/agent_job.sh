@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # The scaffolding every agent job shares, around the steps that stay in the workflow (the checkout,
-# `git remote remove origin`, the tool policy and the agent step, which workflow_policy.py checks).
+# `git remote remove origin`, the tool policy and the agent step).
 # Usage: agent_job.sh <command> [args]
 #
 # Before the agent:
-#   freeze [file ...]   copy the factory's scripts, guards, schemas and factory.json, plus the named
-#                       files (a stage's sandbox settings), to $CHECKS. Run from .github/factory/
+#   freeze [file ...]   copy the factory's scripts, guards, schemas, factory.json, defaults.json and stages.json (and
+#                       production/config.json, when there is one), plus the named files (a stage's sandbox
+#                       settings), to $CHECKS. Run from .github/factory/
 #                       before anything can switch the workspace away from the default branch; every
 #                       later call runs the frozen copy in $CHECKS.
 #   mcp                 write the MCP config (Context7), set FACTORY_MCP_CONFIG for the next steps and
@@ -15,12 +16,10 @@
 #                       file named
 #   workspace [<minutes>]
 #                       install the profile's test-services wrapper and verify at /opt/factory, with
-#                       verify.conf (the stack's directories, and the config file each Node tool loads,
-#                       which verify pins, plus the lines of the profile's optional `record` file), run its
-#                       install.sh (the dependencies), record the Python module names the project's directory
-#                       must not take (python_names.py), point the project's
+#                       verify.conf (the stack's directories, plus the lines of the profile's optional
+#                       `record` file), run its install.sh (the dependencies), point the project's
 #                       paths (stack.env) into the workspace, set the factory's git identity, exclude
-#                       what's never the run's work (excludes) and record the hooks' hashes. Run
+#                       what's never the run's work (excludes). Run
 #                       after services, and after any secret is out of the environment. <minutes> is the
 #                       agent step's own time limit, for verify.conf's deadline= (none without it); the
 #                       job's FACTORY_COMMAND_MINUTES (limits.command_minutes) sets the agent's Bash ceiling.
@@ -35,6 +34,7 @@
 #                       which workspace installed. Run after workspace (it reads the installed client).
 #   issue-context <base> [deliverable]
 #                       the issue and its comments as .factory/issue-context.json (and $RUNNER_TEMP/issue.json)
+#   issue-comments      the issue's comments as JSON: id, author, cd (people.py), created_at, body; oldest first
 #   schema <name>       check <name>.schema.json and set FACTORY_<NAME>_SCHEMA for --json-schema
 #   advisor <none|opus|fable>
 #                       set FACTORY_ADVISOR for --advisor; none switches the advisor tool off
@@ -49,8 +49,9 @@
 #   bundle <base> <bundle> <status> <publishing status> ...
 #                       count the commits since <base>; when <status> is one that publishes, require a
 #                       commit, write <bundle>, remove the sandbox's empty placeholders at the root and
-#                       refuse uncommitted changes, but for $CHECKS/excludes. It first prints what the
-#                       sandbox left at the root.
+#                       refuse uncommitted changes, but for $CHECKS/excludes. A publishing status written
+#                       with a trailing ? (quoted, so the shell doesn't glob it: revise's 'done?') may also
+#                       come back with no commit: then there is no bundle, and the same check of the tree.
 #   stats               the run's cost, turns and models (from EXEC, the execution file) as the step
 #                       output stats, for the agent record the publish guard checks
 #   lost <who>          an agent step that ended with no result: keep its session log (session_log.sh,
@@ -61,6 +62,16 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# The issue's comments, oldest first, each with its ID and whether it's CD's (`cd`, people.py's check; never
+# author_association, which the workflow token reads as CONTRIBUTOR for a private organization member). From the REST
+# API, which gives each author's login and type. A failed check fails the pipeline rather than mislabel CD's words.
+issue_comments() {
+  gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+    --jq '.[] | {id, author: .user.login, created_at, body, user: (.user | {login, type})}' \
+    | jq -s . | GH_REPO="$GITHUB_REPOSITORY" python3 -I "$here/people.py" annotate \
+    | jq '[.[] | {id, author, cd, created_at, body}]'
+}
+
 # The factory App's bot user (factory.json, frozen beside this script).
 app() {
   app_id=$(jq -r .app.user_id "$here/factory.json")
@@ -127,7 +138,13 @@ case "$cmd" in
     install -d -m 700 "$CHECKS"
     install -m 644 "$here"/*.py "$here"/*.schema.json "$CHECKS/"
     install -m 755 "$here"/*.sh "$CHECKS/"
-    install -m 644 "$here/factory.json" "$CHECKS/"
+    install -m 644 "$here/factory.json" "$here/defaults.json" "$here/stages.json" "$CHECKS/"
+    # The production tier's settings, when the project has one: the guard's branch and resume checks read its
+    # deny_deploy_paths while production deploys execution PRs (implement_guard.fallback_paths).
+    if [ -f "$here/production/config.json" ]; then
+      install -d -m 700 "$CHECKS/production"
+      install -m 644 "$here/production/config.json" "$CHECKS/production/"
+    fi
     # The browser route's wrapper and smoke probe (D6).
     install -m 755 "$here/with-browser" "$CHECKS/"
     install -m 644 "$here"/*.mjs "$CHECKS/"
@@ -186,15 +203,9 @@ case "$cmd" in
     # implement-tools, which gives its agent probe's): a verify then doesn't guess one.
     if [ -n "$minutes" ]; then printf 'deadline=%s\n' "$(( $(date +%s) + minutes * 60 ))" >> /opt/factory/verify.conf; fi
     printf 'ceiling=%s\n' "$ceiling" >> /opt/factory/verify.conf
-    # The config file each Node tool loads in the checkout, recorded before the agent starts: verify pins
-    # them, and fails when a file added since would replace one (node_configs.py).
-    install -D -m 644 "$here/node_configs.py" /opt/factory/node_configs.py
-    /usr/local/bin/python3 -I "$here/node_configs.py" record "$node_dir" >> /opt/factory/verify.conf \
-      || { echo "::error::node_configs.py couldn't record the Node tools' config files in $node_dir"; exit 1; }
-    # A profile's optional `record` file: run as `python3 -I record record <node dir>` (installed at /opt/factory, beside
-    # node_configs.py), its stdout is appended to verify.conf, before install.sh runs any of the project's code. It is
-    # written to here only, before the agent; the profile's verify may run `record check` and `record load` later,
-    # read-only.
+    # A profile's optional `record` file: run as `python3 -I record record <node dir>` (installed at /opt/factory), its
+    # stdout is appended to verify.conf, before install.sh runs any of the project's code. It is written to here only,
+    # before the agent.
     if [ -f "$here/profiles/$profile/record" ]; then
       install -D -m 755 "$here/profiles/$profile/record" /opt/factory/record
       /usr/local/bin/python3 -I /opt/factory/record record "$node_dir" >> /opt/factory/verify.conf \
@@ -202,23 +213,6 @@ case "$cmd" in
     fi
     chmod 644 /opt/factory/verify.conf
     "$here/profiles/$profile/install.sh" "$python_dir" "$node_dir"
-    # The module names stack.python must not take, for a profile whose runner puts it first on sys.path (django-node), from
-    # this image's interpreter and what install.sh installed, before the agent: the publish guard reads the frozen copy
-    # beside the run's bundle (bundle), and verify the one at /opt/factory.
-    # applies prints yes for such a profile and no for any other. Anything else (a crash, which exits 1 as a plain "no"
-    # exit status would, a missing interpreter) stops the job and never reads as "not this profile".
-    applies=$(/usr/local/bin/python3 -I "$here/python_names.py" applies "$profile") \
-      || { echo "::error::python_names.py applies $profile failed (exit $?)"; exit 1; }
-    case $applies in
-      yes)
-        install -D -m 644 "$here/python_names.py" /opt/factory/python_names.py
-        /usr/local/bin/python3 -I "$here/python_names.py" record "$python_dir" > "$CHECKS/python-names.json" \
-          || { echo "::error::python_names.py couldn't record the Python module names"; exit 1; }
-        install -D -m 644 "$CHECKS/python-names.json" /opt/factory/python-names.json
-        ;;
-      no) ;;
-      *) echo "::error::python_names.py applies $profile answered neither yes nor no"; exit 1 ;;
-    esac
     # Paths this project's code reads, moved into the workspace: the sandbox's root is read-only (the
     # model directory, /app/ml_models by default).
     jq -r '.stack.env // {} | to_entries[] | "\(.key)=\(env.GITHUB_WORKSPACE)/\(.value)"' "$here/factory.json" >> "$GITHUB_ENV"
@@ -227,8 +221,6 @@ case "$cmd" in
     git config user.name "$app_login"
     git config user.email "$app_id+$app_login@users.noreply.github.com"
     excludes "$profile"
-    # quiesce compares the hooks after the agent (the sandbox can't write them; this proves it).
-    find .git/hooks -type f -exec sha256sum {} + | sort > "$CHECKS/git-hooks.sha256"
     # The agent step's Bash ceiling, written last so nothing install.sh ran can replace it.
     if [ -n "$command_minutes" ]; then echo "BASH_MAX_TIMEOUT_MS=$ceiling" >> "$GITHUB_ENV"; fi
     ;;
@@ -248,25 +240,30 @@ case "$cmd" in
     base=$1 id=${2:-}
     # The agent gets the issue as a file, so it needs no GitHub access of its own.
     gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
-      --json number,title,body,author,labels,state,url,comments > "$RUNNER_TEMP/issue.json"
+      --json number,title,body,author,labels,state,url > "$RUNNER_TEMP/issue.json"
+    issue_comments > "$RUNNER_TEMP/issue-comments.json"
     install -d "$GITHUB_WORKSPACE/.factory"
-    jq --arg base "$base" --arg id "$id" '{repo: env.GITHUB_REPOSITORY, base: $base}
+    jq --arg base "$base" --arg id "$id" --slurpfile comments "$RUNNER_TEMP/issue-comments.json" \
+       '{repo: env.GITHUB_REPOSITORY, base: $base}
         + (if $id == "" then {} else {deliverable: $id} end)
         + {issue: {number, title, body, author: .author.login, labels: [.labels[].name], state, url},
-           comments: [.comments[] | {author: .author.login, author_association: .authorAssociation,
-                                     created_at: .createdAt, body}]}' \
+           comments: $comments[0]}' \
       "$RUNNER_TEMP/issue.json" > "$GITHUB_WORKSPACE/.factory/issue-context.json"
+    ;;
+
+  issue-comments)
+    issue_comments
     ;;
 
   schema)
     name=$1
     [[ $name =~ ^[a-z][a-z-]*$ ]] || { echo "::error::bad schema name $name"; exit 1; }
-    # claude_args wraps the schema in single quotes.
-    if grep -q "'" "$here/$name.schema.json"; then
-      echo "::error::$name.schema.json must not contain single quotes"; exit 1
-    fi
+    # claude_args wraps the schema in single quotes, so an apostrophe is written as JSON's \u0027: the same schema
+    # to any JSON reader, and no quote for the action's shell-quote parser to end on. An apostrophe can only be
+    # inside a JSON string, so every one is replaced.
     var=FACTORY_$(tr 'a-z-' 'A-Z_' <<< "$name")_SCHEMA
-    echo "$var=$(jq -c . "$here/$name.schema.json")" >> "$GITHUB_ENV"
+    compact=$(jq -c . "$here/$name.schema.json") || { echo "::error::$name.schema.json isn't JSON"; exit 1; }
+    echo "$var=$(sed "s/'/\\\\u0027/g" <<< "$compact")" >> "$GITHUB_ENV"
     ;;
 
   advisor)
@@ -281,23 +278,27 @@ case "$cmd" in
   revise-context)
     merge_base=$1 stage=${2:-} document=${3:-} deliverable=${4:-}
     app
-    # CD's review since the last revision: maintainers only, never bots, oldest first.
-    since=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            --jq '.[] | select(.user.type == "Bot" and .user.id == '"$app_id"' and (.body | test("\\A<!-- factory-revise: "))) | .created_at' \
-            | sort | tail -1)
+    # CD's review since the last revision: people.py's CD (never author_association, which the workflow token
+    # reads as CONTRIBUTOR for a private organization member), never bots, oldest first. Each item keeps its user
+    # until people.py has read it; a failed permission check fails the step rather than drop CD's words. The PR's
+    # conversation is read once: it gives both the last revision and CD's replies since.
+    gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq '.[]' > "$RUNNER_TEMP/pr-comments.ndjson"
+    since=$(jq -r --argjson app "$app_id" \
+            'select(.user.type == "Bot" and .user.id == $app and (.body | test("\\A<!-- factory-revise: "))) | .created_at' \
+            "$RUNNER_TEMP/pr-comments.ndjson" | sort | tail -1)
     since=${since:-1970-01-01T00:00:00Z}
-    trusted='(.user.type != "Bot") and (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))'
+    user='user: (.user | {login, type})'
     {
       gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
-        --jq ".[] | select($trusted and (.submitted_at // \"\") > \"$since\" and (.body // \"\") != \"\")
-              | {kind: \"review\", state, author: .user.login, created_at: .submitted_at, body}"
+        --jq ".[] | select((.submitted_at // \"\") > \"$since\" and (.body // \"\") != \"\")
+              | {kind: \"review\", state, author: .user.login, created_at: .submitted_at, body, $user}"
       gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate \
-        --jq ".[] | select($trusted and .created_at > \"$since\")
-              | {kind: \"inline\", author: .user.login, created_at, path, line: (.line // .original_line), body}"
-      gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-        --jq ".[] | select($trusted and .created_at > \"$since\")
-              | {kind: \"comment\", author: .user.login, created_at, body}"
-    } | jq -s 'sort_by(.created_at)' > "$RUNNER_TEMP/requests.json"
+        --jq ".[] | select(.created_at > \"$since\")
+              | {kind: \"inline\", author: .user.login, created_at, path, line: (.line // .original_line), body, $user}"
+      jq -c "select(.created_at > \"$since\")
+             | {kind: \"comment\", author: .user.login, created_at, body, $user}" "$RUNNER_TEMP/pr-comments.ndjson"
+    } | jq -s . | GH_REPO="$GITHUB_REPOSITORY" python3 -I "$here/people.py" annotate \
+      | jq '[.[] | select(.cd) | del(.user, .cd)] | sort_by(.created_at)' > "$RUNNER_TEMP/requests.json"
     n=$(jq length "$RUNNER_TEMP/requests.json")
     echo "Requests since the last revision: $n" >> "$GITHUB_STEP_SUMMARY"
     [ "$n" -gt 0 ] || { echo "::error::no review comments since the last revision"; exit 1; }
@@ -322,8 +323,8 @@ case "$cmd" in
     if ps -eo stat=,comm= | awk '$2 == "bwrap" && $1 !~ /^Z/ { found = 1 } END { exit !found }'; then
       echo "::error::sandbox processes survived the agent step"; exit 1
     fi
-    # Before any git: refuse a repository the agent could have booby-trapped.
-    "$here/git_guard.sh" "$CHECKS/git-hooks.sha256"
+    # Before any git: the sandbox's placeholders in .git removed, and .git a plain directory.
+    "$here/git_guard.sh"
     ;;
 
   bundle)
@@ -333,39 +334,23 @@ case "$cmd" in
     # frozen copy of the job's excludes, whatever .git/info/exclude now holds.
     g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.ignoreSubmodules=all "$@"; }
     gx() { g -c core.excludesFile="$CHECKS/excludes" "$@"; }
-    # For the job log, in every run: what the sandbox left at the root, and the exclude's patterns, which show whether
-    # Claude Code keeps the job's lines (not seen yet: D2 rule 4), and whether a placeholder outlives its command.
-    # Only the fixed names, and patterns of plain characters, are printed: the log reads workflow commands.
-    seen=""
-    for p in $ROOT_MOUNTS; do
-      if [ -L "$p" ]; then st=symlink
-      elif [ -f "$p" ]; then st="file of $(wc -c < "$p" | tr -d ' ') bytes"
-      elif [ -d "$p" ]; then st=directory
-      elif [ -e "$p" ]; then st=other
-      else st=absent; fi
-      seen="$seen $p: $st;"
-    done
-    echo "At the root after the agent:${seen%;}"
-    if [ -f .git/info/exclude ] && [ ! -L .git/info/exclude ]; then
-      echo ".git/info/exclude: $(wc -l < .git/info/exclude | tr -d ' ') lines, $(grep -c '^#' .git/info/exclude || true) of them comments. Its patterns:"
-      grep -v '^#' .git/info/exclude | grep -xE '[A-Za-z0-9._/*!-]{1,100}' | head -40 | sed 's/^/  /' || true
-    else
-      echo ".git/info/exclude: none"
-    fi
     n=$(g rev-list --count "$base..HEAD")
     echo "Commits since the base: $n" >> "$GITHUB_STEP_SUMMARY"
-    publishes=no
+    publishes=no empty=no
     for s in "$@"; do
-      if [ "$s" = "$status" ]; then publishes=yes; fi
+      if [ "$s" = "$status" ]; then publishes=yes
+      # A revision that answers CD's question and changes nothing (revise's 'done?'): no commit, no bundle.
+      elif [ "$s" = "$status?" ]; then publishes=yes empty=yes; fi
     done
     [ "$publishes" = yes ] || exit 0
-    [ "$n" -gt 0 ] || { echo "::error::status $status but the agent made no commit"; exit 1; }
-    install -d -m 700 "$(dirname "$bundle")"
-    g bundle create -q "$bundle" "$base..HEAD"
-    # The Python module names the publish guard checks the commits against (workspace recorded them before the agent).
-    if [ -f "$CHECKS/python-names.json" ]; then install -m 644 "$CHECKS/python-names.json" "$(dirname "$bundle")/python-names.json"; fi
-    # The bundle is uploaded either way, so the commits survive for CD; publish won't run.
-    echo "bundle=yes" >> "$GITHUB_OUTPUT"
+    if [ "$n" -gt 0 ]; then
+      install -d -m 700 "$(dirname "$bundle")"
+      g bundle create -q "$bundle" "$base..HEAD"
+      # The bundle is uploaded either way, so the commits survive for CD; publish won't run.
+      echo "bundle=yes" >> "$GITHUB_OUTPUT"
+    elif [ "$empty" = no ]; then
+      echo "::error::status $status but the agent made no commit"; exit 1
+    fi
     # The sandbox's mount points at the root (ROOT_MOUNTS): one a killed sandbox left (quiesce kills one that outlived
     # the agent) is an empty, untracked placeholder, so remove it. A tracked one is the check's below; any other
     # untracked one fails it too, named here when only the job's excludes hide it, and not when the project ignores it.
@@ -408,7 +393,7 @@ case "$cmd" in
     ;;
 
   *)
-    echo "usage: agent_job.sh freeze|mcp|services|workspace|excludes|browser|issue-context|schema|advisor|revise-context|quiesce|bundle|stats|lost|metrics ..." >&2
+    echo "usage: agent_job.sh freeze|mcp|services|workspace|excludes|browser|issue-context|issue-comments|schema|advisor|revise-context|quiesce|bundle|stats|lost|metrics ..." >&2
     exit 2
     ;;
 esac

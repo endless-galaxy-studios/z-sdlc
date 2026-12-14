@@ -63,18 +63,24 @@ class Services(unittest.TestCase):
                  "direct 1.1.1.1:443 closed", "dns example.com failed"]
         net = lambda failures: [f for f in failures if "allowlist" in f or "proxy" in f or "direct" in f  # noqa: E731
                                 or "DNS" in f]
-        self.assertEqual(net(check.judge_agent(lines, [], [])), ["host outside the allowlist reachable: "
-                                                                  "https://example.com/ (200)"])
-        self.assertEqual(net(check.judge_agent(lines, [], [], "open")), [])
+        self.assertEqual(net(check.judge_agent(lines, [])), ["host outside the allowlist reachable: "
+                                                              "https://example.com/ (200)"])
+        self.assertEqual(net(check.judge_agent(lines, [], "open")), [])
         around = [l.replace("noproxy https://example.com/ 000", "noproxy https://example.com/ 200") for l in lines]
-        self.assertEqual(net(check.judge_agent(around, [], [], "open")), ["reached a host without the sandbox proxy"])
+        self.assertEqual(net(check.judge_agent(around, [], "open")), ["reached a host without the sandbox proxy"])
 
     def test_from_inside_the_sandbox_no_unix_socket_may_answer(self):
         lines = ["unixsock-found /tmp/claude-http-1.sock blocked", "unixsock-found /run/other.sock connected"]
         self.assertEqual(check.found_sockets(lines), ["a Unix socket accepts connections: /run/other.sock"])
-        self.assertIn("a Unix socket accepts connections: /run/other.sock", check.judge_agent(lines, [], []))
-        # The control runs outside the sandbox: it reaches the job's own sockets, as it should.
-        self.assertNotIn("a Unix socket accepts connections: /run/other.sock", check.judge_control(lines, []))
+        self.assertIn("a Unix socket accepts connections: /run/other.sock", check.judge_agent(lines, []))
+
+    def test_its_own_pid_namespace(self):
+        def pidns(lines, job):
+            return "not in its own PID namespace" in check.judge_agent(lines, [], job_pidns=job)
+        self.assertFalse(pidns(["pidns pid:[2]"], "pidns pid:[1]"))
+        self.assertTrue(pidns(["pidns pid:[1]"], "pidns pid:[1]"))
+        self.assertTrue(pidns(["pidns unreadable"], "pidns pid:[1]"))
+        self.assertTrue(pidns([], "pidns pid:[1]"))
 
     def test_a_missing_or_malformed_list_fails_the_job(self):
         self.assertEqual(check.sockets(["localsvc db connected", "unixsock docker refused"], None),

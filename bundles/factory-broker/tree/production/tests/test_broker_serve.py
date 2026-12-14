@@ -1,7 +1,7 @@
 """Serving a request (z-sdlc process/factory.md D4 rules 7-9, 12): the caller must be the runner user, one deadline for the
-request line, signed refusals, never twice, an interrupted run blocks every gate until `resolve`; the broker's lock and
-the block's host locks; health's rate limit; and the root commands. Carried over from the third project's broker tests
-(test_review.py, test_round2.py)."""
+request line, the line the gate run's execute job sends, refusals bound to the request once the run checks out, never
+twice, an interrupted run blocks every gate until `resolve`; the broker's lock and the block's host locks; health's rate
+limit; and the root commands. Carried over from the third project's broker tests (test_review.py, test_round2.py)."""
 
 import fcntl
 import io
@@ -40,15 +40,17 @@ class EnvBase(unittest.TestCase):
         fcntl.flock(held, fcntl.LOCK_EX)
 
     def baseline(self):
-        self.assertEqual(fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, self.env.svc_factory(),
+        self.assertEqual(fo.cmd_baseline(self.cfg, self.env.cat, "n", False, self.env.svc_factory(),
                                          fakes.Console()), 0)
 
-    def serve(self, routes=None, cat=None, run_id=55):
-        routes = routes if routes is not None else fakes.gate_routes(self.env)[0]
+    def serve(self, routes=None, request=None, cat=None, run_id=55, line=None):
+        """The receipt for one request line (by default the execute job's, for the request gate_routes builds)."""
+        if routes is None:
+            routes, request = fakes.gate_routes(self.env)
         gh = fo.GitHub(self.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
-        signed = fo.serve_one(self.cfg, gates, cat or self.env.cat, json.dumps({"run_id": run_id, "pr": 7, "token": TOKEN}),
-                              self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh))
-        return gates.verify_receipt(self.env.public, signed)
+        reply = fo.serve_one(self.cfg, gates, cat or self.env.cat, line or fakes.serve_line(request, run_id=run_id),
+                             svc_factory=lambda cfg, token: self.env.services(gh))
+        return gates.receipt_of(reply)
 
 
 class ServeConnTest(EnvBase):
@@ -59,14 +61,14 @@ class ServeConnTest(EnvBase):
         self.addCleanup(self.b.close)
 
     def serve_conn(self, uid, runner=1000, timeout=5, unusable=None):
-        return fo.serve_conn(self.cfg, gates, self.env.cat, self.b, self.env.secret, runner_uid=runner,
+        return fo.serve_conn(self.cfg, gates, self.env.cat, self.b, runner_uid=runner,
                              peer_uid_fn=lambda sock: uid, read_timeout=timeout, unusable=unusable)
 
     def receipt(self):
-        return gates.verify_receipt(self.env.public, json.loads(self.a.recv(1 << 16)))
+        return gates.receipt_of(json.loads(self.a.recv(1 << 16)))
 
     def test_a_caller_that_is_not_the_runner_user_is_refused(self):
-        self.a.sendall(json.dumps({"run_id": 1, "pr": 2, "token": TOKEN}).encode() + b"\n")
+        self.a.sendall(fakes.serve_line(run_id=1, pr=2).encode() + b"\n")
         self.serve_conn(uid=4242)
         receipt = self.receipt()
         self.assertEqual(receipt["status"], "refused")
@@ -81,8 +83,8 @@ class ServeConnTest(EnvBase):
         self.serve_conn(uid=1000, timeout=0.2)
         self.assertIn("no request", self.receipt()["reason"])
 
-    def test_what_roots_load_found_is_a_signed_refusal(self):
-        self.a.sendall(json.dumps({"run_id": 1, "pr": 2, "token": TOKEN}).encode() + b"\n")
+    def test_what_roots_load_found_is_a_refusal(self):
+        self.a.sendall(fakes.serve_line(run_id=1, pr=2).encode() + b"\n")
         self.serve_conn(uid=1000, unusable=["ops.json isn't usable: rollbacks must be false"])
         receipt = self.receipt()
         self.assertEqual(receipt["status"], "refused")
@@ -90,8 +92,8 @@ class ServeConnTest(EnvBase):
         self.assertTrue(gates.unbound_refusal(receipt))
 
     def test_deeply_nested_json_is_a_malformed_request_not_a_crash(self):
-        signed = fo.serve_one(self.cfg, gates, self.env.cat, "[" * 200000, self.env.secret)
-        self.assertIn("malformed", gates.verify_receipt(self.env.public, signed)["reason"])
+        reply = fo.serve_one(self.cfg, gates, self.env.cat, "[" * 200000)
+        self.assertIn("malformed", gates.receipt_of(reply)["reason"])
 
     def test_the_peer_uid_helper_reads_so_peercred(self):
         if not hasattr(socket, "SO_PEERCRED"):
@@ -155,39 +157,74 @@ class ServeOneTest(EnvBase):
         self.assertEqual(receipt["status"], "refused")
         self.assertIn("interrupted (r9)", receipt["reason"])
         self.assertIn(f"sudo {fo.USER_AGENT} resolve r9 failed", receipt["reason"])
-        self.assertEqual(fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "checked by hand"), 0)
+        self.assertEqual(fo.cmd_resolve(self.cfg, "r9", "checked by hand"), 0)
         finish = fo.ledger_entries(self.cfg["ledger"])[-1]
         self.assertTrue(finish["resolved"])
-        self.assertEqual(gates.verify_receipt(self.env.public, finish["signed"])["status"], "failed")
+        self.assertEqual(finish["receipt"]["status"], "failed")
         self.assertEqual(self.serve()["status"], "done")
 
     def test_resolve_refuses_a_run_that_isnt_unfinished(self):
         with self.assertRaises(fo.Refused):
-            fo.cmd_resolve(self.cfg, gates, self.env.secret, "nope", "n")
+            fo.cmd_resolve(self.cfg, "nope", "n")
 
-    def test_no_recorded_state_is_a_signed_refusal(self):
+    def test_no_recorded_state_is_a_refusal_bound_to_the_request(self):
         receipt = self.serve()
         self.assertEqual(receipt["status"], "refused")
         self.assertIn("baseline", receipt["reason"])
         self.assertEqual((receipt["pr"], receipt["gate"]), (7, "G1"))
 
-    def test_a_run_that_isnt_approved_is_refused(self):
+    def test_the_line_the_execute_job_sends_gets_a_receipt_the_report_job_accepts(self):
         self.baseline()
-        routes, _ = fakes.gate_routes(self.env)
+        routes, request = fakes.gate_routes(self.env)
+        # factory-gate.yml's execute job builds the line with printf, from the prepare job's outputs.
+        line = ('{"run_id":%s,"pr":%s,"gate":"%s","attempt":%s,"kind":"%s","digest":"%s","token":"%s"}\n'
+                % (55, 7, request["gate"], request["attempt"], request["kind"], request["digest"], TOKEN))
+        gh = fo.GitHub(self.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
+        reply = fo.serve_one(self.cfg, gates, self.env.cat, line, svc_factory=lambda cfg, token: self.env.services(gh))
+        payload, status = gates.report_result(json.loads(json.dumps(reply, sort_keys=True)), request, self.env.cat)
+        self.assertEqual(status, "done", reply)
+        self.assertEqual(payload, reply)
+
+    def test_whoever_github_lets_approve_is_recorded(self):
+        """The environment's required reviewers decide who may approve: the broker records whoever GitHub says did."""
+        self.baseline()
+        routes, request = fakes.gate_routes(self.env)
         routes["actions/runs/55/approvals"] = [{"state": "approved", "user": {"id": 999}, "environments": [{"name": "factory-production"}]}]
-        receipt = self.serve(routes)
-        self.assertEqual(receipt["status"], "refused")
-        self.assertIn("no approver", receipt["reason"])
+        self.assertEqual(self.serve(routes, request)["status"], "done")
+        start = next(e for e in fo.ledger_entries(self.cfg["ledger"]) if e["event"] == "start")
+        self.assertEqual(start["approver"], 999)
+
+    def test_a_run_that_isnt_approved_or_isnt_this_prs_is_refused_bound_to_no_request(self):
+        self.baseline()
+
+        def approvals(state, env):
+            return {"actions/runs/55/approvals": [{"state": state, "user": {"id": 999}, "environments": [{"name": env}]}]}
+        cases = (("no approval", {"actions/runs/55/approvals": []}, "no one approved"),
+                 ("another environment", approvals("approved", "other"), "no one approved"),
+                 ("rejected", approvals("rejected", "factory-production"), "no one approved"),
+                 ("another PR's run", {"display_title": "factory-gate #9"}, "isn't this PR's gate run"))
+        for why, change, needle in cases:
+            with self.subTest(why):
+                routes, request = fakes.gate_routes(self.env)
+                if "display_title" in change:
+                    routes["actions/runs/55"].update(change)
+                else:
+                    routes.update(change)
+                receipt = self.serve(routes, request)
+                self.assertEqual(receipt["status"], "refused")
+                self.assertIn(needle, receipt["reason"])
+                self.assertTrue(gates.unbound_refusal(receipt))
+        self.assertFalse(any(e.get("event") == "start" for e in fo.ledger_entries(self.cfg["ledger"])))
 
     def test_a_changed_package_digest_refuses_and_says_to_rerun_setup(self):
         self.baseline()
-        routes, _ = fakes.gate_routes(self.env)
+        routes, request = fakes.gate_routes(self.env)
         (self.env.lib / fo.HOST_MODULE).write_text("# installed after approval\n")
-        receipt = self.serve(routes)
+        receipt = self.serve(routes, request)
         self.assertEqual(receipt["status"], "refused")
         self.assertIn("re-runs setup", receipt["reason"])
 
-    def test_a_held_lock_is_a_signed_refusal(self):
+    def test_a_held_lock_is_a_refusal_bound_to_no_request(self):
         self.hold()
         with mock.patch.object(fo, "LOCK_WAIT_S", 0):
             receipt = self.serve()
@@ -246,8 +283,8 @@ class LockAndHealthStampTest(EnvBase):
         self.hold()
         svc = self.env.svc_factory()
         with self.assertRaises(fo.Refused):
-            fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, svc, fakes.Console(), lock_wait_s=0)
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, svc, lock_wait_s=0)
+            fo.cmd_baseline(self.cfg, self.env.cat, "n", False, svc, fakes.Console(), lock_wait_s=0)
+        issues, line = fo.drift_check(self.cfg, self.env.cat, svc, lock_wait_s=0)
         self.assertIsNone(issues)
         self.assertIn("lock", line)
         with self.assertRaises(fo.Refused):
@@ -255,7 +292,7 @@ class LockAndHealthStampTest(EnvBase):
         with self.assertRaises(fo.Refused):
             fo.cmd_fetch(self.cfg, self.env.repo.git, fakes.Console(), lock_wait_s=0)
         with self.assertRaises(fo.Refused):
-            fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "n", lock_wait_s=0)
+            fo.cmd_resolve(self.cfg, "r9", "n", lock_wait_s=0)
         self.assertEqual(self.env.sandbox.runs, [])
 
     def stamp(self, age):
@@ -313,7 +350,7 @@ class DiagnoseTest(EnvBase):
 class CommandsTest(unittest.TestCase):
     def test_broker_commands_refuse_to_run_unless_root(self):
         with mock.patch.object(fo, "LIB", fo.pathlib.Path("/usr/local/lib/factory-prod")):
-            for cmd in ("check", "serve", "baseline", "health", "diagnose", "drift-check", "pubkey", "resolve", "fetch"):
+            for cmd in ("check", "serve", "baseline", "health", "diagnose", "drift-check", "resolve", "fetch"):
                 with mock.patch("os.geteuid", return_value=1000), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                     self.assertEqual(fo.main(["factory_op.py", cmd, "x"]), 2, cmd)
                 self.assertIn("runs as root", err.getvalue())

@@ -13,14 +13,17 @@ never agent text. A value it can't read is null, which the loop reads as unknown
 
 import json
 import os
+import pathlib
 import re
 import sys
 
-STAGES = {"triage", "reproduce", "implement", "execute", "plan", "spec", "revise", "improve"}
+# The stage names a record may carry: the ones stages.json, beside this script, lists for some workflow's agent jobs.
+_REGISTRY = json.loads((pathlib.Path(__file__).resolve().parent / "stages.json").read_text())
+STAGES = {n for e in _REGISTRY["workflows"].values() for n in e.get("metrics", [])}
 # Every stage's outcome values (triage returns `state`; the others `status`).
-STATUSES = {"ready-for-dispatch", "ready-to-plan", "needs-input", "wait", "done", "escalated", "rescope",
+STATUSES = {"ready-for-dispatch", "ready-to-plan", "needs-input", "wait", "done", "escalated", "unfinished", "rescope",
             "failed", "awaiting-approval", "split", "reproduced", "partially-reproduced", "not-reproduced", "blocked"}
-INPUT_KEYS = {"tier", "advisor", "model", "compare"}
+INPUT_KEYS = {"tier", "advisor", "model"}
 INPUT_VALUE = re.compile(r"^[a-z0-9.-]{0,40}$")
 MODEL = re.compile(r"^claude-[a-z0-9.-]{1,60}$")
 SUBTYPE = re.compile(r"^[a-z_]{1,40}$")

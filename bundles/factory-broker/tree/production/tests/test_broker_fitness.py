@@ -67,7 +67,7 @@ class PoisonedBase(unittest.TestCase):
 
     def baseline(self):
         console = fakes.Console()
-        self.assertEqual(fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "first", False,
+        self.assertEqual(fo.cmd_baseline(self.cfg, self.env.cat, "first", False,
                                          self.env.svc_factory(), console), 0, console.lines)
         return console
 
@@ -80,7 +80,7 @@ class RootRunsNoProjectCodeTest(PoisonedBase):
     def test_check_runs_offline_without_the_lock(self):
         with mock.patch.object(fo, "broker_lock", side_effect=AssertionError("check took the lock")), \
                 mock.patch("socket.socket.connect", side_effect=AssertionError("check made a request")):
-            problems = fo.check(self.cfg, self.env.cat, gates)
+            problems = fo.check(self.cfg, self.env.cat)
         self.assertIsInstance(problems, list)
         self.assertFalse(any("POISONED" in p for p in problems), problems)
 
@@ -102,23 +102,23 @@ class RootRunsNoProjectCodeTest(PoisonedBase):
 
     def test_drift_check(self):
         self.baseline()
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, self.env.svc_factory())
+        issues, line = fo.drift_check(self.cfg, self.env.cat, self.env.svc_factory())
         self.assertEqual(issues, [], line)
 
     def test_serve_a_gate_end_to_end(self):
         self.baseline()
-        routes, _ = fakes.gate_routes(self.env)
+        routes, request = fakes.gate_routes(self.env)
         gh = fo.GitHub(self.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
-        line = json.dumps({"run_id": 55, "pr": 7, "token": TOKEN})
-        signed = fo.serve_one(self.cfg, gates, self.env.cat, line, self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh))
-        receipt = gates.verify_receipt(self.env.public, signed)
+        reply = fo.serve_one(self.cfg, gates, self.env.cat, fakes.serve_line(request),
+                             svc_factory=lambda cfg, token: self.env.services(gh))
+        receipt = gates.receipt_of(reply)
         self.assertEqual(receipt["status"], "done", receipt.get("reason"))
 
     def test_resolve(self):
         fo.ledger_append(self.cfg["ledger"], {"event": "start", "run": "r9", "repo": self.cfg["repo"], "pr": 7, "issue": 3,
                                               "gate": "G1", "attempt": 1, "digest": "d" * 64, "github_run": 5, "kind": "ops",
                                               "head": "a" * 40, "at": "x", "approver": 1})
-        self.assertEqual(fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "checked by hand"), 0)
+        self.assertEqual(fo.cmd_resolve(self.cfg, "r9", "checked by hand"), 0)
 
     def test_the_loader_is_called_only_by_op_main_and_nothing_imports_the_module_by_name(self):
         tree = ast.parse(pathlib.Path(fo.__file__).read_text())
@@ -263,20 +263,20 @@ class NoRollbackTest(PoisonedBase):
             with self.subTest(kind):
                 before = fo.ledger_entries(self.cfg["ledger"])
                 with self.assertRaises(fo.Refused) as cm:
-                    fo.execute(self.cfg, gates, self.env.cat, self.request(kind), "def", fakes.APPROVER, 55, before,
-                               lambda r: r, TOKEN, self.env.services(fakes.github_for(self.cfg, self.env.repo, [])),
-                               self.env.public, host_run="run1")
+                    fo.execute(self.cfg, gates, self.env.cat, self.request(kind), "def", fakes.APPROVER, 55, before, TOKEN,
+                               self.env.services(fakes.github_for(self.cfg, self.env.repo, [])), host_run="run1")
                 self.assertIn("rollback", str(cm.exception))
                 self.assertEqual(fo.ledger_entries(self.cfg["ledger"]), before)
                 self.assertEqual(len(self.env.sandbox.runs), self.runs_before)
 
-    def test_the_refusal_is_signed(self):
+    def test_the_refusal_is_this_requests(self):
         routes, request = fakes.gate_routes(self.env)
         gh = fo.GitHub(self.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
         with mock.patch.object(fo, "rebuild", return_value=({**request, "rollback": [{"id": "u", "op": "health", "with": {}}]}, "def")):
-            signed = fo.serve_one(self.cfg, gates, self.env.cat, json.dumps({"run_id": 55, "pr": 7, "token": TOKEN}),
-                                  self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh))
-        receipt = gates.verify_receipt(self.env.public, signed)
+            reply = fo.serve_one(self.cfg, gates, self.env.cat, fakes.serve_line(request),
+                                 svc_factory=lambda cfg, token: self.env.services(gh))
+        receipt = gates.receipt_of(reply)
+        self.assertEqual((receipt["digest"], receipt["gate"], receipt["pr"]), (request["digest"], "G1", 7))
         self.assertEqual(receipt["status"], "refused")
         self.assertIn("rollback", receipt["reason"])
         self.assertFalse(any(e.get("event") == "start" for e in fo.ledger_entries(self.cfg["ledger"])))
@@ -287,15 +287,15 @@ class NoRollbackTest(PoisonedBase):
         routes, request = fakes.gate_routes(self.env, kind="release")
         gh = fo.GitHub(self.cfg["repo"], TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
         with mock.patch.object(fo, "rebuild", side_effect=AssertionError("rebuilt a release request")):
-            signed = fo.serve_one(self.cfg, gates, cat, json.dumps({"run_id": 55, "pr": 7, "token": TOKEN}),
-                                  self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh))
-        receipt = gates.verify_receipt(self.env.public, signed)
+            reply = fo.serve_one(self.cfg, gates, cat, fakes.serve_line(request),
+                                 svc_factory=lambda cfg, token: self.env.services(gh))
+        receipt = gates.receipt_of(reply)
         self.assertEqual(receipt["status"], "refused")
         self.assertIn("release_gates", receipt["reason"])
         req = {**self.request("release"), "rollback": []}
         with self.assertRaises(fo.Refused) as cm:
             fo.execute(self.cfg, gates, cat, req, "def", fakes.APPROVER, 55, fo.ledger_entries(self.cfg["ledger"]),
-                       lambda r: r, TOKEN, self.env.services(gh), self.env.public, host_run="run1")
+                       TOKEN, self.env.services(gh), host_run="run1")
         self.assertIn("release_gates", str(cm.exception))
         self.assertEqual(len(self.env.sandbox.runs), self.runs_before)
 
@@ -384,7 +384,7 @@ class InstanceTest(unittest.TestCase):
 
     def test_main_refuses_every_command_outside_a_tiers_install_path(self):
         for lib in ("/usr/local/lib/production", "/tmp/elsewhere/factory-prod"):
-            for cmd in ("check", "serve", "baseline", "op", "egress", "pubkey"):
+            for cmd in ("check", "serve", "baseline", "op", "egress", "resolve"):
                 with self.subTest(lib=lib, cmd=cmd), mock.patch.object(fo, "LIB", pathlib.Path(lib)), \
                         mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                     self.assertEqual(fo.main(["factory_op.py", cmd, "x"]), 2)
@@ -421,9 +421,8 @@ class DigestTest(unittest.TestCase):
         factory, lib = root / "repo" / ".github" / "factory", root / "usr" / "factory-prod"
         (factory / "production").mkdir(parents=True)
         lib.mkdir(parents=True)
-        for name in ("gates.py", "ed25519.py"):
-            shutil.copy(fakes.FACTORY / name, factory / name)
-            shutil.copy(fakes.FACTORY / name, lib / name)
+        shutil.copy(fakes.FACTORY / "gates.py", factory / "gates.py")
+        shutil.copy(fakes.FACTORY / "gates.py", lib / "gates.py")
         sources = {"factory_op.py": fakes.PROD / "factory_op.py", fo.HOST_MODULE: fakes.FAKE_HOST}
         for name, src in sources.items():
             shutil.copy(src, factory / "production" / name)

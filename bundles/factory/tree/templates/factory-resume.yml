@@ -14,14 +14,14 @@ permissions: {}
 
 jobs:
   resume:
-    # Issues only (issue_comment also fires on PRs); waiting on CD; a human with repo
-    # access (the same roles sdlc-triage treats as CD), never a bot.
+    # Issues only (issue_comment also fires on PRs); waiting on CD; never a bot. Whether the author is CD
+    # is people.py's check, the first step: never author_association, which the workflow token reads as
+    # CONTRIBUTOR for a private organization member.
     if: >-
       !github.event.issue.pull_request &&
       github.event.issue.state == 'open' &&
       contains(github.event.issue.labels.*.name, 'factory:needs-input') &&
-      github.event.comment.user.type != 'Bot' &&
-      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+      github.event.comment.user.type != 'Bot'
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}
@@ -30,12 +30,41 @@ jobs:
       group: factory-resume-${{ github.event.issue.number }}
     permissions:
       actions: write
+      contents: read
       # Only the failure report's fallback, if the App token can't be made.
       issues: write
     steps:
+      # people.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # Before the App token: a reply that isn't CD's restarts nothing.
+      - name: Is the reply CD's
+        id: cd
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+          AUTHOR_TYPE: ${{ github.event.comment.user.type }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          # 0: CD; 1: not CD, a plain no; anything else: the check failed, which fails the step.
+          code=0
+          python3 -I .github/factory/people.py is-cd --login "$AUTHOR" --type "$AUTHOR_TYPE" || code=$?
+          case $code in
+            0) echo "cd=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "cd=false" >> "$GITHUB_OUTPUT"
+               echo "The reply on #$ISSUE_NUMBER isn't CD's (people.py); nothing restarted." >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit 1 ;;
+          esac
+
       # Issues only, scoped to this repository: comments and labels show as the factory App.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app
+        if: steps.cd.outputs.cd == 'true'
         # If this fails, nothing is touched (the label stays); the failure report falls back to
         # GITHUB_TOKEN to say so.
         with:
@@ -45,6 +74,7 @@ jobs:
 
       - name: Restart the waiting stage
         id: restart
+        if: steps.cd.outputs.cd == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           DISPATCH_TOKEN: ${{ github.token }}
@@ -68,26 +98,15 @@ jobs:
             --jq '.[] | select(.user.type == "Bot" and .user.id == %{app.user_id}) | .body
                   | capture("\\A<!-- factory-stage: (?<s>[a-z-]+)(?<kv>( [^>]*)?) -->")? | "\(.s)\t\(.kv)"' | tail -n 1)
           stage=${marker%%$'\t'*}
+          kv=${marker#*$'\t'}
+          # The workflow that restarts the stage, the label that shows it in flight, and its dispatch inputs, from
+          # stages.json (stages.py): an execute marker's plan and PR are each checked whole.
+          if ! restart=$(python3 -I .github/factory/stages.py resume "$stage" "$kv" 2> "$RUNNER_TEMP/resume-refused"); then
+            echo "::error::#$ISSUE_NUMBER: $(cat "$RUNNER_TEMP/resume-refused")"; exit 1
+          fi
+          { read -r workflow; read -r label; } <<< "$restart"
           extra=()
-          # Each stage: the workflow that runs it, and the label that shows it in flight.
-          case "$stage" in
-            triage) workflow=factory-triage.yml; label=factory:triage ;;
-            implement) workflow=factory-implement.yml; label=factory:ready-for-dispatch ;;
-            # An executed plan (production gates, design rule D4): its plan, and its PR once a gate was passed.
-            execute)
-              workflow=factory-implement.yml; label=factory:ready-for-dispatch
-              kv=${marker#*$'\t'}
-              plan=$(grep -oE '(^| )plan=docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\.md( |$)' <<< "$kv" | tr -d ' ' | cut -d= -f2 || true)
-              pr=$(grep -oE '(^| )pr=[0-9]+( |$)' <<< "$kv" | tr -d ' ' | cut -d= -f2 || true)
-              [ -n "$plan" ] || { echo "::error::the execute marker on #$ISSUE_NUMBER names no plan"; exit 1; }
-              extra=(-f plan="$plan")
-              if [ -n "$pr" ]; then extra+=(-f continue_pr="$pr"); fi ;;
-            plan) workflow=factory-plan.yml; label=factory:ready-to-plan ;;
-            # CD answered a reproduce run that didn't reproduce (D6 rule 8): reproduce again, with the reply.
-            reproduce) workflow=factory-implement.yml; label=factory:ready-to-plan; extra=(-f reproduce=true) ;;
-            "") echo "::error::no factory-stage marker on #$ISSUE_NUMBER"; exit 1 ;;
-            *) echo "::error::no workflow handles stage '$stage' yet"; exit 1 ;;
-          esac
+          while read -r input; do extra+=(-f "$input"); done < <(tail -n +3 <<< "$restart")
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
           # Claim: swap to the stage's label so the issue always shows it's in flight (stage

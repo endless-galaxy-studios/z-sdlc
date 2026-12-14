@@ -525,7 +525,7 @@ right-hand column says what to do.
 | Pre-existing credentials | Purpose-made logins | A superuser-backed route, secrets in history, no TLS | Audit credential reach first | § 2 item 7 |
 | Scheduled checks | Assumed to run on time | Measured: most hourly slots never ran | An outside heartbeat | § 3.8 |
 | What "copy work" covers | Almost everything | 2.5 of about 83 hours | § 2 finds the rest first | § 2 |
-| The improve loop's schedule (`improve.cron`) | The seed's time, in each | — | A time of its own per project, listed in the organization's record: the improve job runs on the shared runners | An unused time (factory.md Enablement step 2) |
+| The improve loop's schedule (`improve.cron`) | The default's time (`defaults.json`), in each | — | A time of its own per project, listed in the organization's record: the improve job runs on the shared runners | An unused time (factory.md Enablement step 2) |
 
 ---
 

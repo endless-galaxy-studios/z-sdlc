@@ -9,22 +9,21 @@ and the host's own operations, such as a backup. It deploys nothing and rolls no
 offer a bundle marked `pilot`, and it has no `bundle_debut` entry yet. § Adopting it by hand says how the pilot
 project installs it.
 
-**It requires the `factory` bundle,** whose `gates.py`, `ed25519.py` and request client it uses.
+**It requires the `factory` bundle,** whose `gates.py` and request client it uses.
 
-**It's not for a broker that deploys** (the fallback's execution-PR gates, or a broker that follows the release
-branch on a host that can't, D4 rule 13). The factory's incubator keeps its own deploying broker at the same path,
-`production/factory_op.py`: never install this bundle there.
+**It's not for a broker that deploys** (the fallback's execution-PR gates, D4 rule 13). The factory's incubator keeps
+its own deploying broker at the same path, `production/factory_op.py`: never install this bundle there.
 
 ## What it installs
 
 | Path (under `.github/factory/`) | Whose | What |
 |---|---|---|
-| `production/factory_op.py` | the bundle's (migration updates it) | The broker: root commands, the socket server, provenance (D4 rule 7), release gates, the ledger and signed receipts, the sandbox, the egress proxy, and the generic operations (`release-wait`, `health`, `http-check`, `capture-state`, `drift-scan`, `host-check`) |
+| `production/factory_op.py` | the bundle's (migration updates it) | The broker: root commands, the socket server, provenance (D4 rule 7), release gates, the ledger and its receipts, the sandbox, the egress proxy, and the generic operations (`release-wait`, `health`, `http-check`, `capture-state`, `drift-scan`, `host-check`) |
 | `production/tests/` | the bundle's | The broker's tests, on a fake host. The project's CI runs them (`python3 -I -m unittest discover -s .github/factory/production/tests`) |
 | `host/setup-production.sh` | the bundle's | The host's setup, run by CD as root: users, firewall, the broker, its units, the runner, acceptance checks |
 | `production/factory_op_host.py` | the project's (a seed) | The host module: the project's code for its host, run only inside the broker's sandboxed steps. Seeded as a stub where every primitive fails closed |
 | `production/ops.example.json` | the project's (a seed) | The catalog to start from: the generic operations and the `broker` block. A project has a production tier once `production/ops.json` exists (D4 rule 16), so the install stays inert until the enable runbook writes it |
-| `production/config.json` | the project's (a seed) | The repository, branches, approvers, the App's id, and the host's ids block, which only the host module reads |
+| `production/config.json` | the project's (a seed) | The repository, branches, the App's id, and the host's ids block, which only the host module reads |
 | `host/production.conf` | the project's (a seed) | The instance, the agent login, the runner's name and group, LAN DNS, probe ports |
 
 The request client (`host/factory-op-request`) is the factory bundle's: one per host serves every tier.
@@ -55,18 +54,24 @@ this tier's step units is still running, and refuses, naming it, while one is: a
 step running until the step's own time limit, and nothing may start beside it or close its run. Wait for it, or stop
 the unit (`systemctl stop <unit>`), then try again. A step that times out returns only once its unit is gone.
 
+**What a gate run sends.** The gate run's execute job sends the broker one line: the run, the identity of the request
+its prepare job built and CD approved (its gate, attempt, kind and digest), and the job's read-only token. The broker
+checks with GitHub that the run is this PR's `factory-gate.yml` run on the default branch, and that it was approved in
+the production environment, whose required reviewers decide who may approve. It rebuilds the request itself, which
+must still have the approved digest, and answers with its receipt, which its ledger keeps (D4 rules 7 and 8).
+
 **Earlier gates count only as the plan defines them now:** the same title, block and kind, so a gate the plan has
 since made a release gate, or stopped making one, runs again (D4 rule 7).
 
 **The digest** (D4 rule 6) covers the host module by name (`gates.BROKER_MODULES`) and, for a broker with a host
-module, `config.json`, with `gates.py`, `ed25519.py`, `factory_op.py`, `ops.json` and any `ops/*.sh`. Changing any of
+module, `config.json`, with `gates.py`, `factory_op.py`, `ops.json` and any `ops/*.sh`. Changing any of
 them means re-running setup on the host, or every gate is refused; a gate also stops if the installed package changes
 while it runs. Setup installs `config.json` twice from the same fetched copy: in the library, where the broker reads
 and the digest hashes it, and in `/etc/<tier>/`, which only other tiers' setups read, never the broker; `check`
 reports when the two differ. The library must hold the host module, or every command refuses, and setup refuses a
 default branch without one. A command reads the installed package once, from the same bytes it hashes, and refuses,
-to be run again, when setup changed the package while it loaded or while it waited for the lock (a gate's refusal is
-signed; `factory:gate-retry` asks for it again). A root command stopped by any signal that would end it unwinds
+to be run again, when setup changed the package while it loaded or while it waited for the lock (a gate gets a
+refusal, and `factory:gate-retry` asks for it again). A root command stopped by any signal that would end it unwinds
 cleanly: it stops its step and releases what it holds.
 
 **The instance comes from the install path.** The first tier on a host is `factory-prod`; each later one has its
@@ -81,18 +86,18 @@ before it changes anything, and refuses while a gate runs.
 **The ledger** is append-only, and one damaged line stops every command rather than be guessed at. A last line left
 half-written by a crash mid-append is reported by `check` and refuses gates as an interrupted run;
 `resolve --torn-line NOTE` moves the torn bytes to a side file beside the ledger, then replaces the ledger, in one
-rename, with its whole lines and a signed note of what it moved, who and why. Any other unreadable line is CD's to repair by
-hand.
+rename, with its whole lines and a note of what it moved, who and why. Any other unreadable line is CD's to repair by
+hand. Only root writes the ledger, so its records aren't signed. A ledger written by a broker that signed them still
+reads: each record counts as it stands, and the release head and recorded state carry over.
 
 **What it refuses:** a rollback, for every request kind (its catalog says `"rollbacks": false`, so the plan guard
 refuses one first); a release service declared without evidence (D4 rule 15); any catalog or block that breaks the
-rules below. A refusal is signed, like a receipt. Only an `openssl` that is root's, in a directory only root can
-write, ever receives the receipt key; `check` reports any other on the signer's list, though the signer skips it.
+rules below. A refusal is a receipt too, bound to the request once the run checks out.
 
 **The drift check** (`drift-check`, daily on a timer) compares production with the record and walks the release
 branch's history since it. A release gate's merge, mid-plan, is accepted, with the gate's content that the default
 branch doesn't have until the execution PR merges, only when its subject is exactly the pin's (`Merge pull request
-#N from <owner>/factory/release/<pr>-G<n>-<sha12>`, matching the merged commit) and the ledger holds a verified
+#N from <owner>/factory/release/<pr>-G<n>-<sha12>`, matching the merged commit) and the ledger holds a
 release-gate result for that merge, and only for 14 days: after that the drift check names it, since the execution
 PR should have merged by then. Anything else raises the alarm.
 
@@ -185,7 +190,7 @@ written `factory-op`.
    - `production/config.json`: `repo`, `default_branch`, `release_branch` (factory.json's `release.branch`), and
      `environment` when the project renamed it (factory.json's `environments.production`; setup refuses either when
      it differs); `release_head_start`, the commit the release branch was created at, which the first `baseline`
-     starts provenance from; `app_bot_id` and `approvers` (GitHub user ids); the tier's own paths (the seed's are the
+     starts provenance from; `app_bot_id` (the App's GitHub user id); the tier's own paths (the seed's are the
      first tier's; a later tier's are `factory-prod-<instance>`'s, and `clone_dir` is `<clone base>/<name>.git`); and
      the `host` block the host module reads.
    - `host/production.conf`: `AGENT_USER` and `PROD_RUNNER_NAME` (required), the instance, and the rest as needed.
@@ -205,15 +210,14 @@ written `factory-op`.
    register). The tier's first run names the repository: `sudo TIER_OWNER=<owner>/<repository> bash
    .github/factory/host/setup-production.sh`; later runs don't. Then write each `by: cd` secret where setup's `ACTION NEEDED` lines say. **Check:** setup's acceptance
    checks pass, and `sudo factory-op check` prints `"ok": true`.
-8. **[CD] Commit the public key** setup printed (`production/receipt.pub`). **Check:** it's on the default branch.
-9. **[CD] Record a first `baseline`:** `sudo factory-op baseline NOTE`. It checks the release branch's provenance
+8. **[CD] Record a first `baseline`:** `sudo factory-op baseline NOTE`. It checks the release branch's provenance
    from the record, or from `release_head_start`; a commit that reached the branch without the review provenance
    needs (a hotfix) is shown, and recorded only when CD types `accept <sha>` for it. When the release branch already
    has commits CD has reviewed another way, `baseline --advance-release-head NOTE` records the branch's head as the
    new start. **Check:** `sudo factory-op drift-check` prints `drift: ok`.
-10. **A gate end to end:** a throwaway plan with one read gate (`health`). **Check:** its signed receipt verifies,
-    and the factory reports it.
-11. **Release gates on:** `release_gates` true in `ops.json`, merged, then setup run again (the digest moved).
+9. **A gate end to end:** a throwaway plan with one read gate (`health`). **Check:** its receipt answers the request,
+   and the factory reports it.
+10. **Release gates on:** `release_gates` true in `ops.json`, merged, then setup run again (the digest moved).
     **Check:** `check` passes, and a release gate in a plan passes the plan guard.
 
 ## Adopting it by hand (the pilot, or a project with a broker of its own)
@@ -225,7 +229,7 @@ steps 3 and 4, and keeps its ledger:
    host data into the `broker` block. The broker reads a ledger written before it, with no re-baseline, when the
    host module emits the same recorded outputs from the same hashed inputs, byte for byte; `recorded` names exactly
    the outputs the old records hold (a record of fingerprints `<n>` and a key id reads as `fp_<n>` and
-   `fp_key_id`); and the ledger and receipt key stay at the tier's paths. Otherwise the next `baseline` records it
+   `fp_key_id`); and the ledger stays at the tier's path. Otherwise the next `baseline` records it
    afresh, keeping the release head.
 2. **Its settings, in the generic shape:** `config.json` with the tier's own paths (its ledger in
    `/var/lib/<tier>/`, its clone under `/var/lib/<tier>-clone/`), `release_head_start` and the `host` block; and
@@ -243,18 +247,23 @@ steps 3 and 4, and keeps its ledger:
 What a release of the bundle can make due. `sdlc-migrate` follows this after copying the bundle's files
 (`[sdlc-root]/process/runbooks.md` § After migrating) and reports each item that applies; CD does them.
 
-- **The broker changed** (`production/factory_op.py`), or the factory bundle's `gates.py` or `ed25519.py` → re-run
-  setup on the host before the next gate, or every gate is refused. The same for the project's own `config.json`,
+- **The broker changed** (`production/factory_op.py`), or the factory bundle's `gates.py` → re-run setup on the host
+  before the next gate, or every gate is refused. The same for the project's own `config.json`,
   `ops.json` and host module, whenever they change.
 - **Setup changed** (`host/setup-production.sh`) → re-run setup.
 - **The request client changed** (the factory bundle's `host/factory-op-request`) → re-run setup, which shows the
   installed client's difference and replaces it only with `REPLACE_CLIENT=1`.
 - **The catalog's rules changed:** the bundle's catalog test fails in the project's CI on its `ops.json` → change
   `ops.json` as the failure says (a seed is never rewritten), then re-run setup.
+- **Once, when receipts stopped being signed** (the broker reads no key and no approver list) → in one PR, delete the
+  committed `production/receipt.pub`, and delete `approvers` from `production/config.json`. Nothing reads either now.
+  Once it merges, re-run setup. It deletes the receipt signing key on the host (`/etc/<tier>/receipt.key`) and the
+  installed `ed25519.py` and `receipt.pub`. The ledger keeps its records, so no new `baseline` is needed. **Check:**
+  `sudo factory-op check` prints `"ok": true`.
 
 ## Integration
 
-- **Requires:** the `factory` bundle (`gates.py`, `ed25519.py`, `host/factory-op-request`)
+- **Requires:** the `factory` bundle (`gates.py`, `host/factory-op-request`)
 - **Rules it implements:** `[sdlc-root]/process/factory.md` § D4, `[sdlc-root]/process/production-gates.md`
 - **Driven by:** `sdlc-run-runbook` (`factory-broker-enablement`)
 - **Followed by:** `sdlc-migrate` (§ After migrating)

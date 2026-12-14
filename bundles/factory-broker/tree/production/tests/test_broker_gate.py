@@ -35,19 +35,19 @@ class GateBase(unittest.TestCase):
     def capture_state(self, release_head):
         return self.env.capture_state(release_head)
 
-    def gh(self, merges=(), by=None, extra=None):
-        return fakes.github_for(self.cfg, self.repo, merges, approver=by, extra=extra)
+    def gh(self, merges=(), extra=None):
+        return fakes.github_for(self.cfg, self.repo, merges, extra=extra)
 
-    def pregate(self, merges=(), ops=("health",), state=None, by=None, extra=None):
+    def pregate(self, merges=(), ops=("health",), state=None, extra=None):
         run_capture = fo.capture_runner(self.cfg, self.env.cat, self.env.sandbox, self.env.tmp / "logs", "pre")
-        return fo.pregate(self.cfg, self.block, self.gh(merges, by, extra), self.repo.git, state or self.state, run_capture,
+        return fo.pregate(self.cfg, self.block, self.gh(merges, extra), self.repo.git, state or self.state, run_capture,
                           list(ops), TOKEN)
 
     def merge(self, files):
         return self.repo.merge_pr(files)
 
-    def append_baseline(self, state, secret=None, at=BASELINE_AT):
-        self.env.append_baseline(state, secret=secret, at=at)
+    def append_baseline(self, state, at=BASELINE_AT):
+        self.env.append_baseline(state, at=at)
 
     def services(self, merges=(), gh=None):
         return fo.Services(gh or self.gh(merges), self.repo.git, lambda run: self.env.sandbox)
@@ -69,25 +69,25 @@ class PregateTest(GateBase):
 
     def test_a_service_serving_an_older_content_equal_commit_passes(self):
         sha = self.merge({"README": "r2"})  # no service's files change
-        head, _, _ = self.pregate(merges=[(sha, 1, None)])
+        head, _, _ = self.pregate(merges=[(sha, 1)])
         self.assertEqual(head, sha)
 
     def test_a_service_whose_content_differs_refuses_naming_it(self):
         sha = self.merge({"jobs/work.txt": "j2"})
-        msg = self.refused(merges=[(sha, 1, None)])
+        msg = self.refused(merges=[(sha, 1)])
         self.assertIn("jobs", msg)
         self.assertIn("isn't serving", msg)
 
     def test_content_check_uses_the_declared_glob_patterns(self):
         sha = self.merge({"web/deep/dir/x.txt": "new", "docs/other.txt": "d"})
-        self.assertIn("web", self.refused(merges=[(sha, 1, None)]))
+        self.assertIn("web", self.refused(merges=[(sha, 1)]))
         self.assertTrue(self.repo.git.content_equal(self.repo.base, sha, ["/jobs/**"]))
         self.assertFalse(self.repo.git.content_equal(self.repo.base, sha, ["/web/**"]))
         self.assertTrue(self.repo.git.content_equal(self.repo.base, sha, ["/web-not/**"]))
 
     def test_a_shared_path_counts_for_every_service_that_declares_it(self):
         sha = self.merge({"shared/lib.txt": "s2"})
-        msg = self.refused(merges=[(sha, 1, None)])
+        msg = self.refused(merges=[(sha, 1)])
         self.assertTrue(msg.startswith("web:"), msg)
 
     def test_a_serving_commit_that_is_not_an_ancestor_refuses(self):
@@ -149,11 +149,11 @@ class PregateTest(GateBase):
 
     def test_a_checked_service_that_isnt_a_release_service_joins_the_content_check(self):
         sha = self.merge({"proxy/p.txt": "p2"})
-        self.assertIn("proxy", self.refused(merges=[(sha, 1, None)]))
+        self.assertIn("proxy", self.refused(merges=[(sha, 1)]))
 
     def test_a_service_that_isnt_checked_is_never_content_checked(self):
         sha = self.merge({"cache/c.txt": "c2"})
-        head, _, _ = self.pregate(merges=[(sha, 1, None)])
+        head, _, _ = self.pregate(merges=[(sha, 1)])
         self.assertEqual(head, sha)
 
     def test_a_failed_capture_refuses(self):
@@ -174,12 +174,6 @@ class ProvenanceTest(GateBase):
                                                                  "merged_by": {"id": fakes.APPROVER}}}
         self.assertIn(f"release without a PR: {merge}", self.refused(extra=extra))
 
-    def test_a_merge_commit_of_a_pr_merged_by_a_non_approver_refuses(self):
-        sha = self.merge({"README": "r2"})
-        msg = self.refused(merges=[(sha, 1, 424242)])
-        self.assertIn("release without a PR", msg)
-        self.assertIn("approver", msg)
-
     def test_a_pr_into_another_branch_does_not_count(self):
         sha = self.merge({"README": "r2"})
         routes = {f"commits/{sha}/pulls": [{"number": 1, "merge_commit_sha": sha}],
@@ -195,14 +189,14 @@ class ProvenanceTest(GateBase):
     def test_every_merge_since_the_record_is_checked_not_just_the_last(self):
         first = self.merge({"README": "r2"})
         second = self.merge({"README": "r3"})
-        msg = self.refused(merges=[(second, 2, None)], extra={f"commits/{first}/pulls": []})
+        msg = self.refused(merges=[(second, 2)], extra={f"commits/{first}/pulls": []})
         self.assertIn(first, msg)
-        head, _, _ = self.pregate(merges=[(first, 1, None), (second, 2, None)])
+        head, _, _ = self.pregate(merges=[(first, 1), (second, 2)])
         self.assertEqual(head, second)
 
     def test_a_hotfix_branch_main_never_saw_refuses(self):
         sha = self.repo.merge_pr({"README": "hot"}, via_main=False)
-        self.assertIn("merged a branch that is not in main", self.refused(merges=[(sha, 1, None)]))
+        self.assertIn("merged a branch that is not in main", self.refused(merges=[(sha, 1)]))
 
     def test_a_force_pushed_branch_refuses_when_the_recorded_head_is_not_an_ancestor(self):
         self.repo.sh("checkout", "-q", "--orphan", "other")
@@ -285,21 +279,18 @@ def request(steps=None, **changes):
 
 
 class ExecuteAndRecordsTest(GateBase):
-    def sign(self, receipt):
-        return gates.sign_receipt(self.env.secret, receipt)
-
     def run_gate(self, steps=None, svc=None, entries=None, req=None):
         entries = entries if entries is not None else fo.ledger_entries(self.cfg["ledger"])
-        return fo.execute(self.cfg, gates, self.env.cat, req or request(steps), "def", fakes.APPROVER, 55, entries, self.sign,
-                          TOKEN, svc or self.services(), self.env.public, host_run="run1")
+        return fo.execute(self.cfg, gates, self.env.cat, req or request(steps), "def", fakes.APPROVER, 55, entries, TOKEN,
+                          svc or self.services(), host_run="run1")
 
     def recorded(self):
-        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]), gates, self.env.public)
+        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]))
 
     def test_a_done_gate_records_the_new_state_with_the_head_it_checked(self):
         self.append_baseline(self.state)
         sha = self.merge({"README": "r2"})
-        receipt = self.run_gate(svc=self.services([(sha, 1, None)]))["receipt"]
+        receipt = self.run_gate(svc=self.services([(sha, 1)]))["receipt"]
         self.assertEqual(receipt["status"], "done", receipt)
         self.assertEqual(receipt["release_head"], sha)
         self.assertEqual(self.recorded(), {"release_head": sha, "recorded": self.state["recorded"]})
@@ -412,31 +403,15 @@ class ExecuteAndRecordsTest(GateBase):
         steps = [{"id": f"s{i}", "op": "snapshot-now", "with": {}} for i in range(4)]
         with self.assertRaises(fo.Refused) as cm:
             fo.execute(self.cfg, gates, fakes.load(cat), request(steps), "def", fakes.APPROVER, 55,
-                       fo.ledger_entries(self.cfg["ledger"]), self.sign, TOKEN, self.services(), self.env.public, host_run="run1")
+                       fo.ledger_entries(self.cfg["ledger"]), TOKEN, self.services(), host_run="run1")
         self.assertIn("could take", str(cm.exception))
         self.assertEqual(len(self.env.sandbox.runs), runs)
 
-    def test_an_unsigned_baseline_is_ignored(self):
+    def test_a_baseline_line_without_its_record_is_ignored(self):
         fo.ledger_append(self.cfg["ledger"], {"event": "baseline", "run": "b", "repo": self.cfg["repo"], "deployed_state": self.state})
         self.assertIsNone(self.recorded())
 
-    def test_a_baseline_with_a_forged_signature_is_ignored(self):
-        receipt = {"v": 1, "kind": "baseline", "deployed_state": self.state}
-        fo.ledger_append(self.cfg["ledger"], {"event": "baseline", "run": "b", "repo": self.cfg["repo"],
-                                              "signed": {"receipt": receipt, "sig": "00" * 64}})
-        self.assertIsNone(self.recorded())
-
-    def test_a_baseline_signed_by_another_key_is_ignored(self):
-        self.append_baseline(self.state, secret=bytes(range(50, 82)))
-        self.assertIsNone(self.recorded())
-
-    def test_a_tampered_baseline_is_ignored(self):
-        self.append_baseline(self.state)
-        entries = fo.ledger_entries(self.cfg["ledger"])
-        entries[0]["signed"]["receipt"]["deployed_state"]["release_head"] = "9" * 40
-        self.assertIsNone(fo.recorded_state(entries, gates, self.env.public))
-
-    def test_the_latest_signed_baseline_wins_and_malformed_state_is_ignored(self):
+    def test_the_latest_baseline_wins_and_malformed_state_is_ignored(self):
         self.append_baseline(self.state)
         later = self.copy(self.state)
         later["release_head"] = "5" * 40
@@ -446,20 +421,21 @@ class ExecuteAndRecordsTest(GateBase):
         self.append_baseline({"release_head": "6" * 40, "recorded": {"Bad Name": "x"}})
         self.assertEqual(self.recorded()["release_head"], "5" * 40)
 
-    def test_a_state_signed_for_another_run_doesnt_count(self):
+    def test_a_state_recorded_for_another_run_doesnt_count(self):
         self.append_baseline(self.state)
-        other = gates.sign_receipt(self.env.secret, {"v": 1, "kind": "state", "run": "elsewhere",
-                                                     "deployed_state": {**self.state, "release_head": "7" * 40}})
-        fo.ledger_append(self.cfg["ledger"], {"event": "finish", "run": "mine", "state_signed": other})
+        other = {"v": 1, "kind": "state", "run": "elsewhere", "deployed_state": {**self.state, "release_head": "7" * 40}}
+        fo.ledger_append(self.cfg["ledger"], {"event": "finish", "run": "mine", "state": other})
         self.assertEqual(self.recorded()["release_head"], self.repo.base)
 
     def test_serve_one_refuses_malformed_requests_and_an_unusable_config(self):
-        bad = {**self.cfg, "approvers": []}
-        for line, why in (("garbage", "malformed"), (json.dumps({"run_id": 1, "pr": 2, "token": "short"}), "token"),
-                          (json.dumps({"run_id": 1, "pr": 2, "token": TOKEN}), "approvers")):
+        bad = {**self.cfg, "app_bot_id": 0}
+        for line, why in (("garbage", "malformed"),
+                          (json.dumps({"run_id": 1, "pr": 2, "token": TOKEN}), "malformed"),  # no request's identity
+                          (fakes.serve_line(run_id=1, pr=2, digest="not a digest"), "malformed"),
+                          (fakes.serve_line(run_id=1, pr=2, token="short"), "token"),
+                          (fakes.serve_line(run_id=1, pr=2), "app_bot_id")):
             with self.subTest(why):
-                signed = fo.serve_one(bad, gates, self.env.cat, line, self.env.secret)
-                receipt = gates.verify_receipt(self.env.public, signed)
+                receipt = gates.receipt_of(fo.serve_one(bad, gates, self.env.cat, line))
                 self.assertEqual(receipt["status"], "refused")
                 self.assertIn(why, receipt["reason"])
 
@@ -471,10 +447,10 @@ class BaselineTest(GateBase):
     def baseline(self, console, advance=False, merges=(), extra=None):
         def factory(cfg, token):
             return fo.Services(self.gh(merges, extra=extra), self.repo.git, lambda run: self.env.sandbox)
-        return fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "note", advance, factory, console)
+        return fo.cmd_baseline(self.cfg, self.env.cat, "note", advance, factory, console)
 
     def recorded(self):
-        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]), gates, self.env.public)
+        return fo.recorded_state(fo.ledger_entries(self.cfg["ledger"]))
 
     def test_the_first_baseline_sets_release_head_to_the_configured_start(self):
         self.assertEqual(self.baseline(fakes.Console(["yes"])), 0)
@@ -508,7 +484,7 @@ class BaselineTest(GateBase):
     def test_advance_release_head_runs_provenance_and_moves_the_head(self):
         self.baseline(fakes.Console(["yes"]))
         sha = self.merge({"README": "r2"})
-        self.baseline(fakes.Console(["yes"]), advance=True, merges=[(sha, 1, None)])
+        self.baseline(fakes.Console(["yes"]), advance=True, merges=[(sha, 1)])
         self.assertEqual(self.recorded()["release_head"], sha)
 
     def test_a_failing_commit_needs_its_own_accept_and_a_general_yes_is_not_enough(self):
@@ -520,7 +496,7 @@ class BaselineTest(GateBase):
         self.assertEqual(self.recorded()["release_head"], self.repo.base)
         self.baseline(fakes.Console([f"accept {sha}", "yes"]), advance=True, extra=extra)
         self.assertEqual(self.recorded()["release_head"], sha)
-        accepted = [json.loads(line)["signed"]["receipt"]["accepted"] for line in pathlib.Path(self.cfg["ledger"]).read_text().splitlines()]
+        accepted = [json.loads(line)["receipt"]["accepted"] for line in pathlib.Path(self.cfg["ledger"]).read_text().splitlines()]
         self.assertEqual(accepted[-1], [sha])
 
     def test_accepting_one_commit_does_not_accept_another(self):
@@ -565,7 +541,7 @@ class DriftTest(GateBase):
 
     def drift(self):
         svc = fo.Services(self.gh(), self.repo.git, lambda run: self.env.sandbox)
-        return fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, lambda cfg, token: svc, now_dt=self.clock.now())
+        return fo.drift_check(self.cfg, self.env.cat, lambda cfg, token: svc, now_dt=self.clock.now())
 
     def test_quiet_production_is_ok(self):
         self.assertEqual(self.drift(), ([], "drift: ok"))
@@ -634,7 +610,7 @@ class DriftTest(GateBase):
     def test_unfetchable_remote_or_missing_record_is_reported_not_raised(self):
         git = fo.Git(self.repo.clone, remote=lambda repo: "/nonexistent/path", ssh_remote=lambda repo: "/nonexistent/path")
         svc = fo.Services(self.gh(), git, lambda run: self.env.sandbox)
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, lambda c, t: svc)
+        issues, line = fo.drift_check(self.cfg, self.env.cat, lambda c, t: svc)
         self.assertIsNone(issues)
         self.assertIn("can't fetch", line)
         pathlib.Path(self.cfg["ledger"]).unlink()

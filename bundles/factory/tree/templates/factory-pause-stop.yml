@@ -1,0 +1,124 @@
+# Factory pause and stop (z-sdlc's design for v4.0.0, Part 1). CD adds `factory:stop` or `factory:pause` to an issue
+# or one of its PRs. This listener copies the label to the issue, where every start reads it (halt.py halted, in each
+# stage's start job and the gate request), cancels the item's runs that haven't published and records them as held
+# work, then says what it did. `factory:stop` cancels a working agent too; under `factory:pause`, implement's agent
+# stops at its next step (its job reads the label), keeping its work as an unfinished-work record, and any other
+# agent finishes. CD taking the label off (from the issue or a PR) lifts it: the listener takes it off everywhere,
+# re-runs the held work and carries on what a pause left unfinished. Stage contract: .github/factory/README.md.
+name: factory-pause-stop
+
+on:
+  issues:
+    types: [labeled, unlabeled]
+  # The label on a factory PR. pull_request_target runs this file from the default branch, and the job checks
+  # out the default branch only: nothing from the PR runs.
+  pull_request_target:
+    types: [labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  halt:
+    # A person, never a bot: the App's own copies and removals start workflows too. On a PR, a factory PR into the
+    # default branch: the App key's environment takes only that branch's runs.
+    if: >-
+      (github.event.label.name == 'factory:stop' || github.event.label.name == 'factory:pause') &&
+      github.event.sender.type != 'Bot' &&
+      (github.event_name == 'issues' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'factory/') &&
+        github.event.pull_request.base.ref == github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 10
+    # One at a time for an item. GitHub keeps only the newest pending run of a group, so this acts on the issue's
+    # labels as they are, never on the event's action: a quick add and remove can't leave a halt half done.
+    concurrency:
+      group: factory-halt-${{ github.event.issue.number || github.event.pull_request.number }}
+    permissions:
+      # Lists, cancels and re-runs the item's runs (the App has no actions permission).
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      # people.py, halt.py and stages.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Is it CD's
+        id: cd
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SENDER: ${{ github.event.sender.login }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
+        run: |
+          set -euo pipefail
+          # 0: CD; 1: not CD, a plain no; anything else: the check failed, which fails the job.
+          code=0
+          python3 -I .github/factory/people.py is-cd --login "$SENDER" --type "$SENDER_TYPE" || code=$?
+          case $code in 0) echo "cd=true" >> "$GITHUB_OUTPUT" ;; 1) echo "cd=false" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
+
+      # Comments and labels on the issue and its PRs, as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Stop or lift
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CD: ${{ steps.cd.outputs.cd }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          # When the label was added: a release (factory:go) started before then is CD's, and the run of it the label
+          # itself starts comes after.
+          HALT_AT: ${{ github.event.issue.updated_at || github.event.pull_request.updated_at }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # A lift carries on what a pause left unfinished: implement, dispatched on the default branch.
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          say() { gh api "repos/$GH_REPO/issues/$NUMBER/comments" -f body="$1 <sub>factory halt · [run]($RUN_URL)</sub>" > /dev/null; }
+          # Only CD stops or lifts (R3): anyone else's change is put back.
+          if [ "$CD" != true ]; then
+            if [ "$ACTION" = labeled ]; then
+              gh api -X DELETE "repos/$GH_REPO/issues/$NUMBER/labels/$LABEL" > /dev/null 2>&1 || true
+            else
+              gh api "repos/$GH_REPO/issues/$NUMBER/labels" -f "labels[]=$LABEL" > /dev/null
+            fi
+            say "Put back: only CD's \`$LABEL\` stops the factory or lifts it."
+            exit 0
+          fi
+          # The issue: this one, or the one a factory PR's branch names.
+          issue=$NUMBER
+          if [ -n "$HEAD_REF" ]; then
+            [[ $HEAD_REF =~ ^factory/([0-9]+)- ]] || { echo "Not a factory PR's branch: $HEAD_REF"; exit 0; }
+            issue=${BASH_REMATCH[1]}
+            # On a PR, the label goes to (or comes off) the issue, where every start reads it. The App's own change
+            # starts this listener again, which skips it.
+            if [ "$ACTION" = labeled ]; then
+              gh api "repos/$GH_REPO/issues/$issue/labels" -f "labels[]=$LABEL" > /dev/null
+            else
+              gh api -X DELETE "repos/$GH_REPO/issues/$issue/labels/$LABEL" > /dev/null 2>&1 || true
+            fi
+          fi
+          # The issue's labels as they are now decide: still halted, stop what's running; lifted, re-run what it held.
+          code=0
+          python3 -I .github/factory/halt.py halted "$issue" > /dev/null || code=$?
+          case $code in
+            0) python3 -I .github/factory/halt.py set "$issue" >> "$GITHUB_STEP_SUMMARY" ;;
+            1) python3 -I .github/factory/halt.py lift "$issue" >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit 1 ;;
+          esac

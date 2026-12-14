@@ -212,8 +212,8 @@ class ReleaseGatesDeclaredTest(unittest.TestCase):
                "plan_blob": "b" * 40, "rollback": [], "steps": [{"id": "h", "op": "health", "with": {}}],
                "release": {"branch": "release/production", "pr": 41, "merge": "c" * 40}}
         with self.assertRaises(fo.Refused) as cm:
-            fo.execute(self.env.cfg, gates, cat, req, "def", fakes.APPROVER, 55, [], lambda r: r, TOKEN,
-                       self.env.services(fakes.github_for(self.env.cfg, self.env.repo, [])), self.env.public, host_run="run1")
+            fo.execute(self.env.cfg, gates, cat, req, "def", fakes.APPROVER, 55, [], TOKEN,
+                       self.env.services(fakes.github_for(self.env.cfg, self.env.repo, [])), host_run="run1")
         if str(cm.exception) == fo.RELEASE_GATES_OFF:
             return False
         self.assertIn("no recorded state", str(cm.exception))

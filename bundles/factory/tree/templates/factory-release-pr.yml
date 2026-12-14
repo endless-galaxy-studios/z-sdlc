@@ -1,6 +1,6 @@
 # Factory release PR (D4 rule 13, for a project whose production follows a release branch, factory.json's
-# release.branch). When CD merges an execution PR whose plan has a Release section, factory-advance
-# dispatches this. As the factory App, it opens a PR from the default branch into the release branch, or
+# release.branch). When CD merges an execution PR whose plan has a Release section, factory-merged
+# (factory-advance's hand-off) dispatches this. As the factory App, it opens a PR from the default branch into the release branch, or
 # comments on the one already open. CD's merge of that PR is the deploy: every host serving production
 # deploys the release branch by itself, and the factory never deploys or merges.
 name: factory-release-pr
@@ -73,8 +73,7 @@ jobs:
             GH_TOKEN=$APP_TOKEN gh pr comment "$PR" --body "Release PR: #$open. Merging it deploys. $sub"
             echo "Release PR #$open now also releases #$PR" >> "$GITHUB_STEP_SUMMARY"
           else
-            body=$(printf '%s\n\n%s\n\n%s\n' \
-              "<!-- factory-release-pr v1 -->" \
+            body=$(printf '%s\n\n%s\n' \
               "**Merging this deploys.** It brings \`$RELEASE\` up to \`$DEFAULT_BRANCH\`: $ahead commits, among them #$PR ($title), whose plan has a Release section. Every host serving production deploys \`$RELEASE\` by itself (process/factory.md, D4 rule 13)." \
               "GitHub lists the commits as of when you merge: a later merge into \`$DEFAULT_BRANCH\` joins this release. $sub")
             url=$(GH_TOKEN=$APP_TOKEN gh pr create --base "$RELEASE" --head "$DEFAULT_BRANCH" --title "Release: #$PR $title" --body "$body")

@@ -14,8 +14,8 @@ set -euo pipefail
 python_dir=${1%/} node_dir=${2%/}
 [ -f "$python_dir/requirements.txt" ] || { echo "install.sh: no requirements.txt in $python_dir (stack.python)" >&2; exit 1; }
 [ -f "$python_dir/manage.py" ] || { echo "install.sh: no manage.py in $python_dir (stack.python): this profile runs Django's" >&2; exit 1; }
-# A factory commit can't add a root or change its installer: package.json and the lockfiles are code-owned at any
-# depth (process/factory.md, § Stack Profiles).
+# A factory commit can't add a root or change its installer: the publish guard refuses a pnpm-lock.yaml at any depth
+# (implement_guard.LOCKFILES).
 roots=()
 for lock in */pnpm-lock.yaml; do
   [ -f "$lock" ] && [ -f "${lock%/pnpm-lock.yaml}/package.json" ] && roots+=("${lock%/pnpm-lock.yaml}")

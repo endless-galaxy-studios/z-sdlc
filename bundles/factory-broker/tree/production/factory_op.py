@@ -3,9 +3,14 @@ factory-broker bundle, process/factory-broker.md).
 
 Production deploys itself: the host deploys the release branch when CD merges a pull request into it. This broker
 deploys nothing and rolls nothing back. It is a root service, installed by `sudo bash host/setup-production.sh` into
-/usr/local/lib/factory-prod[-<instance>] (with gates.py, ed25519.py, ops.json, config.json, the project's factory_op_host.py
-and any ops/*.sh), that checks provenance and the recorded state, runs typed read operations and the host's own operations
-in plan gates CD approves, and signs every result.
+/usr/local/lib/factory-prod[-<instance>] (with gates.py, ops.json, config.json, the project's factory_op_host.py and any
+ops/*.sh), that checks provenance and the recorded state, runs typed read operations and the host's own operations in plan
+gates CD approves, and keeps every result in its ledger.
+
+The gate run's execute job sends one line, {"run_id", "pr", "gate", "attempt", "kind", "digest", "token"}: the run, the
+identity of the request its prepare job built and CD approved, and the job's read-only token. It gets back one line,
+{"receipt": {...}}. The broker takes from the caller only which run to serve and which request it asked CD to approve:
+it checks the run and the approval with GitHub, and rebuilds the request, which must still have that digest.
 
 Root runs no project code. Root's commands read config.json's generic keys, ops.json (the catalog and its `broker`
 block) and the ledger, and never import the host module: every check root makes about the host is generic code over
@@ -18,12 +23,12 @@ The instance comes from the install path: this file's directory must be factory-
 every user, unit, path and table name derives from it (tier_names). Other tiers on the host are found by looking.
 
 Who runs what:
-  root       serve, check, pubkey, fetch, baseline, health, diagnose, drift-check, resolve
+  root       serve, check, fetch, baseline, health, diagnose, drift-check, resolve
   operator   `op <name>` (sandboxed; refuses root)
   egress     `egress` (the only way out of the sandbox: the block's egress hosts, port 443)
 
 Usage (root): factory-op[-<instance>] serve                    (systemd, one connection on stdin/stdout)
-              factory-op[-<instance>] check | pubkey | fetch | health | drift-check
+              factory-op[-<instance>] check | fetch | health | drift-check
               factory-op[-<instance>] diagnose NAME            (host-check, or a host diagnostic)
               factory-op[-<instance>] resolve RUN_ID failed NOTE
               factory-op[-<instance>] resolve --torn-line NOTE  (sets a ledger line cut off mid-write aside)
@@ -102,7 +107,7 @@ def tier_names(tier):
         # Two copies of config.json, from one staged blob: the library's is in the ops digest and is the one this broker
         # reads; the /etc one is where other tiers' brokers and setups look for this tier (other_tiers, its deploy_dir).
         "lib_dir": lib, "lib_config": f"{lib}/config.json",
-        "etc_dir": etc, "config": f"{etc}/config.json", "key": f"{etc}/receipt.key",
+        "etc_dir": etc, "config": f"{etc}/config.json",
         "deploy_key": f"{etc}/github-deploy-key", "known_hosts": f"{etc}/known_hosts",
         "state_dir": f"/var/lib/{tier}", "log_dir": f"/var/log/{tier}", "run_dir": run, "clone_base": f"/var/lib/{tier}-clone",
         "socket": f"{run}/op.sock", "egress_socket": f"{run}/egress.sock", "steps_dir": f"{run}/steps",
@@ -121,7 +126,6 @@ TIER = tier_of(LIB)
 # every command there, so none of them is ever used for real.
 NAMES = tier_names(TIER or "factory-prod")
 CONFIG = pathlib.Path(NAMES["lib_config"])  # the hashed copy (gates.installed_ops_files), never /etc's
-KEY = pathlib.Path(NAMES["key"])
 DEPLOY_KEY = pathlib.Path(NAMES["deploy_key"])
 KNOWN_HOSTS = pathlib.Path(NAMES["known_hosts"])
 ETC_DIR = pathlib.Path(NAMES["etc_dir"])
@@ -136,6 +140,7 @@ RUNNER_USER = NAMES["runner_user"]
 UNIT_PREFIX = NAMES["unit_prefix"]
 USER_AGENT = NAMES["command"]
 # The files of a tier's /etc directory that are its own, so a declared secret can't be one of them (setup's TIER_FILES).
+# receipt.key is the signing key a broker that signed receipts kept there: setup deletes it, so no secret may take its name.
 TIER_FILES = frozenset({"config.json", "receipt.key", "github-deploy-key", "github-deploy-key.pub", "known_hosts", "tier"})
 
 # Root runs these by absolute path: sudo's PATH may not be the one expected, and a bare name would be a lookup.
@@ -323,7 +328,6 @@ def config_problems(cfg, names=None):
     need("release_head_start", lambda v: isinstance(v, str) and re.fullmatch(r"[0-9a-f]{7,40}", v),
          "7 to 40 hex characters (the commit the release branch was created at)")
     need("app_bot_id", lambda v: type(v) is int and v > 0, "the factory App's GitHub user id")
-    need("approvers", lambda v: isinstance(v, list) and v and all(type(a) is int and a > 0 for a in v), "a list of GitHub user ids")
     need("operator_user", lambda v: isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", v), "a user name")
     for key in ("lib_dir", "ledger", "log_dir", "clone_dir"):
         need(key, plain_path, "an absolute path of plain characters")
@@ -346,7 +350,7 @@ def config_problems(cfg, names=None):
 
 
 def environment_of(cfg):
-    """The deployment environment an approver approves a gate run in."""
+    """The deployment environment CD approves a gate run in: its required reviewers decide who may."""
     return cfg.get("environment", ENVIRONMENT)
 
 
@@ -1091,10 +1095,11 @@ def pinned_release_problem(cfg, gh, release_pr, pinned):
 
 def provenance_failures(cfg, gh, git, base, head, budget=None):
     """[(sha, reason)] for every first-parent commit after `base` up to `head` that is not (1) the merge commit of a PR merged
-    into the release branch by an approver, and (2) a merge whose second parent, the branch it brought in, is already in main
-    or is a release gate's pinned commit (the head of a release PR the App opened from a factory/release/ branch, D4 rule 13).
-    Who merged says nothing about what was merged: without (2) an approver's merge button could ship a branch nobody put
-    through main's review. A hotfix that skips main needs `baseline --advance-release-head` and an `accept <sha>`.
+    into the release branch (its ruleset decides who may merge), and (2) a merge whose second parent, the branch it brought
+    in, is already in main or is a release gate's pinned commit (the head of a release PR the App opened from a
+    factory/release/ branch, D4 rule 13). Who merged says nothing about what was merged: without (2) a merge button could
+    ship a branch nobody put through main's review. A hotfix that skips main needs `baseline --advance-release-head` and an
+    `accept <sha>`.
     Raises Refused when `base` isn't an ancestor of `head` (the branch was rewritten)."""
     if not git.is_ancestor(base, head):
         raise Refused(f"the last recorded release head {base[:12]} isn't an ancestor of {head[:12]}: the branch was rewritten")
@@ -1110,9 +1115,6 @@ def provenance_failures(cfg, gh, git, base, head, budget=None):
             full = gh.get(f"pulls/{pr.get('number')}")
             if not isinstance(full, dict) or not full.get("merged") or full.get("merge_commit_sha") != sha \
                     or (full.get("base") or {}).get("ref") != cfg["release_branch"]:
-                continue
-            if (full.get("merged_by") or {}).get("id") not in cfg["approvers"]:
-                reason = "its PR was merged by someone who isn't an approver"
                 continue
             reason, matched = None, full
             break
@@ -1285,19 +1287,39 @@ def done_outputs(entries, repo, pr):
     return {g: f.get("outputs", {}) for g, f in done_runs(entries, repo, pr).items()}
 
 
+# Where a broker that signed its records kept each one, as {"receipt": <the record>, "sig": ...}.
+SIGNED_FIELDS = {"receipt": "signed", "state": "state_signed"}
+
+
+def record_of(entry, field, kind=None):
+    """The record a ledger line keeps in `field` ("receipt" or "state"), or None; with `kind`, only a record of that kind.
+    A line written by a broker that signed its records keeps it under the old name (SIGNED_FIELDS), as the receipt it signed:
+    that receipt is the record. Only root writes the ledger, so the line is what counts, and a ledger written before this
+    broker keeps its release head and recorded state."""
+    rec = entry.get(field)
+    if rec is None:
+        old = entry.get(SIGNED_FIELDS[field])
+        rec = old.get("receipt") if isinstance(old, dict) else None
+    if not isinstance(rec, dict) or (kind is not None and rec.get("kind") != kind):
+        return None
+    return rec
+
+
 def stored_receipt(entries, digest):
+    """The reply for a finished run of this digest, {"receipt": {...}}, or None."""
     for r in runs(entries).values():
-        if r["finish"] and r["finish"].get("digest") == digest and r["finish"].get("signed"):
-            return r["finish"]["signed"]
+        rec = record_of(r["finish"], "receipt") if r["finish"] and r["finish"].get("digest") == digest else None
+        if rec:
+            return {"receipt": rec}
     return None
 
 
 def to_state(deployed):
-    """A signed record's deployed_state as {release_head, recorded}, or None when it has neither shape. The new shape is
+    """A record's deployed_state as {release_head, recorded}, or None when it has neither shape. The new shape is
     {release_head, recorded: {output: value}}. A ledger written before the generic broker records {fingerprints: {name:
     hash}, fp_key_id, seen: {release_head, <service>: commit or null}}: fingerprints.<name> was output fp_<name>, fp_key_id
-    stays fp_key_id, and the serving commits in `seen` are dropped (nothing reads them). Only root writes signed records, so
-    a record that maps but doesn't match the block can only come from a broker or catalog change: state_problem says so."""
+    stays fp_key_id, and the serving commits in `seen` are dropped (nothing reads them). Only root writes the ledger, so a
+    record that maps but doesn't match the block can only come from a broker or catalog change: state_problem says so."""
     if not isinstance(deployed, dict):
         return None
     if set(deployed) == {"release_head", "recorded"}:
@@ -1318,29 +1340,20 @@ def to_state(deployed):
     return {"release_head": head, "recorded": dict(rec)}
 
 
-def verified(gates, public, signed, kind):
-    try:
-        receipt = gates.verify_receipt(public, signed)
-    except (gates.Invalid, AttributeError, TypeError):
-        return None
-    return receipt if receipt.get("kind") == kind else None
-
-
-def recorded_state(entries, gates, public):
+def recorded_state(entries):
     """The record: the latest deployed state, from a baseline or the state a gate recorded after it ran (bound to that
-    run), each carrying a signature that verifies with the broker's key, in either shape (to_state). An unsigned or wrongly
-    signed line is ignored, so a forged or edited ledger line can't reset what gates expect (a rotated key makes every older
-    record unverifiable: `check` lists them). Whether it matches the block is state_problem's question: baseline takes the
-    record's release head even when it doesn't, so a catalog change costs one baseline, not the provenance base."""
+    run), in either shape (to_state). A line without such a record (record_of) is no record. Whether it matches the block
+    is state_problem's question: baseline takes the record's release head even when it doesn't, so a catalog change costs
+    one baseline, not the provenance base."""
     state = None
     for e in entries:
         candidate = None
         if e.get("event") == "baseline":
-            receipt = verified(gates, public, e.get("signed"), "baseline")
-            candidate = receipt.get("deployed_state") if receipt else None
+            rec = record_of(e, "receipt", "baseline")
+            candidate = rec.get("deployed_state") if rec else None
         elif e.get("event") == "finish":
-            receipt = verified(gates, public, e.get("state_signed"), "state")
-            candidate = receipt.get("deployed_state") if receipt and receipt.get("run") == e.get("run") else None
+            rec = record_of(e, "state", "state")
+            candidate = rec.get("deployed_state") if rec and rec.get("run") == e.get("run") else None
         mapped = to_state(candidate)
         if mapped is not None:
             state = mapped
@@ -1362,24 +1375,12 @@ def state_problem(state, catalog):
     return None
 
 
-def unverified_records(entries, gates, public):
-    """[(event, run)] for baselines and recorded gate states whose signature doesn't verify."""
-    bad = []
-    for e in entries:
-        if e.get("event") == "baseline" and verified(gates, public, e.get("signed"), "baseline") is None:
-            bad.append(("baseline", e.get("run")))
-        elif e.get("event") == "finish" and (e.get("state_signed") is not None or e.get("deployed_state") is not None) \
-                and verified(gates, public, e.get("state_signed"), "state") is None:
-            bad.append(("finish", e.get("run")))
-    return bad
-
-
-def baseline_times(entries, gates, public):
-    """When each verified baseline was recorded, whatever its state's shape."""
+def baseline_times(entries):
+    """When each baseline was recorded, whatever its state's shape."""
     out = []
     for e in entries:
         if e.get("event") == "baseline":
-            receipt = verified(gates, public, e.get("signed"), "baseline")
+            receipt = record_of(e, "receipt", "baseline")
             try:
                 out.append(parse_ts(receipt["at"]))
             except (StepFailed, KeyError, TypeError):
@@ -2530,10 +2531,12 @@ def package_digest(gates, cfg):
 
 
 def approved(gh, cfg, run_id):
+    """Who approved this run's deployment in the production environment, or None. The environment's required reviewers
+    decide who may: GitHub records an approval only from one of them."""
     for a in gh.get(f"actions/runs/{run_id}/approvals"):
         envs = {e.get("name") for e in a.get("environments") or []}
-        if a.get("state") == "approved" and (a.get("user") or {}).get("id") in cfg["approvers"] and environment_of(cfg) in envs:
-            return a["user"]["id"]
+        if a.get("state") == "approved" and environment_of(cfg) in envs:
+            return (a.get("user") or {}).get("id")
     return None
 
 
@@ -2541,7 +2544,9 @@ def gate_def(gates, g):
     return gates.canonical({"title": g["title"], "block": g["block"]})
 
 
-def check_run(cfg, gates, gh, run_id, pr):
+def check_run(cfg, gh, run_id, pr):
+    """The run itself: factory-gate.yml on the default branch, dispatched, in progress now, this PR's, and approved in the
+    production environment. Returns the approver's id. Raises Refused."""
     run = gh.get(f"actions/runs/{run_id}")
     workflow, _, ref = (run.get("path") or "").partition("@")
     branch = cfg["default_branch"]
@@ -2551,22 +2556,20 @@ def check_run(cfg, gates, gh, run_id, pr):
         raise Refused("the run isn't factory-gate.yml dispatched on the default branch")
     if run.get("status") != "in_progress":
         raise Refused("the run isn't in progress")
-    try:
-        title = gates.parse_title(run.get("display_title"))
-    except gates.Invalid as e:
-        raise Refused(str(e)) from None
-    if title["pr"] != pr:
-        raise Refused("the run's title names another PR")
+    # Its title is its run-name, from its pr input.
+    if run.get("display_title") != f"factory-gate #{pr}":
+        raise Refused("the run isn't this PR's gate run")
     approver = approved(gh, cfg, run_id)
     if approver is None:
-        raise Refused(f"no approver approved this run's {safe(environment_of(cfg), 100)} deployment")
-    return title, approver
+        raise Refused(f"no one approved this run's {safe(environment_of(cfg), 100)} deployment")
+    return approver
 
 
 def release_binding_for(cfg, gates, gh, pr, gate, head, budget=None):
     """{branch, pr, merge} of the merged release PR from the gate's pinned branch at `head`, read from GitHub. The broker has
-    only the run's title, so it finds the PR itself; execute() then checks everything about it again. When none is merged at
-    this head, a release PR merged at an older pinned commit of the same gate is reported as that: production runs it."""
+    only the request's identity, so it finds the PR itself; execute() then checks everything about it again. When none is
+    merged at this head, a release PR merged at an older pinned commit of the same gate is reported as that: production
+    runs it."""
     branch, pin = cfg["release_branch"], gates.pin_branch(pr, gate, head)
     owner = cfg["repo"].split("/")[0]
     rows = gh.get("pulls", {"state": "all", "head": f"{owner}:{pin}", "base": branch, "per_page": 100})
@@ -2583,7 +2586,7 @@ def release_binding_for(cfg, gates, gh, pr, gate, head, budget=None):
         if opened:
             raise Refused(f"release PR #{opened[0].get('number')} isn't merged into {branch} yet: CD merges it (that is the "
                           f"deploy), then adds factory:gate-retry to #{pr}")
-        if mine:  # factory-gate-request.yml opens a new release PR when none is open or merged, so the pin is not lost
+        if mine:  # the gate run's prepare job opens a new release PR when none is open or merged, so the pin is not lost
             raise Refused(f"release PR #{mine[0].get('number')} was closed without merging: reopen and merge it, or add "
                           f"factory:gate-retry to #{pr} and the factory opens a new one from {pin}; merging is the deploy")
         listed = gh.get("pulls", {"state": "closed", "base": branch, "sort": "updated", "direction": "desc", "per_page": 100})
@@ -2607,16 +2610,19 @@ def release_binding_for(cfg, gates, gh, pr, gate, head, budget=None):
     return {"branch": branch, "pr": number, "merge": merge}
 
 
-def rebuild(cfg, gates, catalog, gh, pr, title, entries, budget=None):
+def rebuild(cfg, gates, catalog, gh, pr, asked, entries, budget=None):
+    """The request, rebuilt from the plan's blob on the default branch, the PR head, this host's ledger and its installed
+    operations; it must hash to the approved request's digest (`asked`, its identity). Returns (request, the gate's
+    definition). Raises Refused."""
     p = gh.get(f"pulls/{pr}")
     m = BRANCH.fullmatch((p.get("head") or {}).get("ref", ""))
     if not m or p.get("state") != "open" or (p.get("user") or {}).get("id") != cfg["app_bot_id"] \
             or ((p.get("head") or {}).get("repo") or {}).get("full_name") != cfg["repo"]:
         raise Refused(f"PR #{pr} isn't an open factory execution PR")
     issue, head = int(m.group(1)), p["head"]["sha"]
-    public = (pathlib.Path(cfg["lib_dir"]) / "receipt.pub").read_text().strip()
-    state = gates.pr_state(gh.get(f"issues/{pr}/comments", {"per_page": 100}), cfg["app_bot_id"], public, pr)
-    plan = (state["tracker"] or {}).get("plan", "")
+    # The plan: the tracker names it, but only as a hint; the digest below decides. Earlier gates' results come from this
+    # host's ledger, never from the PR.
+    plan = (gates.tracker_of(gh.get(f"issues/{pr}/comments", {"per_page": 100}), cfg["app_bot_id"]) or {}).get("plan", "")
     if not isinstance(plan, str) or not gates.PLAN_PATH.fullmatch(plan):
         raise Refused("the PR names no plan")
     meta = gh.get(f"contents/{urllib.parse.quote(plan)}", {"ref": cfg["default_branch"]})
@@ -2624,15 +2630,15 @@ def rebuild(cfg, gates, catalog, gh, pr, title, entries, budget=None):
         raise Refused("can't read the plan")
     plan_text = base64.b64decode(meta["content"]).decode()
     try:
-        release = release_binding_for(cfg, gates, gh, pr, title["gate"], head, budget) if title["kind"] == "release" else None
+        release = release_binding_for(cfg, gates, gh, pr, asked["gate"], head, budget) if asked["kind"] == "release" else None
         request = gates.build_request(
             repo=cfg["repo"], issue=issue, pr=pr, plan=plan, plan_blob=meta["sha"], plan_text=plan_text,
-            gate_id=title["gate"], attempt=title["attempt"], head=head, catalog=catalog,
+            gate_id=asked["gate"], attempt=asked["attempt"], head=head, catalog=catalog,
             gate_outputs=done_outputs(entries, cfg["repo"], pr),
             ops_digest=installed_digest(gates, cfg["lib_dir"]), release=release)
     except gates.Invalid as e:
         raise Refused(f"can't rebuild the request: {e}") from None
-    if request["digest"] != title["digest"] or request["kind"] != title["kind"]:
+    if request["digest"] != asked["digest"] or request["kind"] != asked["kind"]:
         raise Refused("the approved request isn't what the plan, the PR head, this host's results and its installed "
                       "operations give now (something changed since approval). If production/ops.json, config.json, factory_op.py "
                       "or factory_op_host.py changed since this host was set up, its installed copy is older than the plan's "
@@ -2758,8 +2764,6 @@ def check_release_pr(cfg, gates, gh, request, budget=None):
         raise Refused(f"release PR #{n} isn't into {cfg['release_branch']}")
     if rec.get("merged") is not True:
         raise Refused(f"release PR #{n} isn't merged")
-    if (rec.get("merged_by") or {}).get("id") not in cfg["approvers"]:
-        raise Refused(f"release PR #{n} was merged by someone who isn't an approver")
     if rec.get("merge_commit_sha") != bound["merge"]:
         raise Refused(f"release PR #{n}'s merge commit isn't the one the request binds ({bound['merge'][:12]})")
 
@@ -2820,14 +2824,13 @@ def head_moved_result(gh, cfg, head, res):
     return res
 
 
-def execute(cfg, gates, catalog, request, definition, approver, run_id, entries, sign, token, svc, public, host_run=None,
-            budget=None):
-    """Run the request (the caller holds the broker's lock). Returns the signed receipt. Every refusal comes before the
-    ledger's start line, so a refused request leaves nothing unfinished. A CD gate has no steps. A release gate is checked
-    first (its release PR, the merge, the content), then waits for production to serve the branch's head, then runs its read
-    steps. The wait is the block's first step when that is the release wait, a receipt step with its evidence; otherwise it
-    is the broker's own, outside the request's steps (their receipt must be the request's), with its outputs in the
-    receipt's release_gate. `budget` is the pre-run deadline serve_one started at the rebuild."""
+def execute(cfg, gates, catalog, request, definition, approver, run_id, entries, token, svc, host_run=None, budget=None):
+    """Run the request (the caller holds the broker's lock). Returns the reply, {"receipt": {...}}. Every refusal comes
+    before the ledger's start line, so a refused request leaves nothing unfinished. A CD gate has no steps. A release gate
+    is checked first (its release PR, the merge, the content), then waits for production to serve the branch's head, then
+    runs its read steps. The wait is the block's first step when that is the release wait, a receipt step with its
+    evidence; otherwise it is the broker's own, outside the request's steps (their receipt must be the request's), with its
+    outputs in the receipt's release_gate. `budget` is the pre-run deadline serve_one started at the rebuild."""
     block, kind = catalog["broker"], request.get("kind")
     if kind not in REQUEST_KINDS:
         raise Refused(f"unknown request kind {safe(repr(kind), 40)}: only ops, cd and release gates exist")
@@ -2855,7 +2858,7 @@ def execute(cfg, gates, catalog, request, definition, approver, run_id, entries,
         began = package_digest(gates, cfg)
         if began is None:
             raise Refused("the installed operations can't be read: CD re-runs setup on the production host")
-        state = recorded_state(entries, gates, public)
+        state = recorded_state(entries)
         if state is None:
             raise Refused(f"no recorded state: CD runs `sudo {USER_AGENT} baseline <note>` first")
         problem = state_problem(state, catalog) or budget_problem(catalog, request)
@@ -2921,7 +2924,7 @@ def execute(cfg, gates, catalog, request, definition, approver, run_id, entries,
                     timed_out["release_head"] = head
                     timed_out["release_gate"] = {"release_pr": request["release"]["pr"], "merge": request["release"]["merge"],
                                                  "wait": wait_out}
-                return sign(timed_out)
+                return {"receipt": timed_out}
             if res.status != "done":
                 status, reason = "failed", needs_cd(f"{label} failed: {res.why}. {unchanged}")
                 break
@@ -2953,16 +2956,15 @@ def execute(cfg, gates, catalog, request, definition, approver, run_id, entries,
     if reason:
         receipt["reason"] = reason
     if head:
-        receipt["release_head"] = head  # the branch head this gate checked; gates.py's verification takes extra fields
+        receipt["release_head"] = head  # the branch head this gate checked; gates.check_receipt takes extra fields
     if release:
         # Not a step of the request (a receipt's steps must be the request's), so the wait's evidence rides beside them.
         receipt["release_gate"] = {"release_pr": request["release"]["pr"], "merge": request["release"]["merge"], "wait": wait_out}
-    signed = sign(receipt)
-    state_signed = sign({"v": 1, "kind": "state", "run": host_run, "deployed_state": deployed_state}) if deployed_state else None
+    state = {"v": 1, "kind": "state", "run": host_run, "deployed_state": deployed_state} if deployed_state else None
     ledger_append(cfg["ledger"], {**base, "event": "finish", "at": now(), "status": status,
-                                  "outputs": outputs if status == "done" else {}, "state_signed": state_signed,
-                                  "plan_blob": request["plan_blob"], "gate_def": definition, "signed": signed})
-    return signed
+                                  "outputs": outputs if status == "done" else {}, "state": state,
+                                  "plan_blob": request["plan_blob"], "gate_def": definition, "receipt": receipt})
+    return {"receipt": receipt}
 
 
 # ---------------------------------------------------------------- the lock, signals and serving
@@ -3017,8 +3019,8 @@ class Loaded(tuple):
 
 def refuse_changed_package(package):
     """Once the lock is ours: the installed package must still be the bytes the command loaded its config, catalog and code
-    from. A command that waited while setup swapped it would otherwise run on the old approvers, App id, environment,
-    op_secrets and host locks, and the old gates.py and factory_op.py, beside the new host module."""
+    from. A command that waited while setup swapped it would otherwise run on the old App id, environment, op_secrets and
+    host locks, and the old gates.py and factory_op.py, beside the new host module."""
     try:
         now_digest = package.gates.ops_digest(package.gates.installed_ops_files(package.lib))
     except OSError:
@@ -3175,28 +3177,23 @@ def real_services(cfg, token, catalog):
     return Services(GitHub(cfg["repo"], token), git, lambda host_run: Sandbox(cfg, catalog, host_run))
 
 
-def refusal_receipt(gates, secret, reason, title=None):
-    t = title or {}
-    return gates.sign_receipt(secret, {"v": 1, "status": "refused", "reason": safe(reason, 2000), "digest": t.get("digest", ""),
-                                       "pr": t.get("pr"), "gate": t.get("gate"), "steps": [], "rollback": [], "at": now()})
+def refusal_receipt(reason, asked=None):
+    """A refusal, {"receipt": {...}}, bound to the request `asked` names, or to none."""
+    t = asked or {}
+    return {"receipt": {"v": 1, "status": "refused", "reason": safe(reason, 2000), "digest": t.get("digest", ""),
+                        "pr": t.get("pr"), "gate": t.get("gate"), "steps": [], "rollback": [], "at": now()}}
 
 
-def serve_one(cfg, gates, catalog, line, secret, svc_factory=None, unusable=None, package=None):
-    """One request from the runner: {"run_id", "pr", "token"} -> a signed receipt. `unusable`: what root's load found
-    wrong with config.json or ops.json, answered with a signed refusal."""
-    import ed25519
-    public = ed25519.public_key(secret).hex()
+def serve_one(cfg, gates, catalog, line, svc_factory=None, unusable=None, package=None):
+    """One request from the runner: {"run_id", "pr", "gate", "attempt", "kind", "digest", "token"} -> {"receipt": {...}}.
+    `unusable`: what root's load found wrong with config.json or ops.json, answered with a refusal."""
     svc_factory = svc_factory or (lambda c, token: real_services(c, token, catalog))
-
-    def sign(receipt):
-        return gates.sign_receipt(secret, receipt)
-
-    def refusal(reason, title=None):
-        return refusal_receipt(gates, secret, reason, title)
+    refusal = refusal_receipt
 
     try:
         msg = json.loads(line)
         run_id, pr, token = int(msg["run_id"]), int(msg["pr"]), str(msg["token"])
+        request_id = gates.identity(msg)
     except Exception:  # nesting too deep (RecursionError), Infinity (OverflowError), wrong types: all just malformed
         return refusal("a malformed request")
     if not TOKEN.fullmatch(token):
@@ -3207,28 +3204,30 @@ def serve_one(cfg, gates, catalog, line, secret, svc_factory=None, unusable=None
     try:
         with broker_lock(LOCK_WAIT_S, host_locks=catalog["broker"].get("host_locks", []), package=package):
             svc = svc_factory(cfg, token)
-            title = None
+            # A refusal names the request only once the run checks out: before that, it's no gate's result.
+            asked = None
             try:
-                title, approver = check_run(cfg, gates, svc.gh, run_id, pr)
+                approver = check_run(cfg, svc.gh, run_id, pr)
+                asked = request_id
                 entries = ledger_entries(cfg["ledger"])
-                stored = stored_receipt(entries, title["digest"])
+                # Never twice: a finished digest gets its stored receipt again, whatever changed since.
+                stored = stored_receipt(entries, asked["digest"])
                 if stored:
                     return stored
-                if title["kind"] == "release" and not gates.takes_release_gates(catalog):
-                    return refusal(RELEASE_GATES_OFF, title)
+                if asked["kind"] == "release" and not gates.takes_release_gates(catalog):
+                    return refusal(RELEASE_GATES_OFF, asked)
                 torn = torn_problem(entries)
                 if torn:
-                    return refusal(f"an earlier broker command was interrupted: {torn}", title)
+                    return refusal(f"an earlier broker command was interrupted: {torn}", asked)
                 stuck = unfinished(entries)
                 if stuck:
                     return refusal(f"an earlier gate run was interrupted ({stuck[0]}); its outcome is unknown. Inspect "
-                                   f"production, then run `sudo {USER_AGENT} resolve {stuck[0]} failed <note>` on the host", title)
+                                   f"production, then run `sudo {USER_AGENT} resolve {stuck[0]} failed <note>` on the host", asked)
                 budget = PreRunBudget(PRE_RUN_BUDGET_S, svc.clock)
-                request, definition = rebuild(cfg, gates, catalog, svc.gh, pr, title, entries, budget)
-                return execute(cfg, gates, catalog, request, definition, approver, run_id, entries, sign, token, svc, public,
-                               budget=budget)
+                request, definition = rebuild(cfg, gates, catalog, svc.gh, pr, asked, entries, budget)
+                return execute(cfg, gates, catalog, request, definition, approver, run_id, entries, token, svc, budget=budget)
             except (Refused, GitError) as e:
-                return refusal(str(e), title)
+                return refusal(str(e), asked)
     except PackageChanged as e:
         return refusal(f"{e} (factory:gate-retry asks for a fresh gate run)")
     except StepsLive as e:
@@ -3262,7 +3261,7 @@ def read_request_line(conn, timeout, limit=65536):
     return data.decode("utf-8", "replace") if data else None
 
 
-def serve_conn(cfg, gates, catalog, conn, secret, runner_uid=None, peer_uid_fn=peer_uid, read_timeout=SERVE_READ_TIMEOUT_S,
+def serve_conn(cfg, gates, catalog, conn, runner_uid=None, peer_uid_fn=peer_uid, read_timeout=SERVE_READ_TIMEOUT_S,
                svc_factory=None, unusable=None, package=None):
     """Serve one connection: the caller must be the runner user (the socket's mode says so too), and must send its
     request line within `read_timeout` seconds."""
@@ -3272,11 +3271,11 @@ def serve_conn(cfg, gates, catalog, conn, secret, runner_uid=None, peer_uid_fn=p
     except (KeyError, OSError, AttributeError):
         runner_uid, caller = -1, None
     if caller != runner_uid:
-        out = refusal_receipt(gates, secret, "the caller isn't the runner user")
+        out = refusal_receipt("the caller isn't the runner user")
     else:
         line = read_request_line(conn, read_timeout)
-        out = refusal_receipt(gates, secret, f"no request within {read_timeout} s") if line is None \
-            else serve_one(cfg, gates, catalog, line, secret, svc_factory, unusable, package=package)
+        out = refusal_receipt(f"no request within {read_timeout} s") if line is None \
+            else serve_one(cfg, gates, catalog, line, svc_factory, unusable, package=package)
     try:
         conn.sendall((json.dumps(out, sort_keys=True) + "\n").encode())
     except OSError:
@@ -3300,27 +3299,25 @@ def run_name(prefix, at=None):
     return f"{prefix}-{(at or datetime.datetime.now(datetime.timezone.utc)):%Y%m%dT%H%M%SZ}"
 
 
-def cmd_baseline(cfg, gates, catalog, secret, note, advance, svc_factory, console, sandbox=None, lock_wait_s=60, package=None):
+def cmd_baseline(cfg, catalog, note, advance, svc_factory, console, sandbox=None, lock_wait_s=60, package=None):
     """Record the state CD wants gates to expect. Keeps the record's release head unless `advance`, which runs the full
     provenance check first; every failing commit needs its own `accept <sha>`. Holds the broker lock throughout."""
     with broker_lock(lock_wait_s, package=package):
-        return baseline_locked(cfg, gates, catalog, secret, note, advance, svc_factory, console, sandbox)
+        return baseline_locked(cfg, catalog, note, advance, svc_factory, console, sandbox)
 
 
-def baseline_locked(cfg, gates, catalog, secret, note, advance, svc_factory, console, sandbox):
-    import ed25519
+def baseline_locked(cfg, catalog, note, advance, svc_factory, console, sandbox):
     problems = config_problems(cfg) + broker_problems(catalog, lib_scripts(cfg["lib_dir"]))
     if problems:
         raise Refused("this broker's configuration isn't usable: " + "; ".join(problems[:3]))
     block = catalog["broker"]
-    public = ed25519.public_key(secret).hex()
     entries = ledger_entries(cfg["ledger"])
     if torn_problem(entries):
         raise Refused(torn_problem(entries))
     stuck = unfinished(entries)
     if stuck:
         raise Refused(f"gate run {stuck[0]} is unfinished: resolve it first")
-    prev = recorded_state(entries, gates, public)
+    prev = recorded_state(entries)
     run = run_name("baseline")
     svc = svc_factory(cfg, None)
     try:  # a fresh clone is empty: the start commit can't resolve before the first fetch
@@ -3378,9 +3375,9 @@ def baseline_locked(cfg, gates, catalog, secret, note, advance, svc_factory, con
     if console.ask("type 'yes' to record this baseline: ") != "yes":
         raise Refused("baseline not confirmed")
     state = state_from(out, release_head, block)
-    signed = gates.sign_receipt(secret, {"v": 1, "kind": "baseline", "run": run, "deployed_state": state, "accepted": accepted,
-                                         "note": note, "by": os.environ.get("SUDO_USER", "root"), "at": now()})
-    ledger_append(cfg["ledger"], {"event": "baseline", "run": run, "repo": cfg["repo"], "at": now(), "signed": signed})
+    receipt = {"v": 1, "kind": "baseline", "run": run, "deployed_state": state, "accepted": accepted, "note": note,
+               "by": os.environ.get("SUDO_USER", "root"), "at": now()}
+    ledger_append(cfg["ledger"], {"event": "baseline", "run": run, "repo": cfg["repo"], "at": now(), "receipt": receipt})
     console.say(f"baseline recorded: release head {release_head[:12]}, {len(accepted)} commit(s) accepted by sha")
     return 0
 
@@ -3432,7 +3429,7 @@ def cmd_diagnose(cfg, catalog, name, svc_factory, console, lock_wait_s=60, packa
     return 0 if res.status == "done" else 1
 
 
-def cmd_resolve(cfg, gates, secret, run, note, lock_wait_s=60, package=None):
+def cmd_resolve(cfg, run, note, lock_wait_s=60, package=None):
     """Close an interrupted run as failed. Under the lock, so it can never close a run that is still going."""
     with broker_lock(lock_wait_s, package=package):
         entries = ledger_entries(cfg["ledger"])
@@ -3446,16 +3443,16 @@ def cmd_resolve(cfg, gates, secret, run, note, lock_wait_s=60, package=None):
         receipt = {**base, "v": 1, "status": "failed", "steps": [], "rollback": [], "at": now(),
                    "reason": f"interrupted; resolved by {os.environ.get('SUDO_USER', 'root')}: {note}"}
         ledger_append(cfg["ledger"], {**base, "event": "finish", "at": now(), "status": "failed", "outputs": {},
-                                      "resolved": True, "signed": gates.sign_receipt(secret, receipt)})
+                                      "resolved": True, "receipt": receipt})
     return 0
 
 
-def cmd_resolve_torn(cfg, gates, secret, note, lock_wait_s=60, package=None):
+def cmd_resolve_torn(cfg, note, lock_wait_s=60, package=None):
     """`resolve --torn-line NOTE`: set the ledger's torn last line aside, never silently. Under the lock (and with no step of
     this tier running), the torn bytes go to a side file in the ledger's directory, the ledger is cut back to its last whole
-    line, and a signed note records what was set aside, where, its hash, who and why: the cut and the note land together, in
-    one rename. Returns the side file's path. Any other
-    line that doesn't parse is refused (LedgerBroken): that one is CD's to repair by hand."""
+    line, and a note records what was set aside, where, its hash, who and why: the cut and the note land together, in one
+    rename. Returns the side file's path. Any other line that doesn't parse is refused (LedgerBroken): that one is CD's to
+    repair by hand."""
     with broker_lock(lock_wait_s, package=package):
         path = pathlib.Path(cfg["ledger"])
         entries = ledger_entries(path)
@@ -3468,11 +3465,9 @@ def cmd_resolve_torn(cfg, gates, secret, note, lock_wait_s=60, package=None):
             raise Refused("the ledger changed while it was read: run resolve --torn-line again")
         run = run_name("torn")
         side = path.parent / f"{path.name}.{run}"  # ledger.jsonl.torn-<time>, beside the ledger in the state dir
-        # Signed before anything changes: a signer that fails leaves the ledger as it was, never cut without its note.
         note_receipt = {"v": 1, "kind": "torn-line", "run": run, "side_file": str(side), "bytes": len(torn),
                         "sha256": hashlib.sha256(torn).hexdigest(), "note": note,
                         "by": os.environ.get("SUDO_USER", "root"), "at": now()}
-        signed = gates.sign_receipt(secret, note_receipt)
         try:
             out = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         except FileExistsError:  # an earlier attempt that stopped before its rename left this same side file: keep it
@@ -3488,7 +3483,7 @@ def cmd_resolve_torn(cfg, gates, secret, note, lock_wait_s=60, package=None):
         fsync_dir(path.parent)
         # The cut ledger and its note replace the ledger in one rename: a crash at any point leaves either the torn ledger
         # as it was (and a side file to resolve again) or the whole lines with the note, never a cut without the note.
-        entry = {"event": "torn-line", "run": run, "repo": cfg["repo"], "at": now(), "signed": signed}
+        entry = {"event": "torn-line", "run": run, "repo": cfg["repo"], "at": now(), "receipt": note_receipt}
         tmp = path.parent / f".{path.name}.{run}.tmp"
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -3513,15 +3508,15 @@ PIN_MERGE = re.compile(r"^Merge pull request #[0-9]+ from ([A-Za-z0-9_.-]+)/(fac
 PIN_BOUND_S = 14 * 24 * 3600
 
 
-def gate_merges(entries, gates, public):
-    """{merge commit: when its gate ran} for the release gates this broker ran and recorded: a finish whose signed receipt
-    verifies and is a release gate's, with its release PR's merge commit (which the gate checked against GitHub:
-    check_release_pr). A merge's subject alone proves nothing: a branch can be named after the commit it holds."""
+def gate_merges(entries):
+    """{merge commit: when its gate ran} for the release gates this broker ran and recorded: a finish whose receipt is a
+    release gate's, with its release PR's merge commit (which the gate checked against GitHub: check_release_pr). A merge's
+    subject alone proves nothing: a branch can be named after the commit it holds."""
     out = {}
     for e in entries:
         if e.get("event") != "finish":
             continue
-        receipt = verified(gates, public, e.get("signed"), "release")
+        receipt = record_of(e, "receipt", "release")
         merge = ((receipt or {}).get("release_gate") or {}).get("merge")
         if not (isinstance(merge, str) and SHA.fullmatch(merge)):
             continue
@@ -3559,20 +3554,18 @@ def release_pins(cfg, git, main_sha, head, merges, now_dt):
     return pins, stale
 
 
-def drift_check(cfg, gates, catalog, secret, svc_factory, now_dt=None, lock_wait_s=None, package=None):
+def drift_check(cfg, catalog, svc_factory, now_dt=None, lock_wait_s=None, package=None):
     """The daily alarm. Returns (issues, line); the line is the one journal line. It waits a bounded time for the lock (a
     gate may be running) and reports that instead of waiting on."""
     try:
         with broker_lock(drift_lock_wait_s(catalog) if lock_wait_s is None else lock_wait_s, package=package):
-            return drift_locked(cfg, gates, catalog, secret, svc_factory, now_dt)
+            return drift_locked(cfg, catalog, svc_factory, now_dt)
     except LockBusy as e:
         return None, f"drift: {e}; nothing was checked"
 
 
-def drift_locked(cfg, gates, catalog, secret, svc_factory, now_dt):
-    import ed25519
+def drift_locked(cfg, catalog, svc_factory, now_dt):
     block = catalog["broker"]
-    public = ed25519.public_key(secret).hex()
     now_dt = now_dt or datetime.datetime.now(datetime.timezone.utc)
     svc = svc_factory(cfg, None)
     git = svc.git
@@ -3584,7 +3577,7 @@ def drift_locked(cfg, gates, catalog, secret, svc_factory, now_dt):
         entries = ledger_entries(cfg["ledger"])
     except LedgerBroken as e:
         return None, f"drift: {e}"
-    state = recorded_state(entries, gates, public)
+    state = recorded_state(entries)
     if state is None:
         return None, "drift: no recorded state"
     issues = [torn_problem(entries)] if torn_problem(entries) else []
@@ -3614,7 +3607,7 @@ def drift_locked(cfg, gates, catalog, secret, svc_factory, now_dt):
                 issues.append(f"{name} isn't content-equal to the branch head")
         except GitError:
             issues.append(f"{name} can't be compared with the branch head")
-    baselines = baseline_times(entries, gates, public)
+    baselines = baseline_times(entries)
     if scan.status != "done":
         issues.append(f"deployment scan failed ({scan.why})")
     rows = scan.detail.get("rows") or {}
@@ -3638,7 +3631,7 @@ def drift_locked(cfg, gates, catalog, secret, svc_factory, now_dt):
     except GitError:
         issues.append("a deployment's commit couldn't be compared with the branch head")
     base = state["release_head"]
-    merges = gate_merges(entries, gates, public)
+    merges = gate_merges(entries)
     current = {m: at for m, at in merges.items() if (now_dt - at).total_seconds() <= PIN_BOUND_S}
     try:
         main_sha = git.main_sha()
@@ -3679,7 +3672,7 @@ def checked_modes(cfg, block, names):
     the owning group (None: root's). Secrets are exact 0600 root:root, the same rule Sandbox.install_secret enforces."""
     etc = pathlib.Path(names["etc_dir"])
     return (
-        (pathlib.Path(names["deploy_key"]), 0o600, None, True), (pathlib.Path(names["key"]), 0o600, None, True),
+        (pathlib.Path(names["deploy_key"]), 0o600, None, True),
         *((etc / s["file"], 0o600, None, True) for s in block["secrets"].values()),
         (pathlib.Path(names["known_hosts"]), 0o644, None, False), (pathlib.Path(names["config"]), 0o644, None, False),
         (etc, 0o755, None, False), (pathlib.Path(names["state_dir"]), 0o700, None, False),
@@ -3732,69 +3725,9 @@ def group_problems(names, getgrnam=grp.getgrnam):
     return problems
 
 
-def key_problems(cfg, key=None):
-    import ed25519
-    key = pathlib.Path(key or KEY)
-    try:
-        public = ed25519.public_key(bytes.fromhex(key.read_text().strip())).hex()
-    except (OSError, ValueError):
-        return [f"no usable receipt.key at {key}"]
-    except RuntimeError as e:  # no openssl left to sign with (guard_openssl), or none that can
-        return [f"receipts can't be signed: {safe(e, 200)}"]
-    pub = pathlib.Path(cfg["lib_dir"]) / "receipt.pub"
-    if not pub.is_file() or pub.read_text().strip() != public:
-        return ["receipt.pub doesn't match the signing key"]
-    return []
-
-
-def openssl_problems(candidates=None, stat_fn=os.stat, lstat_fn=os.lstat, module=None):
-    """Every openssl ed25519.py may sign receipts with (its _openssls(): it runs the first that can) must be root's alone:
-    the program, following links, and the directory it is in, root-owned and not group- or world-writable. Another user's
-    openssl would be handed the receipt key on a pipe."""
-    if candidates is None:
-        if module is None:
-            import ed25519 as module
-        # The list ed25519.py has, not the one guard_openssl narrowed it to: a candidate it skips is still reported.
-        candidates = getattr(module, "_factory_op_all_openssls", module._openssls)()
-    if not candidates:
-        return ["no openssl to sign receipts with (ed25519.py needs OpenSSL 3)"]
-    problems = []
-    for exe in candidates:
-        real = os.path.realpath(exe)
-        for path, what in ((real, "the program"), (os.path.dirname(real), "its directory"),
-                           (os.path.dirname(os.path.abspath(exe)), "the directory it is found in")):
-            try:
-                st = stat_fn(path)
-            except OSError:
-                problems.append(f"openssl {safe(exe, 80)}: {what} ({safe(path, 80)}) can't be read")
-                continue
-            if st.st_uid != 0 or st.st_mode & 0o022:
-                problems.append(f"openssl {safe(exe, 80)}, which ed25519.py may sign receipts with: {what} ({safe(path, 80)}) "
-                                f"must be root-owned and not group- or world-writable")
-        try:
-            if lstat_fn(exe).st_uid != 0:
-                problems.append(f"openssl {safe(exe, 80)} is a link another user owns")
-        except OSError:
-            pass
-    return list(dict.fromkeys(problems))
-
-
-def guard_openssl(ed25519, ok=None):
-    """Narrow the openssl programs ed25519.py hands the receipt key to (its _openssls(), which it tries in turn) to the
-    ones openssl_problems passes, before root signs anything (load). ed25519.py itself is unchanged: its list is."""
-    if getattr(ed25519, "_factory_op_guarded", False):
-        return
-    ok = ok or (lambda exe: not openssl_problems([exe]))
-    candidates = ed25519._openssls
-    ed25519._factory_op_all_openssls = candidates  # the whole list, which `check` reports from
-    ed25519._openssls = lambda: [exe for exe in candidates() if ok(exe)]
-    ed25519._factory_op_guarded = True
-
-
-def check(cfg, catalog, gates, names=None):
+def check(cfg, catalog, names=None):
     """Everything wrong with this tier's install, offline: no lock, no token, no request, and never the host module (agent
     sessions run it without a password, and another tier's setup reads it before and after)."""
-    import ed25519
     strict = names is not None
     names = names or NAMES
     lib = pathlib.Path(cfg["lib_dir"])
@@ -3824,13 +3757,10 @@ def check(cfg, catalog, gates, names=None):
             problems.append(f"no {binary}")
     if not pathlib.Path(cfg["clone_dir"]).is_dir():
         problems.append(f"no clone at {cfg['clone_dir']}")
-    problems += openssl_problems()
     lib_cfg, etc_cfg = pathlib.Path(names["lib_config"]), pathlib.Path(names["config"])
     if strict and (read_text_limited(lib_cfg, 1 << 20) or "") != (read_text_limited(etc_cfg, 1 << 20) or ""):
         problems.append(f"{etc_cfg} isn't the same as {lib_cfg} (the copy this broker reads and hashes): other tiers read the "
                         f"/etc copy, so re-run setup, which writes both from one blob")
-    key = key_problems(cfg)
-    problems += key
     try:
         entries = ledger_entries(cfg["ledger"])
     except LedgerBroken as e:
@@ -3838,14 +3768,9 @@ def check(cfg, catalog, gates, names=None):
         entries = Entries()
     if torn_problem(entries):
         problems.append(torn_problem(entries))
-    if not key:
-        public = ed25519.public_key(bytes.fromhex(KEY.read_text().strip())).hex()
-        for event, run in unverified_records(entries, gates, public):
-            problems.append(f"ledger {event} record {run} fails signature verification (a rotated key?): "
-                            f"gates ignore it until CD runs `baseline`")
-        state = recorded_state(entries, gates, public)  # none yet is no problem: setup's check comes before the first baseline
-        if state is not None and block_ok and state_problem(state, catalog):
-            problems.append(state_problem(state, catalog))
+    state = recorded_state(entries)  # none yet is no problem: setup's check comes before the first baseline
+    if state is not None and block_ok and state_problem(state, catalog):
+        problems.append(state_problem(state, catalog))
     for stuck in unfinished(entries):
         problems.append(f"interrupted gate run {stuck} needs resolving: check production, then "
                         f"sudo {USER_AGENT} resolve {stuck} failed <note>")
@@ -3856,9 +3781,9 @@ def check(cfg, catalog, gates, names=None):
 
 def read_package(lib):
     """The package's files as gates.installed_ops_files names them, read without gates: load reads them before it imports
-    gates and ed25519, and compares them with what gates reads after."""
+    gates, and compares them with what gates reads after."""
     d, out = pathlib.Path(lib), {}
-    for name in ("gates.py", "ed25519.py", "factory_op.py", "ops.json", HOST_MODULE, "config.json"):
+    for name in ("gates.py", "factory_op.py", "ops.json", HOST_MODULE, "config.json"):
         try:
             out[name] = (d / name).read_bytes()
         except FileNotFoundError:
@@ -3873,18 +3798,15 @@ def load(names):
     The installed package is read once (gates.installed_ops_files) and config.json and ops.json are parsed from those very
     bytes, whose digest the Package keeps: broker_lock refuses, once the lock is ours, when the package on disk isn't those
     bytes any more. factory_op.py itself must be the bytes this process started from. Every command but `check` refuses
-    while there are problems, and `serve` answers each request with a signed refusal. The openssl programs ed25519.py may
-    sign with are narrowed to root's own (guard_openssl) before anything is signed."""
+    while there are problems, and `serve` answers each request with a refusal."""
     problems, cfg, catalog, package, files = [], {}, None, None, None
-    try:  # before gates and ed25519 are imported: read again after, the code imported is the code hashed
+    try:  # before gates is imported: read again after, the code imported is the code hashed
         before = read_package(LIB)
     except OSError:
         before = None
     if str(LIB) not in sys.path:
-        sys.path.insert(0, str(LIB))  # gates.py and ed25519.py, the installed copies beside this file
+        sys.path.insert(0, str(LIB))  # gates.py, the installed copy beside this file
     import gates  # noqa: E402
-    import ed25519  # noqa: E402
-    guard_openssl(ed25519)
     try:
         files = gates.installed_ops_files(LIB)
     except OSError as e:
@@ -3939,24 +3861,17 @@ def main(argv):
     cfg, gates, catalog, problems = loaded
     package = getattr(loaded, "package", None)  # every command checks it once it holds the lock
 
-    def secret():
-        return bytes.fromhex(KEY.read_text().strip())
-
     try:
-        if cmd == "pubkey":
-            import ed25519
-            print(ed25519.public_key(secret()).hex())
-            return 0
         if cmd == "check":
             if catalog is not None and not config_problems(cfg, names):
-                problems = check(cfg, catalog, gates, names)
+                problems = check(cfg, catalog, names)
             digest = package.digest if package else None  # the bytes check read
             print(json.dumps({"ok": not problems, "problems": problems, "ops_digest": digest}, indent=2))
             return 0 if not problems else 1
         if cmd == "serve":
             signal.signal(signal.SIGPIPE, signal.SIG_IGN)
             conn = socket.socket(fileno=os.dup(0))  # systemd (Accept=yes) hands over the connection as stdin
-            serve_conn(cfg, gates, catalog, conn, secret(), unusable=problems, package=package)
+            serve_conn(cfg, gates, catalog, conn, unusable=problems, package=package)
             return 0
         if cmd in ("fetch", "baseline", "health", "diagnose", "drift-check", "resolve") and problems:
             raise Refused("this broker's configuration isn't usable (run check): " + "; ".join(problems[:3]))
@@ -3968,22 +3883,22 @@ def main(argv):
         if cmd == "baseline" and len(argv) >= 3:
             advance = argv[2] == "--advance-release-head"
             note = " ".join(argv[3 if advance else 2:])
-            return cmd_baseline(cfg, gates, catalog, secret(), note, advance, factory, Console(), package=package)
+            return cmd_baseline(cfg, catalog, note, advance, factory, Console(), package=package)
         if cmd == "health":
             return cmd_health(cfg, catalog, factory, Console(), package=package)
         if cmd == "diagnose" and len(argv) == 3:
             return cmd_diagnose(cfg, catalog, argv[2], factory, Console(), package=package)
         if cmd == "drift-check":
-            issues, line = drift_check(cfg, gates, catalog, secret(), factory, package=package)
+            issues, line = drift_check(cfg, catalog, factory, package=package)
             print(line)
             return 0 if issues == [] else 1
         if cmd == "resolve" and len(argv) >= 4 and argv[2] == "--torn-line":
-            side = cmd_resolve_torn(cfg, gates, secret(), " ".join(argv[3:]), package=package)
-            print(f"the ledger's torn last line is set aside in {side}, with a signed note in the ledger; now resolve any run "
+            side = cmd_resolve_torn(cfg, " ".join(argv[3:]), package=package)
+            print(f"the ledger's torn last line is set aside in {side}, with a note in the ledger; now resolve any run "
                   f"it leaves unfinished (check lists them)")
             return 0
         if cmd == "resolve" and len(argv) >= 4 and argv[3] == "failed":
-            cmd_resolve(cfg, gates, secret(), argv[2], " ".join(argv[4:]), package=package)
+            cmd_resolve(cfg, argv[2], " ".join(argv[4:]), package=package)
             print(f"{argv[2]} resolved as failed; add factory:gate-retry on the PR for a fresh attempt")
             return 0
     except Refused as e:

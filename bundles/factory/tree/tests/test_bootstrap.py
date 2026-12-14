@@ -228,6 +228,16 @@ class Bootstrap(unittest.TestCase):
     def pool(self):
         return self.gh.groups[0]
 
+    def test_the_general_tiers_workflows_join_the_shared_pool(self):
+        workflows = self.root / ".github" / "workflows"
+        for name, label in (("factory-reply.yml", "factory-general-replies"), ("factory-ask.yml", "factory-general")):
+            (workflows / name).write_text(f"jobs:\n  a:\n    runs-on: [self-hosted, {label}]\n")
+        code, out = self.run_it("--apply")
+        self.assertEqual(code, 1, out)  # the secrets are still CD's to set
+        self.assertEqual(set(self.pool()["selected_workflows"]),
+                         {OTHER_WF} | {f"{REPO}/.github/workflows/{w}@refs/heads/main"
+                                       for w in SHARED + ["factory-reply.yml", "factory-ask.yml"]})
+
     def test_a_set_up_repository_needs_nothing_and_apply_writes_nothing(self):
         self.gh.set_up()
         code, out = self.run_it()
@@ -604,7 +614,7 @@ class Bootstrap(unittest.TestCase):
         # A project with a CI tier, whether or not this one has one (an upgraded project's factory.json may not).
         cfg_file = self.root / ".github" / "factory" / "factory.json"
         cfg = json.loads(cfg_file.read_text())
-        cfg["runners"]["ci"] = "factory-ci"
+        cfg.setdefault("runners", {})["ci"] = "factory-ci"
         cfg_file.write_text(json.dumps(cfg))
         (self.root / ".github" / "workflows" / "ci.yml").write_text(
             "jobs:\n  t:\n    runs-on: ubuntu-latest\n  e2e:\n    runs-on: [self-hosted, factory-ci]\n")

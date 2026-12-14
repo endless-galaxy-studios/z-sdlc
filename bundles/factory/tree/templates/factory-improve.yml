@@ -103,8 +103,6 @@ jobs:
       # A headless run ends with the orchestrator's turn: agents run in the foreground.
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
       CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "3600000"
-      # What runs after the agent is copied here before it (D2 rule 4); the agent can't read /__w/_temp.
-      CHECKS: /__w/_temp/factory-checks
     steps:
       # The runner is not ephemeral: start from an empty workspace so nothing a previous job left in .git
       # (hooks, config) runs during checkout.
@@ -128,11 +126,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          .github/factory/agent_job.sh freeze
+          # The checkout's own helpers, before and after the agent: it has no tool that writes the workspace
+          # (improve-tools.args), so nothing needs copying out of its reach first.
           # The action would write the job token into origin's URL, where the agent can read it.
           git remote remove origin
           jq -e '.kind == "factory-digest" and .version == 1' .factory/improve-digest.json > /dev/null
-          "$CHECKS/agent_job.sh" schema improve
+          .github/factory/agent_job.sh schema improve
           {
             echo "FACTORY_DIGEST=$GITHUB_WORKSPACE/.factory/improve-digest.json"
             echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/improve-tools.args)"
@@ -176,7 +175,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           WORKFLOW: factory-improve
         run: |
-          "$CHECKS/agent_job.sh" metrics improve
+          .github/factory/agent_job.sh metrics improve
           if [ -s "$EXEC" ]; then
             jq -r '[.[] | select(.type == "result")] | last
                    | "### Analysis\n\n| Turns | Cost (API-rate equivalent) |\n|---|---|\n| \(.num_turns) | $\(.total_cost_usd) |"' \

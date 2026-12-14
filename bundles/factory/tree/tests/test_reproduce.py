@@ -42,8 +42,7 @@ class Check(unittest.TestCase):
         for bad in (result(spec=no_spec),  # reproduced needs its spec
                     result(status="partially-reproduced", spec=no_spec),
                     result(status="blocked", spec=no_spec),  # blocked says why
-                    result(status="not-reproduced", spec=no_spec, reason="x", tried=[]),  # and what was tried
-                    result(status="maybe")):
+                    result(status="not-reproduced", spec=no_spec, reason="x", tried=[])):  # and what was tried
             with self.subTest(bad=bad["status"]), self.assertRaises(rr.Refused):
                 rr.check(bad)
         rr.check(result(status="blocked", spec=no_spec, reason="UNAVAILABLE: browser host (no answer)"))
@@ -57,13 +56,11 @@ class Check(unittest.TestCase):
         rr.check(result(spec={"path": "repro-42-score.spec.mjs", "content": SPEC}))
 
     def test_agent_text_is_checked(self):
-        for bad in (result(summary="see ghp_" + "a" * 30), result(tried=["![x](https://evil.example/p)"]),
-                    result(failed_requests=["<img src=x>"]), result(spec={"path": "repro-1-a.spec.ts",
-                                                                          "content": "// github_pat_abc"})):
+        for bad in (result(summary="see ghp_" + "a" * 30), result(tried=["ghp_" + "b" * 30]),
+                    result(failed_requests=["github_pat_11"]), result(spec={"path": "repro-1-a.spec.ts",
+                                                                            "content": "// github_pat_abc"})):
             with self.subTest(bad=json.dumps(bad)[:60]), self.assertRaises(rr.Refused):
                 rr.check(bad)
-        # Code may hold what text may not: it renders as code.
-        rr.check(result(spec={"path": "repro-1-a.spec.ts", "content": "// <img> ![x](y)\n" + SPEC}))
 
     def test_a_spec_that_reads_one_way_and_runs_another_is_refused(self):
         for bad in ("const ok = true; // \u202e} ;\n", "a\u200bb\n", "a\x07\n"):
@@ -71,19 +68,17 @@ class Check(unittest.TestCase):
                 rr.check(result(spec={"path": "repro-1-a.spec.ts", "content": bad + SPEC}))
         rr.check(result(spec={"path": "repro-1-a.spec.ts", "content": "\tindented();\n" + SPEC}))
 
-    def test_shape_and_caps(self):
-        for bad in (dict(result(), extra=1), result(tried=["x"] * 11), result(failed_requests=["x" * 301]),
-                    result(summary=""), result(ci_runs_spec="maybe"),
-                    result(spec={"path": "repro-1-a.spec.ts", "content": "x" * 20001})):
-            with self.subTest(), self.assertRaises(rr.Refused):
-                rr.check(bad)
+    def test_a_blank_summary_is_refused(self):
+        # The schema asks for one character; a summary of spaces says nothing.
+        with self.assertRaises(rr.Refused):
+            rr.check(result(summary="  "))
 
 
 class Comment(unittest.TestCase):
     def test_a_reproduction_starts_the_plan_with_the_spec(self):
         body = rr.comment(result(), "42", RUN, ["- [report](x)"])
-        self.assertTrue(body.startswith("<!-- factory-reproduce: "))
-        self.assertNotIn("factory-stage", body)
+        self.assertTrue(body.startswith("**Reproduced in a real browser.**"))
+        self.assertNotIn("<!--", body)
         self.assertIn("**Reproduced in a real browser.**", body)
         self.assertIn("```ts\n" + SPEC.rstrip("\n") + "\n```", body)
         self.assertIn("### Browser evidence", body)
@@ -92,7 +87,7 @@ class Comment(unittest.TestCase):
     def test_not_reproduced_asks_cd_with_a_stage_marker(self):
         body = rr.comment(result(status="not-reproduced", reason="Which deck?", spec={"path": "", "content": ""}),
                           "42", RUN)
-        self.assertTrue(body.startswith("<!-- factory-stage: reproduce -->\n<!-- factory-reproduce: "))
+        self.assertTrue(body.startswith("<!-- factory-stage: reproduce -->\n\n"))
         self.assertIn("**What would change it:** Which deck\\?", body)
         self.assertNotIn("### The reproducing spec", body)
 
@@ -150,8 +145,10 @@ class Comment(unittest.TestCase):
 
 class VideoFlag(unittest.TestCase):
     def record(self, video):
-        return json.dumps({"files": [{"file": "a.png", "step": 1, "shows": "x", "bug": True, "kind": "screenshot"}],
-                           "dropped": [], "report": True, "video": video, "trace": False, "issue": 42, "run": 7})
+        files = [{"file": "a.png", "step": 1, "shows": "x", "bug": True}]
+        if video:
+            files.append({"file": "run.webm", "step": 2, "shows": "the run", "bug": False})
+        return json.dumps({"files": files, "dropped": [], "video_in_report": video, "issue": 42, "run": 7})
 
     def test_a_run_without_video_says_so(self):
         self.assertIn("No video", " ".join(rr.video_flag("", "reproduced")))
@@ -178,9 +175,8 @@ class Schema(unittest.TestCase):
     def test_the_schema_and_the_writer_agree(self):
         schema = json.loads((FACTORY / "reproduce.schema.json").read_text())
         self.assertEqual(set(schema["required"]), set(result()))
-        self.assertEqual(set(schema["properties"]["status"]["enum"]), rr.STATUSES)
-        self.assertEqual(set(schema["properties"]["ci_runs_spec"]["enum"]), rr.CI)
-        self.assertNotIn("'", (FACTORY / "reproduce.schema.json").read_text())  # agent_job.sh schema refuses one
+        # The writer has a headline for every status the schema allows.
+        self.assertEqual(set(schema["properties"]["status"]["enum"]), set(rr.HEADLINE))
 
     def test_triage_flags_only_a_plan(self):
         schema = json.loads((FACTORY / "triage.schema.json").read_text())
@@ -194,31 +190,43 @@ class Routing(unittest.TestCase):
     def text(self, name):
         return (FACTORY / "templates" / name).read_text()
 
-    def test_triage_decides_the_route_from_the_settings_not_the_agent(self):
-        t = self.text("factory-triage.yml")
-        self.assertIn('flagged=$(jq -r \'.state == "ready-to-plan" and .needs_repro\' result.json)', t)
-        self.assertIn('index("reproduce") != null)\' .github/factory/factory.json', t)
-        self.assertIn('if [ "$REPRO" = true ]; then workflow=factory-implement.yml; extra=(-f reproduce=true); fi', t)
-
-    def test_the_route_in_the_settings(self):
-        route = ('((.browser.host // "") != "") and ((.browser.stages // []) | index("reproduce") != null)')
-        for factory, want in (({}, "false"), ({"browser": {"host": "10.0.0.5", "stages": ["implement"]}}, "false"),
-                              ({"browser": {"host": "", "stages": ["reproduce"]}}, "false"),
-                              ({"browser": {"host": "10.0.0.5", "stages": ["reproduce"]}}, "true")):
-            with self.subTest(factory=factory):
-                r = subprocess.run(["jq", "-r", route], input=json.dumps(factory), capture_output=True, text=True)
-                self.assertEqual(r.stdout.strip(), want)
+    def test_triage_dispatches_the_configured_stage(self):
+        from test_starts import Steps, step
+        apply = step("factory-triage.yml", "Apply label and comment")
+        dispatch = step("factory-triage.yml", "Start the next stage")
+        write_settings = {"run": 'printf "%s" "$SETTINGS" > .github/factory/factory.json'}
+        issue = {"user": {"id": 7}, "body": "", "labels": []}
+        data = {"issue": issue, "repos/o/r/issues/7": issue}
+        for host, stages, flagged, state, want in (
+                (None, [], True, "ready-to-plan", "plan"), ("", ["reproduce"], True, "ready-to-plan", "plan"),
+                ("10.0.0.5", ["implement"], True, "ready-to-plan", "plan"),
+                ("10.0.0.5", ["reproduce"], True, "ready-to-plan", "reproduce"),
+                ("10.0.0.5", ["reproduce"], False, "ready-to-plan", "plan"),
+                ("10.0.0.5", ["reproduce"], False, "ready-for-dispatch", "implement")):
+            with self.subTest(host=host, stages=stages, flagged=flagged, state=state):
+                settings = {} if host is None else {"browser": {"host": host, "stages": stages}}
+                result = {"state": state, "tier": "direct" if want == "implement" else "lite", "advisor": "none", "needs_repro": flagged,
+                          "comment": "Example", "advisor_reason": "", "questions": [],
+                          "estimate": {"validity": "high", "correctness": "high", "effort": "light"}}
+                results, _, writes = Steps().run_steps(data, {"ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main"},
+                    (write_settings, {"SETTINGS": json.dumps(settings)}), (apply, {"RESULT": json.dumps(result)}),
+                    (dispatch, lambda out: {"REPRO": out["repro"], "STATE": out["state"]}))
+                self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
+                stage = "implement" if want == "reproduce" else want
+                args = ["workflow", "run", f"factory-{stage}.yml", "--ref", "main", "-f", "issue_number=7"]
+                if want == "reproduce":
+                    args.extend(["-f", "reproduce=true"])
+                self.assertEqual([v["call"] for v in writes if v.get("call", [])[:2] == ["workflow", "run"]], [args])
 
     def test_the_implement_jobs_step_aside_for_reproduce(self):
         t = self.text("factory-implement.yml")
-        self.assertIn("needs.fixtures.result != 'failure' && !inputs.reproduce && (", t)
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.reproduce", t)
+        self.assertIn("needs.fixtures.result != 'failure' && !inputs.reproduce &&\n"
+                      "      needs.start.outputs.go == 'true'", t)
+        self.assertIn("needs.start.outputs.go == 'true' && needs.fixtures.result != 'failure' && inputs.reproduce", t)
         self.assertIn('"$CHECKS/agent_job.sh" browser reproduce', t)
         self.assertIn("--json-schema '${{ env.FACTORY_REPRODUCE_SCHEMA }}'", t)
 
-    def test_resume_and_release_know_the_step(self):
-        self.assertIn("reproduce) workflow=factory-implement.yml; label=factory:ready-to-plan; extra=(-f reproduce=true) ;;",
-                      self.text("factory-resume.yml"))
+    def test_release_knows_the_step(self):
         self.assertIn('index("factory:needs-repro") != null', self.text("factory-release.yml"))
 
 

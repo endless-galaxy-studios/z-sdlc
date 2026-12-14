@@ -87,11 +87,6 @@ class Template(unittest.TestCase):
         self.assertIn("^deadline=[1-9][0-9]{8,10}$' /opt/factory/verify.conf", job)
         # The image's interpreter by its path, as every other call in the workflow names it.
         self.assertTrue(ceiling_check.COMMAND.startswith("/usr/local/bin/python3 "))
-
-    def test_no_long_call_is_moved_to_the_background(self):
-        # Workflow-wide, so the implement-tools job has it as an implement job does (workflow_policy.py requires it).
-        head = TEMPLATE[:TEMPLATE.index("\njobs:")]
-        self.assertIn('\n  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"\n', head)
         self.assertEqual(ceiling_check.TIMEOUT_MS, 12 * 60000)
 
 

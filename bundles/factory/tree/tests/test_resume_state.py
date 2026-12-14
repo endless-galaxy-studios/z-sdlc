@@ -16,19 +16,6 @@ sys.path.insert(0, str(FACTORY))
 
 import resume_state as rs  # noqa: E402
 
-# The usual shape: owned paths listed, owner-less lines last to unown the hygiene files.
-CODEOWNERS = """/.github/ @cd
-/.claude/ @cd
-/CLAUDE.md @cd
-/api/requirements.txt @cd
-/ops/sdlc/ @cd
-/ops/sdlc/disciplines/*.md
-/ops/sdlc/knowledge/**/*.yaml
-/ops/sdlc/knowledge/agent-context-map.yaml @cd
-/ops/sdlc/process/sdlc_changelog.md
-"""
-
-
 def git(*args, cwd, check=True):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
                            *args], cwd=cwd, check=check,
@@ -54,7 +41,6 @@ class Base(unittest.TestCase):
         self.src = self.root / "src"
         self.src.mkdir()
         git("init", "-q", "-b", "main", cwd=self.src)
-        write(self.src, ".github/CODEOWNERS", CODEOWNERS)
         write(self.src, ".claude/skills/x/SKILL.md", "old skill\n")
         write(self.src, "CLAUDE.md", "old\n")
         write(self.src, "docs/_index.md", "catalog\n")
@@ -134,11 +120,10 @@ class WorkBase(Base):
         dst = self.root / f"publish-{bundle.stem}"
         git("clone", "-q", "--no-local", str(self.src), str(dst), cwd=self.root)
         git("checkout", "-q", "--detach", base, cwd=dst)
-        patterns = rs.guard.codeowners_patterns((self.src / ".github/CODEOWNERS").read_text())
         cwd = os.getcwd()
         os.chdir(dst)
         try:
-            return rs.guard.check_commits(str(bundle), base, patterns, rs.guard.DOC_STAGE_PATHS)
+            return rs.guard.check_commits(str(bundle), base, rs.guard.DOC_STAGE_PATHS)
         finally:
             os.chdir(cwd)
 
@@ -199,7 +184,8 @@ class SaveAndRestore(Base):
                                (".factory/issue-context.json", "{}"), ("api/.env", "SECRET=1\n")])
         self.assertEqual(self.save()["saved"], "yes")
         meta = json.loads((self.state / "work.json").read_text())
-        self.assertEqual((meta["commits"], meta["patch"]), (1, True))
+        self.assertEqual((meta["head"] != meta["base"], meta["patch"], (self.state / "work.bundle").is_file()),
+                         (True, True, True))
         patch = (self.state / "work.patch").read_text()
         self.assertNotIn(".factory", patch)
         self.assertNotIn("SECRET", patch)
@@ -265,7 +251,7 @@ class Refusals(Base):
         self.save()
         self.refused(".claude/settings.json")
 
-    def test_owned_path_in_changes(self):
+    def test_governing_knowledge_in_changes(self):
         self.work(uncommitted=[("ops/sdlc/knowledge/agent-context-map.yaml", "x: 1\n")])
         self.save()
         self.refused("agent-context-map.yaml")

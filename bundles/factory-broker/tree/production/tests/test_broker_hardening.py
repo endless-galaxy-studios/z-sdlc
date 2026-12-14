@@ -1,7 +1,7 @@
 """The broker's hardening after its security and correctness reviews (z-sdlc process/factory-broker.md, D4 rules 6, 7, 10,
 12, 15): a step's sandbox as an allowlist (S2); the config.json root checks with is the hashed copy in the library (S3);
 a package swapped mid-gate runs no further step (S4); host locks no other user can plant, hold or hang (S5); other tiers'
-libraries hidden and the openssl that signs receipts root's alone (S8); a heartbeat that can't overrun its step's deadline,
+libraries hidden (S8); a heartbeat that can't overrun its step's deadline,
 and timeouts that hold its reads (C2); the environment approvals are checked in (C3); and the tier's own files (C5)."""
 
 import io
@@ -74,22 +74,20 @@ class HashedConfigTest(unittest.TestCase):
         before = fo.installed_digest(gates, env.lib)
         self.assertIn("config.json", gates.installed_ops_files(env.lib))
         cfg = json.loads((env.lib / "config.json").read_text())
-        cfg["approvers"].append(4242)
+        cfg["app_bot_id"] += 1
         (env.lib / "config.json").write_text(json.dumps(cfg))
         self.assertNotEqual(fo.installed_digest(gates, env.lib), before)
 
     def test_check_says_when_the_etc_copy_isnt_the_hashed_one(self):
         env = Env()
         self.addCleanup(env.close)
-        key = env.tmp / "receipt.key"
-        key.write_text(env.secret.hex())
         names = dict(fo.tier_names("factory-prod"), lib_config=str(env.lib / "config.json"), config=str(env.tmp / "etc.json"))
         (env.tmp / "etc.json").write_text((env.lib / "config.json").read_text())
-        with mock.patch.object(fo, "KEY", key), mock.patch.object(fo, "config_problems", return_value=[]):
-            problems = fo.check(env.cfg, env.cat, gates, names)
+        with mock.patch.object(fo, "config_problems", return_value=[]):
+            problems = fo.check(env.cfg, env.cat, names)
             self.assertFalse(any("isn't the same as" in p for p in problems), problems)
             (env.tmp / "etc.json").write_text("{}")
-            problems = fo.check(env.cfg, env.cat, gates, names)
+            problems = fo.check(env.cfg, env.cat, names)
         self.assertTrue(any("isn't the same as" in p and "re-run setup" in p for p in problems), problems)
 
 
@@ -98,8 +96,7 @@ class HashedConfigTest(unittest.TestCase):
 class PackageSwapTest(GateBase):
     def run_gate(self, steps, svc):
         return fo.execute(self.cfg, gates, self.env.cat, request(steps), "def", fakes.APPROVER, 55,
-                          fo.ledger_entries(self.cfg["ledger"]), lambda r: gates.sign_receipt(self.env.secret, r), fakes.TOKEN,
-                          svc, self.env.public, host_run="run1")
+                          fo.ledger_entries(self.cfg["ledger"]), fakes.TOKEN, svc, host_run="run1")
 
     def test_a_step_after_the_package_changed_doesnt_run_and_no_state_is_recorded(self):
         self.append_baseline(self.state)
@@ -120,7 +117,7 @@ class PackageSwapTest(GateBase):
         self.assertIn("installed operations changed during the gate", receipt["reason"])
         self.assertEqual([s["status"] for s in receipt["steps"]], ["done", "failed"])
         finish = fo.ledger_entries(self.cfg["ledger"])[-1]
-        self.assertIsNone(finish["state_signed"])
+        self.assertIsNone(finish["state"])
 
     def test_an_unchanged_package_runs_every_step(self):
         self.append_baseline(self.state)
@@ -251,7 +248,7 @@ class HostLockTest(unittest.TestCase):
             self.assertEqual(fo.broker_problems(fakes.load(fakes.catalog_dict(broker__host_locks=[path]))), [], path)
 
 
-# ---------------------------------------------------------------- S8: other tiers' libraries; the openssl that signs
+# ---------------------------------------------------------------- S8: other tiers' libraries
 
 class OtherLibrariesTest(unittest.TestCase):
     def test_another_tiers_library_is_hidden_from_this_ones_steps(self):
@@ -263,45 +260,6 @@ class OtherLibrariesTest(unittest.TestCase):
             hidden = fo.hidden_paths(cfg, own="factory-prod", root=root).split()
             self.assertIn("-/usr/local/lib/factory-prod-b2", hidden)
             self.assertNotIn("-/usr/local/lib/factory-prod", hidden)  # its own, which its steps run from
-
-
-class OpensslTest(unittest.TestCase):
-    def stat_of(self, table):
-        def fn(path):
-            uid, mode = table.get(path, (0, 0o755))
-            return types.SimpleNamespace(st_uid=uid, st_mode=stat.S_IFREG | mode)
-        return fn
-
-    # Paths that exist nowhere, so realpath leaves them as they are.
-    EXE, BIN = "/nonexistent-root/bin/openssl", "/nonexistent-root/bin"
-
-    def test_root_owned_and_not_writable_by_others_passes(self):
-        self.assertEqual(fo.openssl_problems([self.EXE], stat_fn=self.stat_of({}), lstat_fn=self.stat_of({})), [])
-
-    def test_a_program_or_directory_another_user_can_change_is_a_problem(self):
-        for table, what in (({self.EXE: (1000, 0o755)}, "the program"), ({self.EXE: (0, 0o775)}, "the program"),
-                            ({self.BIN: (0, 0o777)}, "its directory"), ({self.BIN: (1000, 0o755)}, "its directory")):
-            with self.subTest(table=table):
-                problems = fo.openssl_problems([self.EXE], stat_fn=self.stat_of(table), lstat_fn=self.stat_of({}))
-                self.assertTrue(any(what in p and "root-owned" in p for p in problems), problems)
-        problems = fo.openssl_problems([self.EXE], stat_fn=self.stat_of({}), lstat_fn=self.stat_of({self.EXE: (1000, 0o777)}))
-        self.assertTrue(any("a link another user owns" in p for p in problems), problems)
-
-    def test_every_candidate_ed25519_may_run_is_checked(self):
-        import ed25519
-        other = "/nonexistent-root/opt/openssl"
-        problems = fo.openssl_problems([self.EXE, other], stat_fn=self.stat_of({other: (1000, 0o755)}), lstat_fn=self.stat_of({}))
-        self.assertTrue(any(other in p for p in problems))
-        self.assertTrue(callable(ed25519._openssls))  # the list it signs with, in order
-        self.assertEqual(fo.openssl_problems([], stat_fn=self.stat_of({})), ["no openssl to sign receipts with (ed25519.py needs OpenSSL 3)"])
-
-    def test_check_runs_it(self):
-        env = Env()
-        self.addCleanup(env.close)
-        key = env.tmp / "receipt.key"
-        key.write_text(env.secret.hex())
-        with mock.patch.object(fo, "KEY", key), mock.patch.object(fo, "openssl_problems", return_value=["openssl: planted"]):
-            self.assertIn("openssl: planted", fo.check(env.cfg, env.cat, gates))
 
 
 # ---------------------------------------------------------------- C2: heartbeat reads that fit the step
@@ -444,33 +402,33 @@ class PackageSnapshotTest(unittest.TestCase):
         calls = {
             "health": lambda: fo.cmd_health(self.cfg, self.env.cat, svc, fakes.Console(), clock=self.env.clock,
                                             stamp=self.env.tmp / "stamp", package=pkg),
-            "baseline": lambda: fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, svc, fakes.Console(),
+            "baseline": lambda: fo.cmd_baseline(self.cfg, self.env.cat, "n", False, svc, fakes.Console(),
                                                 package=pkg),
             "diagnose": lambda: fo.cmd_diagnose(self.cfg, self.env.cat, "host-check", svc, fakes.Console(), package=pkg),
             "fetch": lambda: fo.cmd_fetch(self.cfg, self.env.repo.git, fakes.Console(), package=pkg),
-            "resolve": lambda: fo.cmd_resolve(self.cfg, gates, self.env.secret, "r9", "n", package=pkg),
-            "resolve --torn-line": lambda: fo.cmd_resolve_torn(self.cfg, gates, self.env.secret, "n", package=pkg),
+            "resolve": lambda: fo.cmd_resolve(self.cfg, "r9", "n", package=pkg),
+            "resolve --torn-line": lambda: fo.cmd_resolve_torn(self.cfg, "n", package=pkg),
         }
         for name, call in calls.items():
             with self.subTest(name), self.assertRaises(fo.PackageChanged) as cm:
                 call()
             self.assertIn("changed while this command waited", str(cm.exception))
-        issues, line = fo.drift_check(self.cfg, gates, self.env.cat, self.env.secret, svc, package=pkg)
+        issues, line = fo.drift_check(self.cfg, self.env.cat, svc, package=pkg)
         self.assertIsNone(issues)
         self.assertIn("changed while this command waited", line)
         self.assertEqual(self.env.sandbox.runs, [])
         self.assertEqual(fo.unfinished(fo.ledger_entries(self.cfg["ledger"])), ["r9"])
 
-    def test_a_gate_that_waited_while_setup_ran_is_a_signed_refusal(self):
-        self.assertEqual(fo.cmd_baseline(self.cfg, gates, self.env.cat, self.env.secret, "n", False, self.env.svc_factory(),
+    def test_a_gate_that_waited_while_setup_ran_is_a_refusal(self):
+        self.assertEqual(fo.cmd_baseline(self.cfg, self.env.cat, "n", False, self.env.svc_factory(),
                                          fakes.Console()), 0)
-        routes, _ = fakes.gate_routes(self.env)
         self.setup_ran()
-        routes, _ = fakes.gate_routes(self.env)  # the title's digest is the new package's: only the snapshot tells them apart
+        # The request's digest is the new package's: only the snapshot tells them apart.
+        routes, request = fakes.gate_routes(self.env)
         gh = fo.GitHub(self.cfg["repo"], fakes.TOKEN, opener=fakes.FakeOpener(self.cfg["repo"], routes))
-        signed = fo.serve_one(self.cfg, gates, self.env.cat, json.dumps({"run_id": 55, "pr": 7, "token": fakes.TOKEN}),
-                              self.env.secret, svc_factory=lambda cfg, token: self.env.services(gh), package=self.loaded)
-        receipt = gates.verify_receipt(self.env.public, signed)
+        reply = fo.serve_one(self.cfg, gates, self.env.cat, fakes.serve_line(request),
+                             svc_factory=lambda cfg, token: self.env.services(gh), package=self.loaded)
+        receipt = gates.receipt_of(reply)
         self.assertEqual(receipt["status"], "refused")
         self.assertIn("changed while this command waited", receipt["reason"])
         self.assertIn("factory:gate-retry", receipt["reason"])
@@ -482,8 +440,6 @@ class PackageSnapshotTest(unittest.TestCase):
             fo.cmd_fetch(self.cfg, self.env.repo.git, fakes.Console(), package=self.loaded)
 
     def test_main_hands_every_command_the_package_it_loaded(self):
-        key = self.env.tmp / "receipt.key"
-        key.write_text(self.env.secret.hex())
         loaded = fo.Loaded((self.cfg, gates, self.env.cat, []))
         loaded.package = self.loaded
         self.setup_ran()
@@ -492,7 +448,7 @@ class PackageSnapshotTest(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch.object(fo, "LIB", pathlib.Path("/usr/local/lib/factory-prod")), \
                     mock.patch("os.geteuid", return_value=0), mock.patch.object(fo, "install_root_signals"), \
-                    mock.patch.object(fo, "load", return_value=loaded), mock.patch.object(fo, "KEY", key), \
+                    mock.patch.object(fo, "load", return_value=loaded), \
                     mock.patch.object(fo, "real_services", lambda c, token, cat: self.env.services(fakes.github_for(c, self.env.repo, []))), \
                     mock.patch.object(fo, "Git", lambda clone: self.env.repo.git), \
                     mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
@@ -559,68 +515,6 @@ class HealthStampTest(unittest.TestCase):
         with self.assertRaises(fo.Refused) as cm:
             fo.cmd_health(env.cfg, env.cat, env.svc_factory(), fakes.Console(), clock=env.clock, stamp=stamp)
         self.assertIn("less than 60 s ago", str(cm.exception))
-
-
-# ---------------------------------------------------------------- S8: the key is handed only to root's own openssl
-
-class OpensslGuardTest(unittest.TestCase):
-    def fresh_ed25519(self):
-        """A private copy of ed25519.py, so its list can be changed without touching the one every other test signs with."""
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("ed25519_under_test", str(fakes.FACTORY / "ed25519.py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    def planted(self, tmp):
-        """An openssl this test's user owns: running it leaves a mark."""
-        exe, mark = pathlib.Path(tmp) / "openssl", pathlib.Path(tmp) / "ran"
-        exe.write_text(f"#!/bin/sh\ntouch {mark}\nexit 1\n")
-        exe.chmod(0o755)
-        return str(exe), mark
-
-    def test_an_openssl_root_doesnt_own_is_never_handed_the_key(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            exe, mark = self.planted(tmp)
-            module = self.fresh_ed25519()
-            module._openssls = lambda: [exe]
-            fo.guard_openssl(module)
-            with self.assertRaises(RuntimeError):
-                module.public_key(bytes(range(32)))
-            self.assertFalse(mark.exists())
-            # ...where without the guard it would be (the mark proves the probe can see a run).
-            unguarded = self.fresh_ed25519()
-            unguarded._openssls = lambda: [exe]
-            with self.assertRaises(RuntimeError):
-                unguarded.public_key(bytes(range(32)))
-            self.assertTrue(mark.exists())
-
-    def test_check_still_reports_a_candidate_the_guard_skips(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            exe, _ = self.planted(tmp)
-            module = self.fresh_ed25519()
-            module._openssls = lambda: [exe]
-            fo.guard_openssl(module)
-            self.assertEqual(module._openssls(), [])  # never run...
-            problems = fo.openssl_problems(module=module)
-        self.assertTrue(any(exe in p and "root-owned" in p for p in problems), problems)  # ...and still reported
-
-    def test_the_guard_keeps_the_candidates_that_pass_and_is_installed_once(self):
-        module = self.fresh_ed25519()
-        module._openssls = lambda: ["/a/openssl", "/b/openssl"]
-        fo.guard_openssl(module, ok=lambda exe: exe == "/b/openssl")
-        self.assertEqual(module._openssls(), ["/b/openssl"])
-        fo.guard_openssl(module, ok=lambda exe: False)  # already guarded: unchanged
-        self.assertEqual(module._openssls(), ["/b/openssl"])
-
-    def test_a_check_that_cant_sign_says_so(self):
-        env = Env()
-        self.addCleanup(env.close)
-        key = env.tmp / "receipt.key"
-        key.write_text(env.secret.hex())
-        import ed25519
-        with mock.patch.object(ed25519, "_openssls", return_value=[]):
-            self.assertTrue(any("receipts can't be signed" in p for p in fo.key_problems(env.cfg, key)))
 
 
 # ---------------------------------------------------------------- polls never sleep past the step's deadline

@@ -19,7 +19,7 @@ def rendered(follow_ups, stage="execute"):
 
 
 def item(i, **kw):
-    f = {"id": f"F{i}", "title": f"Follow-up {i}", "summary": "Do the thing.", "why_not_now": "Out of scope."}
+    f = {"title": f"Follow-up {i}", "summary": "Do the thing.", "why_not_now": "Out of scope."}
     f.update(kw)
     return f
 
@@ -79,7 +79,7 @@ class Provenance(unittest.TestCase):
     def test_only_the_app(self):
         body = fu.issue_body({"id": "F1", "text": "x"}, 32, 30)
         self.assertEqual(fu.provenance({"user": {"id": fu.APP_USER_ID}, "body": body}),
-                         {"pr": 32, "issue": 30, "item": "F1", "depth": 1})
+                         {"pr": 32, "item": "F1"})
         self.assertIsNone(fu.provenance({"user": {"id": 1}, "body": body}))
         self.assertIsNone(fu.provenance({"user": {"id": fu.APP_USER_ID}, "body": "nothing"}))
 

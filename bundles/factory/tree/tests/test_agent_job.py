@@ -5,6 +5,7 @@ config, the schema and advisor variables) must match what the workflows did inli
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -66,7 +67,8 @@ class Freeze(AgentJob):
         frozen = {p.name for p in self.checks.iterdir()}
         for name in ("agent_job.sh", "factory_branch.sh", "git_guard.sh", "session_log.sh", "run_metrics.py",
                      "implement_guard.py", "catalog.py", "gates.py", "implement.schema.json", "plan.schema.json",
-                     "implement-sandbox.settings.json", "factory.json", "profiles"):
+                     "implement-sandbox.settings.json", "factory.json", "defaults.json", "stages.json", "settings.py",
+                     "profiles"):
             self.assertIn(name, frozen)
         # Only the named settings: a planning stage builds its own settings file at that path.
         self.assertNotIn("planning-sandbox.settings.json", frozen)
@@ -79,6 +81,9 @@ class Freeze(AgentJob):
         for name in ("install.sh", "test-services.sh", "verify", "with-test-services"):
             self.assertTrue(os.access(profile / name, os.X_OK), name)
         self.assertEqual(stat.S_IMODE((self.checks / "run_metrics.py").stat().st_mode), 0o644)
+        # The production tier's settings, which the guard's fallback_paths reads beside it.
+        if (FACTORY / "production" / "config.json").is_file():
+            self.assertTrue((self.checks / "production" / "config.json").is_file())
 
     def test_freezes_every_shipped_profile_whole(self):
         # Each profile the bundle ships, not only this project's: a file added to one (dotnet-node's excludes, say)
@@ -136,15 +141,32 @@ class Schema(AgentJob):
             self.assertEqual(json.loads(value), json.loads((FACTORY / f"{name}.schema.json").read_text()))
             self.assertNotIn("\n", value)
 
-    def test_refuses_a_single_quote(self):
-        # A copy of the script beside a schema with an apostrophe in it.
+    def test_writes_an_apostrophe_as_an_escape(self):
+        # claude_args wraps the schema in single quotes: an apostrophe is written as \u0027, the same JSON. The action
+        # splits claude_args with shell-quote, which reads single quotes as POSIX shlex does (a backslash in them is
+        # literal), so shlex stands in for it here; shell-quote 1.8.4 itself was checked by hand (2026-12-13).
         d = self.root / "factory"
         d.mkdir()
         shutil.copy(SCRIPT, d)
-        (d / "bad.schema.json").write_text('{"description": "the agent\'s result"}')
+        schema = {"description": "the agent's result, CD's words", "properties": {"a": {"enum": ["it's"]}}}
+        (d / "quoted.schema.json").write_text(json.dumps(schema))
+        r = self.run_script("schema", "quoted", script=d / "agent_job.sh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        key, _, value = self.lines("env")[0].partition("=")
+        self.assertEqual(key, "FACTORY_QUOTED_SCHEMA")
+        self.assertNotIn("'", value)
+        self.assertEqual(json.loads(value), schema)
+        args = shlex.split(f"--model x\n--json-schema '{value}'\n--max-turns 3")
+        self.assertEqual(json.loads(args[args.index("--json-schema") + 1]), schema)
+
+    def test_refuses_a_schema_that_isnt_json(self):
+        d = self.root / "factory"
+        d.mkdir()
+        shutil.copy(SCRIPT, d)
+        (d / "bad.schema.json").write_text('{"description": ')
         r = self.run_script("schema", "bad", script=d / "agent_job.sh")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("must not contain single quotes", r.stdout)
+        self.assertIn("bad.schema.json isn't JSON", r.stdout)
         self.assertEqual(self.lines("env"), [])
 
     def test_refuses_a_path(self):
@@ -170,49 +192,100 @@ class Advisor(AgentJob):
 class IssueContext(AgentJob):
     ISSUE = {"number": 7, "title": "A title", "body": "Body with <!-- a marker --> and @someone",
              "author": {"login": "cd"}, "labels": [{"name": "factory:triage"}, {"name": "bug"}],
-             "state": "OPEN", "url": "https://github.com/o/r/issues/7",
-             "comments": [{"author": {"login": "cd"}, "authorAssociation": "OWNER",
-                           "createdAt": "2026-10-12T00:00:00Z", "body": "a reply", "id": "x"}]}
-    # The jq programs the workflows ran inline before agent_job.sh (implement; plan and revise-doc).
-    OLD = """{
-              repo: env.GITHUB_REPOSITORY, base: $base,
-              issue: {number, title, body, author: .author.login, labels: [.labels[].name], state, url},
-              comments: [.comments[] | {author: .author.login, author_association: .authorAssociation,
-                                        created_at: .createdAt, body}]
-            }"""
-    OLD_ID = OLD.replace("base: $base,", "base: $base, deliverable: $id,")
+             "state": "OPEN", "url": "https://github.com/o/r/issues/7"}
+    CD = {"login": "cd", "id": 42, "type": "User"}
+    # The REST comments: CD (a private organization member, so CONTRIBUTOR to the workflow token), someone who isn't a
+    # collaborator, and a bot. Only people.py's check decides `cd`.
+    API = {
+        "repos/o/r/issues/7/comments": [
+            {"id": 11, "user": CD, "author_association": "CONTRIBUTOR", "created_at": "2026-10-12T00:00:00Z",
+             "body": "a reply"},
+            {"id": 12, "user": {"login": "x", "id": 9, "type": "User"}, "author_association": "NONE",
+             "created_at": "2026-10-12T01:00:00Z", "body": "a stranger"},
+            {"id": 13, "user": {"login": "app[bot]", "id": 5, "type": "Bot"}, "author_association": "NONE",
+             "created_at": "2026-10-12T02:00:00Z", "body": "the factory"}],
+        "repos/o/r/collaborators/cd/permission": {"permission": "admin"},
+    }
+    COMMENTS = [
+        {"id": 11, "author": "cd", "cd": True, "created_at": "2026-10-12T00:00:00Z", "body": "a reply"},
+        {"id": 12, "author": "x", "cd": False, "created_at": "2026-10-12T01:00:00Z", "body": "a stranger"},
+        {"id": 13, "author": "app[bot]", "cd": False, "created_at": "2026-10-12T02:00:00Z", "body": "the factory"}]
 
     def setUp(self):
         super().setUp()
+        from test_revise_gate import FAKE_GH
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         fixture = self.root / "issue-fixture.json"
         fixture.write_text(json.dumps(self.ISSUE))
+        self.api = self.root / "api-fixture.json"
+        self.api.write_text(json.dumps(self.API))
+        (bin_dir / "gh-api").write_text(FAKE_GH)
+        (bin_dir / "gh-api").chmod(0o755)
         gh = bin_dir / "gh"
-        gh.write_text(f'#!/usr/bin/env bash\n[ "$1 $2" = "issue view" ] && cat "{fixture}"\n')
+        gh.write_text(f'#!/usr/bin/env bash\nif [ "$1 $2" = "issue view" ]; then cat "{fixture}"; '
+                      f'else exec "{bin_dir}/gh-api" "$@"; fi\n')
         gh.chmod(0o755)
         self.workspace = self.root / "ws"
         self.workspace.mkdir()
         self.env.update(PATH=f"{bin_dir}:{self.env['PATH']}", ISSUE_NUMBER="7", GITHUB_REPOSITORY="o/r",
-                        GITHUB_WORKSPACE=str(self.workspace))
-        self.fixture = fixture
+                        GITHUB_WORKSPACE=str(self.workspace), FAKE_GH_FIXTURE=str(self.api),
+                        FAKE_GH_LOG=str(self.root / "gh.log"))
 
-    def old(self, program, *args):
-        return subprocess.run(["jq", *args, program, str(self.fixture)], env=self.env, check=True,
-                              capture_output=True, text=True).stdout
+    def context(self):
+        return json.loads((self.workspace / ".factory/issue-context.json").read_text())
 
-    def test_same_bytes_as_the_inline_version(self):
+    def test_the_context(self):
         r = self.run_script("issue-context", "abc123")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        out = (self.workspace / ".factory/issue-context.json").read_text()
-        self.assertEqual(out, self.old(self.OLD, "--arg", "base", "abc123"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.context(), {
+            "repo": "o/r", "base": "abc123",
+            "issue": {"number": 7, "title": "A title", "body": "Body with <!-- a marker --> and @someone",
+                      "author": "cd", "labels": ["factory:triage", "bug"], "state": "OPEN",
+                      "url": "https://github.com/o/r/issues/7"},
+            "comments": self.COMMENTS})
+        self.assertEqual(list(self.context()), ["repo", "base", "issue", "comments"])
         self.assertEqual(json.loads((self.temp / "issue.json").read_text()), self.ISSUE)
 
     def test_with_a_deliverable(self):
         r = self.run_script("issue-context", "abc123", "D12a")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(list(self.context()), ["repo", "base", "deliverable", "issue", "comments"])
+        self.assertEqual(self.context()["deliverable"], "D12a")
+
+    def test_issue_comments(self):
+        r = self.run_script("issue-comments")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout), self.COMMENTS)
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_triage_takes_the_same_comments(self):
+        import re
+        import yaml
+        step = [s for s in yaml.safe_load((FACTORY.parent / "workflows" / "factory-triage.yml").read_text())
+                ["jobs"]["triage"]["steps"] if s.get("name") == "Fetch issue context"][0]["run"]
+        self.assertIn('.github/factory/agent_job.sh issue-comments > "$RUNNER_TEMP/issue-comments.json"', step)
+        program = re.search(r"--slurpfile c \"\$RUNNER_TEMP/issue-comments.json\" '(.*?)' >", step, re.S).group(1)
+        (self.temp / "issue.json").write_text(json.dumps(self.ISSUE))
+        (self.temp / "open.json").write_text(json.dumps([{"number": 7, "title": "A title", "labels": []},
+                                                         {"number": 8, "title": "Other", "labels": [{"name": "bug"}]}]))
+        (self.temp / "issue-comments.json").write_text(json.dumps(self.COMMENTS))
+        r = subprocess.run(["jq", "-n", "--slurpfile", "i", str(self.temp / "issue.json"), "--slurpfile", "o",
+                            str(self.temp / "open.json"), "--slurpfile", "c", str(self.temp / "issue-comments.json"),
+                            program], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        out = (self.workspace / ".factory/issue-context.json").read_text()
-        self.assertEqual(out, self.old(self.OLD_ID, "--arg", "base", "abc123", "--arg", "id", "D12a"))
+        context = json.loads(r.stdout)
+        self.assertEqual(context["comments"], self.COMMENTS)
+        self.assertEqual(context["related_open_issues"], [{"number": 8, "title": "Other", "labels": ["bug"]}])
+        self.assertEqual(context["issue"]["author"], "cd")
+
+    def test_a_failed_check_writes_no_context(self):
+        api = dict(self.API, **{"repos/o/r/collaborators/cd/permission": [1]})
+        self.api.write_text(json.dumps(api))
+        r = self.run_script("issue-context", "abc123")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("::error::people.py", r.stderr)
+        self.assertFalse((self.workspace / ".factory/issue-context.json").exists())
 
 
 class Repo(AgentJob):
@@ -232,9 +305,6 @@ class Repo(AgentJob):
         git("config", "user.name", APP["login"], cwd=self.repo)
         git("config", "user.email", f"{APP['user_id']}+{APP['login']}@users.noreply.github.com", cwd=self.repo)
         self.checks.mkdir(mode=0o700)
-        hashes = subprocess.run("find .git/hooks -type f -exec sha256sum {} + | sort", shell=True, cwd=self.repo,
-                                check=True, capture_output=True, text=True).stdout
-        (self.checks / "git-hooks.sha256").write_text(hashes)
         self.base = git("rev-parse", "HEAD", cwd=self.repo).strip()
         self.bundle = self.temp / "implement" / "implement.bundle"
 
@@ -257,14 +327,6 @@ class Bundle(Repo):
         self.assertEqual(stat.S_IMODE(self.bundle.parent.stat().st_mode), 0o700)
         heads = git("bundle", "list-heads", str(self.bundle), cwd=self.repo)
         self.assertIn(git("rev-parse", "HEAD", cwd=self.repo).strip(), heads)
-        self.assertFalse((self.bundle.parent / "python-names.json").exists())
-
-    def test_the_recorded_python_names_go_beside_the_bundle(self):
-        (self.checks / "python-names.json").write_text('{"stdlib": []}\n')
-        self.commit()
-        r = self.bundle_run("done", "done")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual((self.bundle.parent / "python-names.json").read_text(), '{"stdlib": []}\n')
 
     def test_a_status_that_doesnt_publish_bundles_nothing(self):
         self.commit()
@@ -280,6 +342,68 @@ class Bundle(Repo):
         self.assertIn("::error::status escalated but the agent made no commit", r.stdout)
         self.assertFalse(self.bundle.exists())
         self.assertEqual(self.lines("summary"), ["Commits since the base: 0"])
+
+    # revise's call: done may come back with no commit (an answer to CD's question), the others may not.
+    REVISE = ("done?", "escalated", "awaiting-approval")
+
+    def test_an_answer_with_no_commit_ends_with_no_bundle(self):
+        r = self.bundle_run("done", *self.REVISE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("::error::", r.stdout)
+        self.assertFalse(self.bundle.exists())
+        self.assertEqual(self.lines("output"), [])
+        self.assertEqual(self.lines("summary"), ["Commits since the base: 0"])
+
+    def test_a_status_marked_so_still_bundles_its_commits(self):
+        self.commit()
+        r = self.bundle_run("done", *self.REVISE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.lines("output"), ["bundle=yes"])
+        self.assertIn(git("rev-parse", "HEAD", cwd=self.repo).strip(),
+                      git("bundle", "list-heads", str(self.bundle), cwd=self.repo))
+
+    def test_an_answer_that_left_changes_is_refused(self):
+        # No commit and a dirty tree is a commit the agent forgot, not an answer.
+        (self.repo / "a.txt").write_text("changed\n")
+        r = self.bundle_run("done", *self.REVISE)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("::error::status done but the agent left uncommitted changes:", r.stdout)
+        self.assertFalse(self.bundle.exists())
+
+    def test_only_the_marked_status_may_come_back_empty(self):
+        for status in ("escalated", "awaiting-approval"):
+            with self.subTest(status=status):
+                r = self.bundle_run(status, *self.REVISE)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"::error::status {status} but the agent made no commit", r.stdout)
+        # The mark belongs to the publishing list: an agent's status of done? is no status there.
+        r = self.bundle_run("done?", "done", "escalated")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.lines("output"), [])
+
+    def test_each_workflows_call_as_rendered(self):
+        # Only revise marks a status; implement's done with no commit still fails, as does every other caller's.
+        calls = {}
+        for wf in sorted((FACTORY.parent / "workflows").glob("factory-*.yml")):
+            lines = wf.read_text().splitlines()
+            for i, line in enumerate(lines):
+                if '/agent_job.sh" bundle ' in line:
+                    text = line
+                    while text.endswith("\\"):
+                        i += 1
+                        text = text[:-1] + lines[i]
+                    args = shlex.split(text)
+                    calls[wf.name] = args[args.index("bundle") + 4:]
+        self.assertEqual(sorted(calls), ["factory-implement.yml", "factory-plan.yml", "factory-revise-doc.yml",
+                                         "factory-revise.yml"])
+        self.assertEqual(calls["factory-revise.yml"], list(self.REVISE))
+        self.assertEqual(calls["factory-implement.yml"], ["done", "escalated", "unfinished", "awaiting-approval"])
+        self.assertEqual([wf for wf, statuses in calls.items() if any(s.endswith("?") for s in statuses)],
+                         ["factory-revise.yml"])
+        r = self.bundle_run("done", *calls["factory-implement.yml"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("::error::status done but the agent made no commit", r.stdout)
+        self.assertFalse(self.bundle.exists())
 
     def test_uncommitted_changes_are_refused_after_bundling(self):
         self.commit()
@@ -303,10 +427,6 @@ class Bundle(Repo):
         (self.repo / ".idea").mkdir()
         r = self.bundle_run("done", "done")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        # What it found, before removing anything.
-        self.assertIn("At the root after the agent: .bash_profile: absent; .bashrc: file of 0 bytes;", r.stdout)
-        self.assertIn(".idea: directory; .vscode: file of 0 bytes", r.stdout)
-        self.assertIn("\n  /.bashrc\n", r.stdout)
         self.assertIn("removed the sandbox's empty placeholder .bashrc", r.stdout)
         self.assertIn("removed the sandbox's empty placeholder .vscode\n", r.stdout)
         self.assertIn("removed the sandbox's empty placeholder .idea/", r.stdout)
@@ -318,8 +438,6 @@ class Bundle(Repo):
         (self.repo / ".zshrc").symlink_to("/dev/null")
         r = self.bundle_run("done", "done")
         self.assertEqual(r.returncode, 1)
-        self.assertIn(".profile: file of 11 bytes;", r.stdout)
-        self.assertIn(".zshrc: symlink;", r.stdout)
         for name in (".profile", ".idea", ".zshrc"):
             self.assertIn(f"?? {name}\n", r.stdout)
         self.assertTrue((self.repo / ".zshrc").is_symlink())
@@ -401,11 +519,10 @@ class Quiesce(Repo):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_runs_git_guard(self):
-        hook = self.repo / ".git/hooks/post-checkout"
-        hook.write_text("#!/bin/sh\necho planted\n")
+        (self.repo / ".git/commondir").write_text("")
         r = self.run_script("quiesce", cwd=self.repo)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("hooks changed", r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.repo / ".git/commondir").exists())
 
 
 @NEEDS_JQ
@@ -452,6 +569,8 @@ class ReviseContext(AgentJob):
             "repos/o/r/pulls/5/comments": [
                 {"user": cd, "author_association": "MEMBER", "created_at": "2026-10-11T02:30:00Z", "path": "api/a.py",
                  "line": None, "original_line": 4, "body": "inline"}],
+            # people.py's check: cd can push; x isn't a collaborator (a 404).
+            "repos/o/r/collaborators/cd/permission": {"permission": "admin"},
         }
 
     def run_context(self, *args):
@@ -473,6 +592,28 @@ class ReviseContext(AgentJob):
         self.assertEqual(context["requests"][1]["line"], 4)
         self.assertEqual(context["body"], "The PR's description.\n")
         self.assertEqual(self.lines("summary"), ["Requests since the last revision: 3"])
+
+    def test_a_private_member_is_cd(self):
+        # The workflow token reads a private organization member's comments as CONTRIBUTOR (the 2026-12-13 drop):
+        # who counts is the permission check's.
+        member = {"login": "pm", "type": "User", "id": 77}
+        self.data["repos/o/r/issues/5/comments"].append(
+            {"user": member, "author_association": "CONTRIBUTOR", "created_at": "2026-10-11T06:00:00Z", "body": "private"})
+        self.data["repos/o/r/collaborators/pm/permission"] = {"permission": "write"}
+        r = self.run_context()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        context = json.loads((self.workspace / ".factory/revise-context.json").read_text())
+        self.assertEqual([q["body"] for q in context["requests"]], ["a review", "inline", "a comment", "private"])
+        self.assertEqual(context["requests"][3], {"kind": "comment", "author": "pm", "created_at": "2026-10-11T06:00:00Z",
+                                                  "body": "private"})
+
+    def test_a_failed_permission_check_fails_rather_than_drop(self):
+        # An answer jq can't read: the fake gh fails on that call alone, as an API error would (not a 404).
+        self.data["repos/o/r/collaborators/cd/permission"] = [1]
+        r = self.run_context()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("::error::people.py: the permission check for cd failed", r.stderr)
+        self.assertFalse((self.workspace / ".factory/revise-context.json").exists())
 
     def test_same_bytes_as_the_inline_versions(self):
         self.assertEqual(self.run_context().returncode, 0)
@@ -569,11 +710,6 @@ class Services(AgentJob):
         (self.workspace / "srv").mkdir(parents=True)
         self.env["GITHUB_WORKSPACE"] = str(self.workspace)
 
-    def test_into_the_projects_env_file(self):
-        r = self.run_script("services", script=self.factory / "agent_job.sh")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual((self.workspace / "srv/.env").read_text(), f"dir={self.workspace}/.factory/db db=projdb\n")
-
     def test_into_a_named_file(self):
         out = self.root / "elsewhere"
         self.assertEqual(self.run_script("services", str(out), script=self.factory / "agent_job.sh").returncode, 0)
@@ -606,7 +742,7 @@ class Services(AgentJob):
 
 @NEEDS_JQ
 class WorkspaceRecordHook(Repo):
-    """agent_job.sh workspace runs a profile's optional `record` after node_configs.py and before install.sh. The step
+    """agent_job.sh workspace runs a profile's optional `record` before install.sh. The step
     writes /opt/factory and calls /usr/local/bin/python3 by path, so the copy under test names a temporary directory and
     this interpreter instead, and `install -D` (GNU only) is a stand-in."""
 
@@ -617,7 +753,7 @@ class WorkspaceRecordHook(Repo):
         (self.tree / "profiles/stub").mkdir(parents=True)
         text = SCRIPT.read_text().replace("/opt/factory", str(self.opt)).replace("/usr/local/bin/python3", sys.executable)
         (self.tree / "agent_job.sh").write_text(text)
-        for name in ("node_configs.py", "python_names.py", "with-browser", "evidence_film.mjs"):
+        for name in ("with-browser", "evidence_film.mjs"):
             shutil.copy(FACTORY / name, self.tree)
         (self.tree / "factory.json").write_text(json.dumps({"app": APP, "stack": {
             "profile": "stub", "python": ".", "node": ".", "env_file": ".env", "database": "demo-x", "env": {}}}))
@@ -647,9 +783,8 @@ class WorkspaceRecordHook(Repo):
         r = self.workspace()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         conf = (self.opt / "verify.conf").read_text().splitlines()
-        # After node_configs.py's four lines, in the order the step writes them.
-        self.assertEqual(conf, ["python=.", "node=.", "database=demo-x", "ceiling=600000", "eslint_config=", "vite_config=",
-                                "vitest_config=", "vitest_workspace=", "recorded=record+."])
+        # After the stack's lines, in the order the step writes them.
+        self.assertEqual(conf, ["python=.", "node=.", "database=demo-x", "ceiling=600000", "recorded=record+."])
         self.assertTrue(os.access(self.opt / "record", os.X_OK))
         self.assertTrue(self.marker.exists())
 
@@ -657,8 +792,7 @@ class WorkspaceRecordHook(Repo):
         r = self.workspace()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.opt / "verify.conf").read_bytes(),
-                         b"python=.\nnode=.\ndatabase=demo-x\nceiling=600000\neslint_config=\nvite_config=\nvitest_config=\n"
-                         b"vitest_workspace=\n")
+                         b"python=.\nnode=.\ndatabase=demo-x\nceiling=600000\n")
         self.assertFalse((self.opt / "record").exists())
         self.assertTrue(self.marker.exists())
 
@@ -754,47 +888,6 @@ class WorkspaceRecordHook(Repo):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("limits.command_minutes isn't a whole number", r.stdout + r.stderr)
 
-    def as_django_node(self):
-        """The stub profile under django-node's name: the one profile the names are recorded for."""
-        shutil.copytree(self.tree / "profiles/stub", self.tree / "profiles/django-node")
-        self.with_stack(profile="django-node")
-
-    def test_the_python_names_are_recorded_after_install_for_the_guard_and_for_verify(self):
-        self.as_django_node()
-        # install.sh notes whether the names were already there: they must not be, since what it installs is among them.
-        self.stub("profiles/django-node/install.sh", f'#!/usr/bin/env bash\n'
-                  f'[ -e "$CHECKS/python-names.json" ] && echo recorded-first > {self.marker} || echo install-first > {self.marker}\n')
-        r = self.workspace()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.marker.read_text(), "install-first\n")
-        names = json.loads((self.checks / "python-names.json").read_text())
-        self.assertIn("json", names["stdlib"])
-        self.assertEqual(names["base_modules"], [])
-        self.assertEqual((self.opt / "python-names.json").read_text(), (self.checks / "python-names.json").read_text())
-        self.assertTrue((self.opt / "python_names.py").is_file())
-
-    def test_applies_answering_anything_but_yes_or_no_stops_the_job(self):
-        # Stand-ins for a broken python_names.py: a crash (Python exits 1, as a plain "no" exit status would), a bad
-        # exit, and an answer that is neither.
-        for text, why in (("raise RuntimeError('broken')\n", "applies stub failed (exit 1)"),
-                          ("import sys\nsys.exit(2)\n", "applies stub failed (exit 2)"),
-                          ("print('maybe')\n", "applies stub answered neither yes nor no")):
-            with self.subTest(why=why):
-                self.stub("python_names.py", text)
-                r = self.workspace()
-                self.assertNotEqual(r.returncode, 0)
-                self.assertIn(f"::error::python_names.py {why}", r.stdout + r.stderr)
-
-    def test_a_profile_that_doesnt_need_the_names_records_none(self):
-        r = self.workspace()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for path in (self.checks / "python-names.json", self.opt / "python-names.json", self.opt / "python_names.py"):
-            self.assertFalse(path.exists(), path)
-
-
-# The Node tools' config files, as agent_job.sh workspace records them (node_configs.py).
-CONFIGS = "eslint_config=eslint.config.js\nvite_config=vite.config.ts\nvitest_config=vitest.config.ts\nvitest_workspace=\n"
-
 
 class Verify(unittest.TestCase):
     """The python-node profile's verify: the commands the factory's skills used to name, per area."""
@@ -803,10 +896,7 @@ class Verify(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = pathlib.Path(self.tmp.name)
         shutil.copy(FACTORY / "profiles/python-node/verify", self.dir)
-        (self.dir / "verify.conf").write_text("python=api\nnode=web\n" + CONFIGS)
-
-    def check(self, node, tools):
-        return f"/usr/local/bin/python3 -I {self.dir}/node_configs.py check {node} {self.dir}/verify.conf {tools} && "
+        (self.dir / "verify.conf").write_text("python=api\nnode=web\n")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -820,14 +910,10 @@ class Verify(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         wrap = f"{self.dir}/with-test-services"
         self.assertEqual(r.stdout.splitlines(), [
-            f"python: /usr/local/bin/python3 -I {self.dir}/python_names.py check api {self.dir}/python-names.json && "
-            f"{wrap} bash -c 'cd api && PYTHONSAFEPATH=1 python -m pytest -q'",
-            "node: " + self.check("web", "eslint vite") + "cd web && npx --no-install eslint . --config eslint.config.js"
-            " && npx --no-install tsc -b && NODE_OPTIONS=--max-old-space-size=4096 npx --no-install vite build --config vite.config.ts"])
-        self.assertIn("echo probe-ok", self.verify("--print", "probe").stdout)
-        # The probe loads the recorded Vite config in the sandbox, as Vite does (node_configs.py load).
-        self.assertIn(f"node_configs.py load web {self.dir}/verify.conf && echo probe-ok",
-                      self.verify("--print", "probe").stdout)
+            f"python: {wrap} bash -c 'cd api && pytest -q'",
+            "node: cd web && npx --no-install eslint . && npx --no-install tsc -b"
+            " && NODE_OPTIONS=--max-old-space-size=4096 npx --no-install vite build"])
+        self.assertIn("npx --no-install tsc --version) && echo probe-ok", self.verify("--print", "probe").stdout)
 
     def test_runs_every_area_and_reports_the_failures(self):
         # Stand-ins: a wrapper that runs its command, and neither directory exists, so both areas fail.
@@ -844,26 +930,6 @@ class Verify(unittest.TestCase):
         (self.dir / "verify.conf").write_text("")
         self.assertEqual(self.verify("--print").returncode, 2)
 
-    def test_the_recorded_config_files(self):
-        conf = self.dir / "verify.conf"
-        dirs = conf.read_text().split("eslint_config=")[0]
-        # A verify.conf without them is refused: workspace always records them.
-        conf.write_text(dirs)
-        r = self.verify("--print")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("no eslint_config= line", r.stderr)
-        # Only a config file's name, below or above the node directory, reaches the command line.
-        conf.write_text(dirs + CONFIGS.replace("eslint.config.js", "x;touch y"))
-        r = self.verify("--print")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("names no config file", r.stderr)
-        # None recorded: the tools run without --config. ESLint's file above the node directory isn't pinned,
-        # since --config would read its paths from the node directory instead.
-        conf.write_text(dirs + "eslint_config=../eslint.config.js\nvite_config=\nvitest_config=\nvitest_workspace=\n")
-        node = [line for line in self.verify("--print").stdout.splitlines() if line.startswith("node: ")][0]
-        self.assertIn("node_configs.py check", node)
-        self.assertNotIn("--config", node)
-
 
 class VerifyDotnetNode(Verify):
     """The dotnet-node profile's verify: verify.conf's python= is the .NET directory."""
@@ -871,7 +937,7 @@ class VerifyDotnetNode(Verify):
     def setUp(self):
         super().setUp()
         shutil.copy(FACTORY / "profiles/dotnet-node/verify", self.dir)
-        (self.dir / "verify.conf").write_text("python=.\nnode=src/Web\n" + CONFIGS)
+        (self.dir / "verify.conf").write_text("python=.\nnode=src/Web\n")
 
     def test_print_shows_the_commands(self):
         r = self.verify("--print")
@@ -883,12 +949,11 @@ class VerifyDotnetNode(Verify):
         self.assertEqual(lines[1:], [
             f"dotnet: {wrap} bash -c 'cd . && dotnet test --no-restore -c Release -m:1"
             " --filter \"Category!=Nightly&Category!=External\"'",
-            "node: " + self.check("src/Web", "eslint vitest vite") + "cd src/Web && node_modules/.bin/eslint ."
-            " --config eslint.config.js && node_modules/.bin/tsc -b && node_modules/.bin/vitest run --config"
-            " vitest.config.ts && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build --config vite.config.ts"])
+            "node: cd src/Web && node_modules/.bin/eslint . && node_modules/.bin/tsc -b && node_modules/.bin/vitest run"
+            " && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build"])
         probe = self.verify("--print", "probe").stdout
         self.assertIn("dotnet build --no-restore -c Release -m:1", probe)
-        self.assertIn(f"node_configs.py load src/Web {self.dir}/verify.conf && echo probe-ok", probe)
+        self.assertIn("node_modules/.bin/tsc --version) && echo probe-ok", probe)
         # What HOME the sandbox gives, printed first, never failing the probe.
         self.assertIn('probe: { h=${HOME-}; if [ -z "$h" ]; then echo "home: unset or empty"', probe)
         for home, want in (("/srv/h", "home: /srv/h (absolute, missing, not writable)"), ("", "home: unset or empty"),
@@ -902,7 +967,7 @@ class VerifyDotnetNode(Verify):
     def test_runs_every_area_and_reports_the_failures(self):
         (self.dir / "with-test-services").write_text('#!/usr/bin/env bash\nexec "$@"\n')
         (self.dir / "with-test-services").chmod(0o755)
-        (self.dir / "verify.conf").write_text("python=no-such-dir\nnode=no-such-dir\n" + CONFIGS)
+        (self.dir / "verify.conf").write_text("python=no-such-dir\nnode=no-such-dir\n")
         r = self.verify("dotnet", "node")
         self.assertEqual(r.returncode, 1)
         self.assertIn("== verify dotnet:", r.stdout)
@@ -919,7 +984,7 @@ class VerifyPythonUvNode(Verify):
     def setUp(self):
         super().setUp()
         shutil.copy(FACTORY / "profiles/python-uv-node/verify", self.dir)
-        (self.dir / "verify.conf").write_text("python=api\nnode=web\ndatabase=app\n" + CONFIGS)
+        (self.dir / "verify.conf").write_text("python=api\nnode=web\ndatabase=app\n")
         for project in ("api", "mcp"):
             (self.dir / project).mkdir()
             (self.dir / project / "uv.lock").write_text("")
@@ -944,17 +1009,16 @@ class VerifyPythonUvNode(Verify):
                       "postgresql+asyncpg://app@127.0.0.1:5432/app_migrations && .venv/bin/alembic upgrade head && "
                       ".venv/bin/alembic downgrade -1 && .venv/bin/alembic upgrade head", lines[3])
         self.assertIn("tests/integration -m \"not slow\"", lines[4])
-        self.assertEqual(lines[5], "node: " + self.check("web", "eslint vitest") + "cd web && node_modules/.bin/eslint"
-                                   " . --config eslint.config.js --max-warnings 0 && node_modules/.bin/tsc -b && "
-                                   "node_modules/.bin/vitest run --config vitest.config.ts")
+        self.assertEqual(lines[5], "node: cd web && node_modules/.bin/eslint . --max-warnings 0 && node_modules/.bin/tsc -b"
+                                   " && node_modules/.bin/vitest run")
         probe = self.verify("--print", "probe").stdout
         self.assertIn(".venv/bin/alembic current > /dev/null && echo db-ok", probe)
-        self.assertIn(f"node_configs.py load web {self.dir}/verify.conf && echo probe-ok", probe)
+        self.assertIn("node_modules/.bin/tsc --version) && echo probe-ok", probe)
 
     def test_runs_every_area_and_reports_the_failures(self):
         (self.dir / "with-test-services").write_text('#!/usr/bin/env bash\nexec "$@"\n')
         (self.dir / "with-test-services").chmod(0o755)
-        (self.dir / "verify.conf").write_text("python=api\nnode=no-such-dir\ndatabase=app\n" + CONFIGS)
+        (self.dir / "verify.conf").write_text("python=api\nnode=no-such-dir\ndatabase=app\n")
         r = self.verify("python", "node")
         self.assertEqual(r.returncode, 1)
         for label in ("python api", "python mcp", "node"):
@@ -972,18 +1036,18 @@ class VerifyPythonUvNode(Verify):
         ruff.parent.mkdir(parents=True)
         ruff.write_text("#!/usr/bin/env bash\ncat > /dev/null\nexit 1\n")
         ruff.chmod(0o755)
-        (self.dir / "verify.conf").write_text("python=api\nnode=no-such-dir\ndatabase=app\n" + CONFIGS)
+        (self.dir / "verify.conf").write_text("python=api\nnode=no-such-dir\ndatabase=app\n")
         r = self.verify("python", "node")
         self.assertEqual(r.returncode, 1)
         self.assertIn("== verify python mcp:", r.stdout)
         self.assertIn("verify: failed: python api python mcp node", r.stdout)
 
     def test_the_database_areas_need_a_uv_project_and_a_database(self):
-        (self.dir / "verify.conf").write_text("python=web\nnode=web\ndatabase=app\n" + CONFIGS)
+        (self.dir / "verify.conf").write_text("python=web\nnode=web\ndatabase=app\n")
         r = self.verify("--print", "migrations")
         self.assertEqual(r.returncode, 2)
         self.assertIn("isn't a uv project", r.stderr)
-        (self.dir / "verify.conf").write_text("python=api\nnode=web\n" + CONFIGS)
+        (self.dir / "verify.conf").write_text("python=api\nnode=web\n")
         for area in ("migrations", "integration", "probe"):
             r = self.verify("--print", area)
             self.assertEqual(r.returncode, 2, area)

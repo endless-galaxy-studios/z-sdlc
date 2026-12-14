@@ -1,6 +1,6 @@
 """`check`'s rules about the install (z-sdlc process/factory.md D4 rule 16, process/factory-broker.md), the part the other
 broker tests don't hold: root ownership and modes, exact for secrets and sockets and widest-allowed for the rest; the
-sockets' groups; the receipt key; every path a tier owns, for the first tier and a later one; the clone as setup creates
+sockets' groups; every path a tier owns, for the first tier and a later one; the clone as setup creates
 it; and Sandbox.install_secret agreeing with check. Carried over from the third project's broker tests (test_review.py:
 CheckAdditions; test_round2.py: CheckV2; test_round4.py: CloneMode)."""
 
@@ -10,7 +10,6 @@ import types
 import unittest
 
 import fakes
-from fakes import Env
 import factory_op as fo
 from test_broker_sandbox import SandboxHelper
 
@@ -76,7 +75,7 @@ class CheckedPathsTest(unittest.TestCase):
                 self.assertEqual(items[names["sudoers"]], (0o440, None, True))
                 self.assertEqual(items[names["socket"]], (0o660, names["runner_user"], True))
                 self.assertEqual(items[names["egress_socket"]], (0o660, names["operator_user"], True))
-                secrets = [names["key"], names["deploy_key"], *(f"{names['etc_dir']}/{s['file']}" for s in block["secrets"].values())]
+                secrets = [names["deploy_key"], *(f"{names['etc_dir']}/{s['file']}" for s in block["secrets"].values())]
                 for secret in secrets:
                     self.assertEqual(items[secret], (0o600, None, True), secret)
                 self.assertEqual(items[cfg["clone_dir"]], (0o750, names["operator_user"], True))
@@ -111,22 +110,6 @@ class GroupProblemsTest(unittest.TestCase):
                 self.assertTrue(all("someone" in p for p in bad), bad)
                 self.assertEqual(fo.group_problems(names, getgrnam=self.groups(missing_group=names["operator_user"])),
                                  [f"no group {names['operator_user']}"])
-
-
-class KeyProblemsTest(unittest.TestCase):
-    def test_a_missing_unreadable_or_mismatched_receipt_key_is_a_problem_not_a_crash(self):
-        env = Env()
-        self.addCleanup(env.close)
-        key = env.tmp / "receipt.key"
-        self.assertEqual(fo.key_problems(env.cfg, key=key), [f"no usable receipt.key at {key}"])
-        key.write_text("not hex\n")
-        self.assertEqual(fo.key_problems(env.cfg, key=key), [f"no usable receipt.key at {key}"])
-        key.write_text(bytes(range(40, 72)).hex() + "\n")
-        self.assertEqual(fo.key_problems(env.cfg, key=key), ["receipt.pub doesn't match the signing key"])
-        key.write_text(env.secret.hex() + "\n")
-        self.assertEqual(fo.key_problems(env.cfg, key=key), [])
-        (env.lib / "receipt.pub").unlink()
-        self.assertEqual(fo.key_problems(env.cfg, key=key), ["receipt.pub doesn't match the signing key"])
 
 
 class InstallSecretAgreesWithCheckTest(SandboxHelper):

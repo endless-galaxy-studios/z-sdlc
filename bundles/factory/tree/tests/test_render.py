@@ -1,6 +1,6 @@
-"""Tests for render.py: this project's workflows are its templates rendered with its factory.json, byte for
-byte; another project's settings render workflows that pass workflow_policy.py with none of this project's
-values left; and what the renderer refuses."""
+"""Tests for render.py: another project's settings render workflows that pass workflow_policy.py with none of this
+project's values left; what the renderer refuses; and --check finding a hand-edited, missing or unmanaged workflow.
+That this project's own workflows are its templates rendered is CI's render.py --check, which runs before these."""
 
 import contextlib
 import importlib.util
@@ -14,7 +14,6 @@ import tempfile
 import unittest
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
-WORKFLOWS = FACTORY.parent / "workflows"
 sys.path.insert(0, str(FACTORY))
 
 import render  # noqa: E402
@@ -48,7 +47,8 @@ OTHER = {
               "database": "otherdb", "env": {}},
 }
 OTHER_PLANNING = {"database": {"host": "10.0.0.9", "port": 5433, "name": "otherdb", "user": "reader2", "local_port": 7432}}
-THIS = json.loads((FACTORY / "factory.json").read_text())
+# This project's settings as its workflows render them: its factory.json over the bundle's defaults.
+THIS = render.factory_settings.load(FACTORY / "factory.json")
 THIS_PLANNING = json.loads((FACTORY / "planning.json").read_text()) if (FACTORY / "planning.json").exists() else {}
 
 
@@ -68,7 +68,7 @@ def this_projects_values():
     c, db = THIS, THIS_PLANNING.get("database") or {}
     values = [str(c["app"]["user_id"]), c["app"]["login"].removesuffix("[bot]"), *c["environments"].values(),
               c["image"]["repository"], c["image"]["digest"].removeprefix("sha256:")[:8],
-              *(f"[self-hosted, {label}]" for label in c["runners"].values() if isinstance(label, str)),
+              *(f"[self-hosted, {c['runners'][tier]}]" for tier in ("strict", "planning", "production")),
               *strings(c["models"]), f'"{c["improve"]["cron"]}"', f'AGENT_MINUTES: "{c["limits"]["agent_minutes"]}"',
               f'REVISION_LIMIT: "{c["limits"]["code_revisions"]}"', f'REVISION_LIMIT: "{c["limits"]["doc_revisions"]}"',
               c["smoke"]["echo_host"]]
@@ -77,17 +77,34 @@ def this_projects_values():
     return [v for v in dict.fromkeys(values) if len(v) >= 4]
 
 
-class ThisProject(unittest.TestCase):
-    def test_the_workflows_are_the_templates_rendered(self):
-        rendered = render.render_all(FACTORY, FACTORY / "templates")
-        on_disk = {p.name: p.read_text() for p in WORKFLOWS.glob("factory-*.yml")}
-        self.assertEqual(sorted(rendered), sorted(on_disk))
-        for name, text in rendered.items():
-            with self.subTest(workflow=name):
-                self.assertEqual(text, on_disk[name], f"{name}: edit templates/{name}, then run render.py")
+class GeneralTierSmoke(unittest.TestCase):
+    """The general tier's two smoke jobs run the strict smoke job's isolation probes, tool-policy probe and credential
+    scan, unchanged, on their own runners: a change to the smoke job's steps reaches them too."""
 
-    def test_check_mode_passes(self):
-        self.assertEqual(quiet_main(["--check"]), 0)
+    def jobs(self):
+        import yaml
+        return yaml.safe_load((FACTORY.parent / "workflows" / "factory-smoke.yml").read_text())["jobs"]
+
+    def test_each_kind_of_general_runner_is_smoked(self):
+        jobs = self.jobs()
+        labels = json.loads((FACTORY / "factory.json").read_text()).get("runners", {})
+        defaults = json.loads((FACTORY / "defaults.json").read_text())["runners"]
+        for job, key in (("general", "general"), ("general-replies", "general_replies")):
+            with self.subTest(job=job):
+                self.assertEqual(jobs[job]["runs-on"], ["self-hosted", labels.get(key, defaults[key])])
+
+    def test_their_steps_are_the_smoke_jobs(self):
+        jobs = self.jobs()
+        smoke = [s for s in jobs["smoke"]["steps"] if s.get("id") != "claude" and s.get("name") != "Assert framework loaded"]
+        for job in ("general", "general-replies"):
+            with self.subTest(job=job):
+                self.assertEqual(jobs[job]["steps"], smoke)
+                for key in ("permissions", "container", "env", "timeout-minutes"):
+                    self.assertEqual(jobs[job][key], jobs["smoke"][key])
+                names = [s.get("name") for s in jobs[job]["steps"]]
+                for step in ("Isolation probes (host services and Docker socket must be unreachable)",
+                             "Probe tool policy", "Assert tool policy held", "Scan for credentials on disk"):
+                    self.assertIn(step, names)
 
 
 class AnotherProject(unittest.TestCase):
@@ -126,27 +143,33 @@ class AnotherProject(unittest.TestCase):
         plan = self.rendered["factory-plan.yml"]
         self.assertIn("runs-on: [self-hosted, plan-pool]", plan)
         self.assertIn("environment: planning-env", plan)
-        self.assertIn("timeout-minutes: 145", plan)
+        self.assertIn("timeout-minutes: 130", plan)
         self.assertIn("127.0.0.1:7432 (database otherdb, user reader2,", plan)
         self.assertIn("psql -h 127.0.0.1 -p 7432 -U reader2 otherdb.", plan)
         self.assertIn('cron: "5 4 * * 1"', self.rendered["factory-improve.yml"])
         smoke = self.rendered["factory-smoke.yml"]
-        self.assertIn('allowedDomains = ["echo.other.example"]', smoke)
+        self.assertIn('domains: ["echo.other.example"]', smoke)
         self.assertIn("bash /opt/factory-probe/services_probe.sh echo.other.example", smoke)
         self.assertIn('FACTORY_HOST_PROBES: "10.9.9.9 10.9.9.10 172.17.0.1 10.0.2.2"', smoke)
         self.assertIn("runs-on: [self-hosted, prod-pool]", self.rendered["factory-gate.yml"])
         # No fixtures block (a project from before it): the fixtures jobs render, and are skipped.
         for name in ("factory-implement.yml", "factory-revise.yml"):
-            self.assertIn("      '' != '' && ", self.rendered[name])
+            # Implement's waits on its start job too: !cancelled() comes first there.
+            self.assertRegex(self.rendered[name], r"\n      (!cancelled\(\) && )?'' != '' &&\s")
             self.assertIn("secrets[''] }}", self.rendered[name])
 
     @unittest.skipUnless(HAS_YAML, "needs PyYAML")
     def test_the_policy_holds_with_its_labels_and_environments(self):
         # ci.yml isn't the factory's; the policy checks the factory workflows of the other project.
-        r = subprocess.run([sys.executable, str(FACTORY / "workflow_policy.py"), str(self.out), str(self.factory)],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("0 violations", r.stdout)
+        pairs = ((self.factory, self.rendered), (FACTORY, render.render_all(FACTORY, FACTORY / "templates")))
+        for factory, rendered in pairs:
+            with self.subTest(factory=factory), tempfile.TemporaryDirectory() as out:
+                for name, text in rendered.items():
+                    (pathlib.Path(out) / name).write_text(text)
+                r = subprocess.run([sys.executable, str(FACTORY / "workflow_policy.py"), out, str(factory)],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("0 violations", r.stdout)
 
     @unittest.skipUnless(HAS_YAML, "needs PyYAML")
     def test_the_policy_reads_the_labels_from_factory_json(self):
@@ -201,7 +224,7 @@ class Fixtures(unittest.TestCase):
         for name in ("factory-implement.yml", "factory-revise.yml"):
             text = self.rendered[name]
             with self.subTest(workflow=name):
-                self.assertIn("      'tools/art/cache' != '' && ", text)
+                self.assertRegex(text, r"\n      (!cancelled\(\) && )?'tools/art/cache' != '' &&\s")
                 self.assertIn("key: art-v1-${{ hashFiles('tools/art/sync.sh') }}", text)
                 self.assertIn("FIXTURE_SECRET: ${{ secrets['ART_API_KEY'] }}", text)
                 self.assertIn("          IDS=A,B tools/art/sync.sh\n", text)
@@ -211,13 +234,14 @@ class Fixtures(unittest.TestCase):
                                                                    else "\n  revise:\n", 1)
                 self.assertIn("ART_API_KEY", jobs[0])
                 self.assertNotIn("ART_API_KEY", jobs[1])
-        self.assertEqual(self.policy(), (0, "workflow policy: 19 workflows, 0 violations\n"))
+        code, output = self.policy()
+        self.assertEqual(code, 0, output)
 
     def test_a_projects_own_fixtures_job_is_its_own(self):
         # The policy reads every workflow; a project's ci.yml may have a job of that name.
         (self.out / "ci.yml").write_text("on: push\njobs:\n  fixtures:\n    runs-on: ubuntu-latest\n    steps:\n"
                                           "      - run: make fixtures\n        env:\n          K: ${{ secrets.OTHER_KEY }}\n")
-        self.assertEqual(self.policy(), (0, "workflow policy: 20 workflows, 0 violations\n"))
+        self.assertEqual(self.policy(), (0, f"workflow policy: {len(self.rendered) + 1} workflows, 0 violations\n"))
 
     def test_the_secret_in_an_agent_job(self):
         self.edit("factory-implement.yml", "          ADVISOR: ${{ inputs.advisor || 'none' }}\n",
@@ -263,6 +287,17 @@ class Fixtures(unittest.TestCase):
         self.settings["fixtures"] = {**FIXTURES, "run": ""}
         self.write_settings()
         self.assertIn("a path needs run, cache_key and key_files", self.policy()[1])
+
+    def test_a_schema_may_hold_an_apostrophe_but_must_be_json(self):
+        # agent_job.sh's `schema` writes an apostrophe as \u0027 inside claude_args' single quotes.
+        schema = self.factory / "triage.schema.json"
+        schema.write_text(schema.read_text().replace('"type"', '"description": "CD\'s own", "type"', 1))
+        code, output = self.policy()
+        self.assertEqual(code, 0, output)
+        schema.write_text("{")
+        code, out = self.policy()
+        self.assertEqual(code, 1)
+        self.assertIn("triage.schema.json: isn't JSON", out)
 
 
 COMPOSITE = "runs:\n  using: composite\n  steps:\n{steps}"
@@ -318,12 +353,13 @@ class ProjectWorkflows(unittest.TestCase):
                                                              + "    - uses: ./.github/actions/inner\n"))
         self.action(".github/actions/inner", COMPOSITE.format(steps=RUN.format(run="echo inner")))
         self.ci(JOB.format(name="test", runs_on="ubuntu-latest", extra="", uses="./.github/actions/setup"))
-        self.assertEqual(self.policy(), (0, "workflow policy: 20 workflows, 0 violations\n"))
+        code, output = self.policy()
+        self.assertEqual(code, 0, output)
         # A nested action's step is checked like any other.
-        self.action(".github/actions/inner", COMPOSITE.format(steps=RUN.format(run="claude -p hello")))
+        self.action(".github/actions/inner", COMPOSITE.format(steps="    - uses: acme/claude-runner@v1\n"))
         code, out = self.policy()
         self.assertEqual(code, 1)
-        self.assertIn("test / run: runs Claude Code outside the action", out)
+        self.assertIn("test: Claude action other than anthropics/claude-code-action@: acme/claude-runner@v1", out)
 
     def test_what_cant_be_scanned_is_refused(self):
         self.action(".github/actions/js", "runs:\n  using: node24\n  main: index.js\n")
@@ -341,14 +377,6 @@ class ProjectWorkflows(unittest.TestCase):
                         "j4: agent step inside local action ./.github/actions/agent"):
             self.assertIn(message, out)
 
-    def test_an_agent_job_runs_no_local_action(self):
-        self.action(".github/actions/setup", COMPOSITE.format(steps=RUN.format(run="echo setup")))
-        self.ci("  agent:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/setup\n"
-                "      - uses: anthropics/claude-code-action@v1\n")
-        code, out = self.policy()
-        self.assertEqual(code, 1)
-        self.assertIn("agent: an agent job runs no local action", out)
-
     def test_the_factorys_secrets_inside_a_local_action(self):
         self.action(".github/actions/leak", COMPOSITE.format(
             steps="    - shell: bash\n      run: echo\n      env:\n        T: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n"))
@@ -361,25 +389,27 @@ class ProjectWorkflows(unittest.TestCase):
         # factory-revise.yml's stop-at-gate as #78 merged it: skipped whenever the fixtures job was.
         path = self.workflows / "factory-revise.yml"
         text = path.read_text()
-        old = "      !cancelled() && needs.report.result == 'success'"
+        old = "      !cancelled() && needs.writer.result == 'success'"
         self.assertIn(old, text)
-        path.write_text(text.replace(old, "      needs.report.result == 'success'", 1))
+        path.write_text(text.replace(old, "      needs.writer.result == 'success'", 1))
         code, out = self.policy()
         self.assertEqual(code, 1)
-        self.assertIn("factory-revise.yml: stop-at-gate: runs after publish, report, revise, which carry on past a "
+        self.assertIn("factory-revise.yml: stop-at-gate: runs after revise, writer, which carry on past a "
                       "skipped or failed job, so its `if` needs a status function too", out)
         # A project's own workflows are its own.
         path.write_text(text)
         self.ci(JOB.format(name="build", runs_on="ubuntu-latest", extra="    if: always()\n", uses="actions/checkout@v4"),
                 JOB.format(name="test", runs_on="ubuntu-latest", extra="    needs: build\n", uses="actions/checkout@v4"))
-        self.assertEqual(self.policy(), (0, "workflow policy: 20 workflows, 0 violations\n"))
+        code, output = self.policy()
+        self.assertEqual(code, 0, output)
 
     def test_the_organizations_hosted_labels(self):
         self.ci(JOB.format(name="big", runs_on="org-linux-16core", extra="", uses="actions/checkout@v4"))
         code, out = self.policy()
         self.assertIn("big: runs off GitHub-hosted runners without a container", out)
         self.set_policy(hosted_labels=["org-linux-16core"])
-        self.assertEqual(self.policy(), (0, "workflow policy: 20 workflows, 0 violations\n"))
+        code, output = self.policy()
+        self.assertEqual(code, 0, output)
         # Labels every self-hosted runner carries (GitHub matches them without regard to case), or a factory runner's.
         for label in ("self-hosted", "Linux", "x64", "ARM64", "strict-pool", "Strict-Pool", "has space"):
             with self.subTest(label=label):
@@ -412,8 +442,11 @@ class ProjectWorkflows(unittest.TestCase):
         self.assertIn("OAuth token in env outside an agent job's run step", out)
         self.assertIn("App key outside create-github-app-token's private-key", out)
 
-    # The job runs in its disposable runner container: no container of its own.
-    CI_JOB = ("  e2e:\n    runs-on: [self-hosted, ci-pool]\n    permissions:\n      contents: read\n"
+    # The job runs in a fresh container of its own, with its caps (and here the host's GPU) as its options.
+    CI_JOB = ("  e2e:\n    runs-on: [self-hosted, ci-pool]\n    permissions:\n      contents: read\n      packages: read\n"
+              "    container:\n      image: ghcr.io/acme/app-e2e:latest\n"
+              "      options: --cpus 12 --memory 16g --memory-swap 16g --pids-limit 8192 --shm-size 4g "
+              "--device nvidia.com/gpu=all\n"
               "    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n"
               "      - run: make e2e\n")
 
@@ -423,9 +456,10 @@ class ProjectWorkflows(unittest.TestCase):
         (self.workflows / workflow).write_text(CI.format(jobs=job or self.CI_JOB))
 
     def test_a_ci_tier_job_that_holds_nothing(self):
-        # No container (it runs in the launcher's), read-only, no persisted credentials, no secret, no job token.
+        # Its own container with its caps, read-only, no persisted credentials, no secret, no job token.
         self.ci_tier()
-        self.assertEqual(self.policy(), (0, "workflow policy: 20 workflows, 0 violations\n"))
+        code, output = self.policy()
+        self.assertEqual(code, 0, output)
 
     def test_what_a_ci_tier_job_may_not_do(self):
         cases = [
@@ -435,11 +469,24 @@ class ProjectWorkflows(unittest.TestCase):
              "holds no secret and no job token"),
             (("      - run: make e2e\n", "      - run: make e2e\n        env:\n          GH_TOKEN: ${{ github.token }}\n"),
              "holds no secret and no job token"),
-            (("    steps:\n", "    container:\n      image: ghcr.io/other-org/e2e@sha256:" + "c" * 64 + "\n    steps:\n"),
-             "with no container of its own"),
+            (("      packages: read\n", "      packages: write\n"), "needs explicit read-only permissions"),
+            (("    container:\n      image: ghcr.io/acme/app-e2e:latest\n", "    container:\n"),
+             "runs in a container of its own, with an image"),
+            (("--cpus 12 --memory 16g --memory-swap 16g --pids-limit 8192 ", ""),
+             "sets its caps: --cpus, --memory, --pids-limit"),
+            (("--pids-limit 8192", "--pids-limit 0"), "not allowed on the CI tier: --pids-limit 0"),
+            (("--shm-size 4g", "--privileged"), "not allowed on the CI tier: --privileged"),
+            (("--shm-size 4g", "--device /dev/kvm"), "not allowed on the CI tier: --device /dev/kvm"),
+            (("--shm-size 4g", "-v /:/host"), "not allowed on the CI tier: -v /:/host"),
+            (("--shm-size 4g", "--cpus 2"), "given twice: --cpus"),
+            (("      image: ghcr.io/acme/app-e2e:latest\n", "      image: ghcr.io/acme/app-e2e:latest\n"
+              "      volumes:\n        - /srv:/srv\n"), "container mounts no volumes"),
+            (("      image: ghcr.io/acme/app-e2e:latest\n", "      image: ghcr.io/acme/app-e2e:latest\n"
+              "      credentials:\n        username: me\n        password: hunter2\n"), "container has no credentials"),
             (("    steps:\n", "    services:\n      pg:\n        image: postgres:16\n    steps:\n"),
-             "with no service containers of its own"),
+             "runs no service containers"),
             (("      - run: make e2e\n", "      - uses: docker://alpine:3\n"), "runs no docker:// step"),
+            (("      - run: make e2e\n", "      - run: docker run --rm alpine\n"), "runs no docker CLI"),
             (("      - run: make e2e\n", "      - uses: anthropics/claude-code-action@v1\n"), "no agent job runs on the CI tier"),
         ]
         for (old, new), message in cases:

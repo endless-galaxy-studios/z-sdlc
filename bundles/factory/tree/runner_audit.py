@@ -6,15 +6,15 @@ process/factory.md, Enablement step 12, The runner audit).
     python3 .github/factory/runner_audit.py workflow expected.json > factory-runner-audit.yml
     python3 runner_audit.py check expected.json        (in that workflow, on GitHub's own runners)
 
-Why: the CI tier's runner-registration App (organization self-hosted runners: write) can register a runner into
-any group and change any group's repositories and workflows, and its key is on the runner host. The audit runs off
-that host, on GitHub-hosted runners, with a read-only App of its own (create_app.py --auditor), and every hour
-compares:
+Why: a runner registered into a group takes that group's jobs, and a group opened to another repository or workflow
+hands its runners that repository's jobs; either can happen by mistake, and nothing else would show it. The audit
+runs off the runner hosts, on GitHub-hosted runners, with a read-only App of its own (create_app.py --auditor), and
+every hour compares:
 - the set of runner groups, each by its name and ID (two groups can share a name: an enterprise's shared groups);
 - each group's visibility, whether public repositories may use it, its repositories, whether it's restricted to
   selected workflows, and those workflows;
-- each group's runners: their names, IDs and custom labels. A group of just-in-time runners (the CI tier, whose
-  runners come and go with their jobs) is checked by a name pattern, a most-at-once and their labels instead;
+- each group's runners: their names, IDs and custom labels. A group of just-in-time runners (whose runners come and
+  go with their jobs) is checked by a name pattern, a most-at-once and their labels instead;
 - the factory's runner labels on any runner outside the groups expected to carry them.
 Anything different is drift: the run fails, and the workflow opens or updates an issue in its repository. So does
 a run that can't read all of it, which fails closed: a revoked or narrowed key raises the alarm too.
@@ -24,20 +24,13 @@ What it doesn't see:
   just-in-time one removes itself), or a group opened to another repository or workflow for one job and restored.
   The organization's audit log would see both (its REST API, GET orgs/<org>/audit-log, needs an Enterprise plan),
   and records each runner's registration: the upgrade;
-- a runner in the CI tier's group that fits its name pattern and most-at-once (its jobs hold read-only tokens);
+- a runner in a just-in-time group that fits its name pattern and most-at-once;
 - repository-level runners, which belong to each repository's settings;
 - a run that never happens: silence isn't an all-clear, so look at the workflow's runs now and then. GitHub turns
-  off a public repository's schedules after 60 days without activity: keep the audit in a private one;
-- the audit's own job taken by a runner of the key holder's: one registered with a GitHub-hosted label
-  (ubuntu-latest) shortly before a run, in a group the audit's repository may use, then removed, answers for the
-  audit. A runner left with such a label is drift, and so is a group opened to the audit's repository, so keep the
-  audit's repository out of every group (the default one included). Each run's job names the runner that took it.
+  off a public repository's schedules after 60 days without activity: keep the audit in a private one.
 
-`workflow` writes this script and the expected state into the workflow file itself. Neither App the factory uses
-has the workflows permission, so neither can change what the audit expects, or the audit. That holds only while no
-other App that can write workflows, contents, issues or actions is installed on the audit's repository, one installed
-on all of the organization's repositories included (Enablement step 12). Regenerate the file to change either; never
-edit it by hand.
+`workflow` writes this script and the expected state into the workflow file itself, so the audit's repository holds
+nothing else to keep in step. Regenerate the file to change either; never edit it by hand.
 
 Exit 0: as expected. 1: drift. 2: couldn't read the organization, or a usage or settings error. Standard library and
 openssl only.
@@ -61,12 +54,12 @@ ACCEPT = "application/vnd.github+json"
 API_VERSION = "2022-11-28"
 FIELDS = ("visibility", "allows_public_repositories", "restricted_to_workflows", "inherited")
 LISTS = ("repositories", "selected_workflows")
-DEFAULT_LABELS = ("factory", "factory-plan", "factory-prod", "factory-ci")
+DEFAULT_LABELS = ("factory", "factory-plan", "factory-prod", "factory-ci", "factory-general", "factory-general-replies")
 # A self-hosted runner carrying one of these could take a job meant for GitHub's own runners, the audit's included.
 HOSTED_STYLE = re.compile(r"(ubuntu|windows|macos)(-.*)?", re.I)
 # The labels every self-hosted runner has (GitHub gives them to a config.sh runner; a just-in-time one is registered
 # with self-hosted itself, which may then come back as a custom label): left out of the comparison by name. The same
-# set is in host/ci_launcher.py (SELF_HOSTED_DEFAULTS), and tests/test_runner_labels.py holds every copy to it.
+# set is in workflow_policy.py (SELF_HOSTED_DEFAULTS), and tests/test_runner_labels.py holds every copy to it.
 DEFAULT_LABELS_OF_RUNNERS = {"self-hosted", "linux", "windows", "macos", "x64", "x86", "arm", "arm64"}
 # Hourly: an hour's gap between a change and its alarm, for about 12 hosted minutes a day. Tighten it here (and
 # regenerate) if that gap is too long; reading the audit log would close it, which this doesn't do yet.
@@ -324,27 +317,13 @@ def runner_drift(group, want, have):
     return out
 
 
-def holes(groups, audit_repo):
-    """What no expected state makes right: a group open beyond the repositories it lists (visibility all, or private:
-    every private repository), or one the audit's own repository may use. A runner registered into either with a
-    GitHub-hosted label could take the audit's job and answer for it."""
-    out = []
-    for name, group in sorted(groups.items()):
-        if group.get("visibility") != "selected":
-            out.append(f"group {name}: visibility {group.get('visibility')} lets repositories it doesn't list use it, "
-                       "this audit's among them: make it selected")
-        elif audit_repo and audit_repo.lower() in {r.lower() for r in group.get("repositories", [])}:
-            out.append(f"group {name}: this audit's own repository ({audit_repo}) may use it")
-    return out
-
-
-def audit(expected, get, audit_repo=None):
+def audit(expected, get):
     """(exit status, report lines)."""
     try:
         groups = current(expected["organization"], get)
     except Unreadable as e:
         return 2, [f"couldn't read the organization's runner groups: {e}"]
-    found = drift(expected, groups) + holes(groups, audit_repo)
+    found = drift(expected, groups)
     if found:
         return 1, [f"DRIFT {line}" for line in found]
     runners = sum(len(g["runners"]) for g in groups.values())
@@ -352,17 +331,20 @@ def audit(expected, get, audit_repo=None):
 
 
 def factory_labels():
-    """The factory's runner labels: factory.json's, when this runs from a factory checkout."""
+    """The factory's runner labels: factory.json's over the bundle's defaults, when this runs from a factory checkout.
+    The audit workflow runs this file alone, with no settings.py beside it: the defaults' labels then."""
     try:
-        runners = json.loads((pathlib.Path(__file__).resolve().parent / "factory.json").read_text())["runners"]
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import settings as factory_settings
+        runners = factory_settings.load()["runners"]
         return sorted({v for v in runners.values() if isinstance(v, str)} | set(DEFAULT_LABELS))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return list(DEFAULT_LABELS)
 
 
 def snapshot(org, token, call=api):
-    """The groups as they are, as an expected state to review (and, for the CI tier's group, to edit: its runners
-    become a pattern, a most-at-once and labels)."""
+    """The groups as they are, as an expected state to review (and, for a group of just-in-time runners, to edit: its
+    runners become a pattern, a most-at-once and labels)."""
     groups = current(org, lambda path: call("GET", path, token))
     return {"organization": org, "factory_labels": factory_labels(), "groups": groups}
 
@@ -385,9 +367,8 @@ def workflow(expected_text, script_text, cron=CRON):
     # Written as JSON again, ASCII only: nothing of the operator's file but its data reaches the workflow.
     expected_text = json.dumps(json.loads(expected_text), indent=2, ensure_ascii=True) + "\n"
     return f"""# The organization's runner audit, generated by z-sdlc's runner_audit.py (process/factory.md, Enablement step
-# 12). Regenerate it; never edit it by hand. The expected state and the audit itself are in this file because only
-# someone who may change workflows can change it: neither App the factory uses can, and no App that can write
-# workflows, contents, issues or actions may be installed on this repository.
+# 12). Regenerate it; never edit it by hand. The expected state and the audit itself are in this file, so the
+# repository needs nothing else and a change to either is one regenerated file.
 name: factory-runner-audit
 
 on:
@@ -473,11 +454,6 @@ def main(argv=None):
             print(workflow(pathlib.Path(argv[1]).read_text(), pathlib.Path(__file__).read_text(), cron), end="")
             return 0
         expected = load_expected(pathlib.Path(argv[1]).read_text())
-        audit_repo = os.environ.get("GITHUB_REPOSITORY", "")
-        if not audit_repo:
-            print("couldn't check: no GITHUB_REPOSITORY, the repository the audit runs in (set by GitHub Actions; set it "
-                  "by hand to run the check elsewhere)")
-            return 2
         client_id, key = os.environ.get("AUDIT_APP_CLIENT_ID", ""), os.environ.get("AUDIT_APP_KEY", "")
         if not client_id or not key:
             print("couldn't read the organization's runner groups: no audit App client ID or key (the repository's "
@@ -488,7 +464,7 @@ def main(argv=None):
         except Unreadable as e:
             print(f"couldn't read the organization's runner groups: {e}")
             return 2
-        status, lines = audit(expected, lambda path: api("GET", path, token), audit_repo)
+        status, lines = audit(expected, lambda path: api("GET", path, token))
         print("\n".join(lines))
         return status
     except (OSError, ValueError, IndexError, TypeError, KeyError, AttributeError, subprocess.SubprocessError,

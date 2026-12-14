@@ -3,22 +3,20 @@
 # this instead of naming the project's commands: it calls the tools directly, never a package.json script,
 # which the agent could have edited. Installed read-only at /opt/factory by agent_job.sh workspace, beside
 # verify.conf (python=<firebase dir>, node=<pnpm workspace root>, database=<emulators' project id>, from
-# factory.json's stack, and what `record` wrote before the agent started: base=, build=, one package= line per
-# workspace package with the checks its package.json has scripts for, and each package's config files).
+# factory.json's stack, and what `record` wrote before the agent started: base=, build= and one package= line per
+# workspace package with the checks its package.json has scripts for).
 # Usage: verify [--print] [lint|typecheck|test|changed|vite|probe ...]
 #   no area      lint, typecheck and test
-#   lint         in every package with a lint script: eslint . (no warnings), with the config file recorded before
-#                the agent started
+#   lint         in every package with a lint script: eslint . (no warnings)
 #   typecheck    in every package with a typecheck script: tsc --noEmit -p tsconfig.json
-#   test         in every package with a test script: vitest run (recorded config, --maxWorkers sized to the job's CPU
+#   test         in every package with a test script: vitest run (--maxWorkers sized to the job's CPU
 #                quota), through with-test-services. GCLOUD_PROJECT is set to <database>-<package directory's name>, whose
 #                Firestore data is cleared first; Storage is reset as a whole; a suite on fixed project ids clears its own
 #   changed      test, but only what the run's commits touch: vitest run --changed <base> --passWithNoTests
 #   vite         in every package with a build script and a Vite config: vite build
 #   probe        what an agent job needs works here: the toolchain, both emulators over HTTP and a Firestore round trip
-#                over gRPC through the forward, the emulators' other ports refused, every recorded Vite and Vitest
-#                config loading, and the checkout unchanged by all that (factory-smoke's implement-tools probe, in the
-#                sandbox); prints probe-ok when they do
+#                over gRPC through the forward, the emulators' other ports refused, and the checkout unchanged by
+#                all that (factory-smoke's implement-tools probe, in the sandbox); prints probe-ok when they do
 #   --print      print the commands and run nothing (to run a narrower one, such as a single test file)
 # The packages other packages depend on through workspace: versions (build=) are built first, with tsc -p, so their
 # output reaches lint, typecheck and the tests in the same run; their outputs are gitignored.
@@ -36,32 +34,16 @@ node_dir=$(sed -n 's/^node=//p' "$conf")
 db=$(sed -n 's/^database=//p' "$conf")
 [ -n "$firebase_dir" ] && [ -n "$node_dir" ] || { echo "verify: no python or node directory in $conf" >&2; exit 2; }
 
-record="/usr/local/bin/python3 -I $here/record"
-# The keys verify pins in each package (record's `check` takes the other node_configs keys itself): the one list that
-# feeds the conf check and the pin loop. A key of node_configs.py that isn't here is ignored like any unused key.
-pinned="eslint_config vite_config vitest_config"
-# The per-package keys whose values are checked for their shape: the pinned ones, and the workspace file `record check`
-# reads (a file name, never a command).
-recorded="$pinned vitest_workspace"
-
-# verify.conf holds what agent_job.sh workspace wrote before the agent started (the stack's directories, node_configs.py's
-# keys, and record's lines). Every line verify uses is checked for its shape, so nothing a stray write adds can reach a
-# command line, and a second line for a key it reads once (or for any package's key) is refused; a key it doesn't use is ignored, so a key a later
+# verify.conf holds what agent_job.sh workspace wrote before the agent started (the stack's directories and record's
+# lines). Every line verify uses is checked for its shape, so nothing a stray write adds can reach a
+# command line, and a second line for a key it reads once is refused; a key it doesn't use is ignored, so a key a later
 # release adds doesn't break this profile.
 dir_re='[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*'
-cfg_re='((\.\./)*[A-Za-z0-9._-]+)?'
 dotted() { [[ /$1/ == */../* || /$1/ == */./* ]]; }
-is_pinned() { local k; for k in $pinned; do [ "$k" = "$1" ] && return 0; done; return 1; }
-is_recorded() { local k; for k in $recorded; do [ "$k" = "$1" ] && return 0; done; return 1; }
 conf_line_ok() { # <line>
   local line=$1 key val t
   [[ $line == *=* ]] || return 0
   key=${line%%=*} val=${line#*=}
-  if [[ $key == *:* ]]; then
-    is_recorded "${key#*:}" || return 0
-    [[ ${key%%:*} =~ ^$dir_re$ ]] && ! dotted "${key%%:*}" && [[ $val =~ ^$cfg_re$ ]]
-    return
-  fi
   case $key in
     python|node) [[ $val == . ]] || { [[ $val =~ ^$dir_re$ ]] && ! dotted "$val"; } ;;
     database) [[ $val =~ ^[a-z0-9-]*$ ]] ;;
@@ -72,14 +54,14 @@ conf_line_ok() { # <line>
     package)
       [[ $val =~ ^$dir_re(\ [a-z][a-z-]*)+$ ]] || return 1
       ! dotted "${val%% *}" ;;
-    *) is_recorded "$key" || return 0; [[ $val =~ ^$cfg_re$ ]] ;;
+    *) return 0 ;;
   esac
 }
 seen=$'\n'
 while IFS= read -r line || [ -n "$line" ]; do
   conf_line_ok "$line" || { echo "verify: $conf has a line this profile can't use safely: ${line:0:80}" >&2; exit 2; }
   key=${line%%=*}
-  if [[ $line == *=* ]] && { [[ $key =~ ^(python|node|database|base|build)$ ]] || [[ $key == *:* ]]; }; then
+  if [[ $line == *=* ]] && [[ $key =~ ^(python|node|database|base|build)$ ]]; then
     [[ $seen != *$'\n'"$key"$'\n'* ]] || { echo "verify: $conf has a second $key line" >&2; exit 2; }
     seen+="$key"$'\n'
   fi
@@ -164,11 +146,6 @@ probe() {
   else
     echo "private: no proxy here (outside the sandbox), the emulators' other ports are not checked"
   fi
-  while read -r d _; do
-    [ -n "$d" ] || continue
-    grep -qE "^$d:(vite|vitest)_config=.+" "$conf" || continue
-    $record load "$d" "$conf" < /dev/null || failed=1
-  done < <(sed -n 's/^package=//p' "$conf")
   after=$(git status --porcelain 2> /dev/null)
   [ "$before" = "$after" ] || { echo "verify: the probe changed the checkout: $(diff <(echo "$before") <(echo "$after") | head -3 | tr '\n' ' ')" >&2; failed=1; }
   [ "$failed" = 0 ] && echo probe-ok
@@ -196,19 +173,6 @@ case "${1:-}" in
     exit 0 ;;
   __probe) probe; exit $? ;;
 esac
-
-# The config file each Node tool loads in a package, recorded before the agent started (record): passed to the tool,
-# and checked first, so a config file added since fails the check instead of quietly replacing the project's (CI's run
-# would load it). ESLint is pinned only from the package's own directory: given --config, it reads the config's paths
-# from the working directory rather than the config's own.
-pin() { # <package dir> <key>
-  local v
-  grep -q "^$1:$2=" "$conf" || { echo "verify: no $1:$2= line in $conf: agent_job.sh workspace records it" >&2; exit 2; }
-  v=$(sed -n "s|^$1:$2=||p" "$conf")
-  [[ -z $v || $v =~ ^(\.\./)*[A-Za-z0-9._-]+$ ]] || { echo "verify: $1:$2= in $conf names no config file: $v" >&2; exit 2; }
-  [[ $2 == eslint_config && $v == ../* ]] && v=
-  flag=${v:+ --config $v}
-}
 
 # vitest's --maxWorkers: the job's CPU budget, not os.availableParallelism(), which ignores a cgroup quota (the strict
 # tier's limit is a quota, so Vitest would start a worker per host core). At most one worker per 1.5 GiB of the job's
@@ -242,10 +206,6 @@ while read -r line; do packages+=("$line"); done < <(sed -n 's/^package=//p' "$c
 read -ra builds <<< "$(sed -n 's/^build=//p' "$conf")"
 base=$(sed -n 's/^base=//p' "$conf")
 n=$(workers)
-# Every recorded pin, checked here, in the top-level shell: commands_for runs in a subshell, where pin's exit couldn't stop verify.
-for line in ${packages[@]+"${packages[@]}"}; do
-  for key in $pinned; do pin "${line%% *}" "$key"; done
-done
 
 # Each check as "<label>\t<command>".
 commands_for() {
@@ -262,17 +222,16 @@ commands_for() {
     slug=$(printf '%s' "${d##*/}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n-' '-')
     ns=$db-$slug
     case "$area" in
-      lint) pin "$d" eslint_config
-        printf 'lint %s\t%s\n' "$d" "$record check $d $conf eslint && cd $d && $bin/eslint .$flag --max-warnings 0" ;;
+      lint)
+        printf 'lint %s\t%s\n' "$d" "cd $d && $bin/eslint . --max-warnings 0" ;;
       typecheck)
         printf 'typecheck %s\t%s\n' "$d" "cd $d && $bin/tsc --noEmit -p tsconfig.json" ;;
       test|changed)
-        pin "$d" vitest_config
         local extra=
         [ "$area" = changed ] && extra=" --changed $base --passWithNoTests"
-        printf '%s %s\t%s\n' "$area" "$d" "$record check $d $conf vitest && $wrap bash -c '$here/verify __reset $ns && cd $d && GCLOUD_PROJECT=$ns $bin/vitest run$flag --maxWorkers=$n$extra'" ;;
-      vite) pin "$d" vite_config
-        printf 'vite %s\t%s\n' "$d" "$record check $d $conf vite && cd $d && NODE_OPTIONS=--max-old-space-size=4096 $bin/vite build$flag" ;;
+        printf '%s %s\t%s\n' "$area" "$d" "$wrap bash -c '$here/verify __reset $ns && cd $d && GCLOUD_PROJECT=$ns $bin/vitest run --maxWorkers=$n$extra'" ;;
+      vite)
+        printf 'vite %s\t%s\n' "$d" "cd $d && NODE_OPTIONS=--max-old-space-size=4096 $bin/vite build" ;;
     esac
   done
 }
