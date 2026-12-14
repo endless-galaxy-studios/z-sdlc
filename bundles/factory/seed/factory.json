@@ -69,7 +69,7 @@
     "cron": "23 22 * * 0"
   },
   "smoke": {
-    "_doc": "factory-smoke's stand-in service: a host that echoes each request's headers back as indented JSON (httpbin's /headers), so the credential-mask and services probes can see what the sandbox proxy injected. echo/ holds its source: a Cloudflare Worker, or a small server for any container host behind HTTPS. host_probes: the runner host's own addresses (LAN, VPN, compose network gateways), space-separated, which smoke's isolation probe must find unreachable from a job; the default Docker bridge and rootless gateways are always probed.",
+    "_doc": "factory-smoke's stand-in service: a host that echoes each request's headers back as indented JSON (httpbin's /headers), so the services probes can see what the sandbox proxy injected. echo/ holds its source: a Cloudflare Worker, or a small server for any container host behind HTTPS. host_probes: the runner host's own addresses (LAN, VPN, compose network gateways), space-separated, which smoke's isolation probe must find unreachable from a job; the default Docker bridge and rootless gateways are always probed.",
     "echo_host": "echo.example.invalid",
     "host_probes": ""
   },

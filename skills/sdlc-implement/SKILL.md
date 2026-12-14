@@ -148,7 +148,7 @@ Return **only** a JSON object matching `.github/factory/implement.schema.json`, 
 | `questions` | 1–3 entries for `needs-input`, empty otherwise |
 | `findings` | Open findings as `{severity, location, summary}`: critical and major for `escalated`, the Open Minor Findings otherwise |
 | `add_ons` | Each small fix beyond the issue: `what`, `why`, `paths` (files this PR changes) and how it was `verified`. Empty if none |
-| `follow_ups` | Larger work for later, ids `F1`, `F2`, ... in order, at most 10: `title` (an issue title), `summary`, `why_not_now`. Listed in the PR for CD to file by hand |
+| `follow_ups` | Larger work for later, in order, at most 10: `title` (an issue title), `summary`, `why_not_now`. Listed in the PR for CD to file by hand |
 | `deferred` | Non-blocking questions and skipped checks (such as experiential verification) |
 | `outbound` | Actions outside the working tree the headless rule skipped (for example "close #12 as a duplicate"). The factory lists them for CD; it doesn't apply them |
 | `orchestrator` | `self_edits` (files you edited yourself: must be 0), `review_rounds`, and the `agents` you dispatched |

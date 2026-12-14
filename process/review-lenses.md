@@ -20,6 +20,7 @@ Analytical perspectives that agents apply when reviewing code. Each consuming sk
 - Abstractions that serve only one call site
 - Helper functions or utilities for one-time operations
 - Configuration or options that could just be hardcoded
+- **A new setting, stored or returned field, output or check that doesn't name what reads it and the case only it covers.** It is a finding even when it's small, because each one is a thing to set, keep in step and explain, and none earns that by being harmless. Examples: a list of users beside the repository's permissions, an approver list beside the environment's required reviewers, a field written that nothing reads, a check another check already makes, a setting no one changes from its default. The spec names what reads each one (`[sdlc-root]/templates/spec_template.md` § Scope).
 - Error handling for scenarios that can't happen in context
 - Feature flags, backward-compatibility shims, or future-proofing for hypothetical requirements
 - Added types, interfaces, or enums that aren't needed yet

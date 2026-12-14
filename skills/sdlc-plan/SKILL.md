@@ -125,7 +125,7 @@ Split when the Feasibility Gate shows the work is several deliverables, or the p
    - **Parent row:** set its `Depends on` to its parts. It stays as the umbrella.
 4. **Approval:** present the split record's Why, the parts table and the order in plain language, then end the turn; CD's reply is the approval or the change. After approval, set the record's status to Approved and offer to plan the first part. Planning a part is a new run of this skill (or `sdlc-lite-plan`), with its ID already registered.
 
-   **Headless run:** stop with status `awaiting-approval` and the split record as the document (a caller with its own status for a split, such as the factory's `split`, maps to it). List the parts in the result. The caller files and starts the parts after CD approves.
+   **Headless run:** stop with status `awaiting-approval` and the split record as the document (a caller with its own status for a split, such as the factory's `split`, maps to it). The split record's parts table is what CD approves: the caller files and starts the parts from it after CD approves.
 5. **One level only.** A part doesn't split again. If a part is still too big, the split is wrong, so stop and ask CD (headless: `needs-input`).
 
 ## Worktree Rule
@@ -443,6 +443,7 @@ Reference the template at `[sdlc-root]/templates/spec_template.md`. The writing 
 - Domain scope (all users, specific feature area, infrastructure-only)
 - Data model changes
 - Interface/adapter changes required
+- What each new setting, stored or returned field, output and check is for: what reads it and the case only it covers, so one that restates what the platform or another part already decides is left out (`[sdlc-root]/process/review-lenses.md` § Primary Lens)
 - Depends on (other deliverable IDs)
 - Testing strategy — informed by `[sdlc-root]/knowledge/testing/testing-paradigm.yaml` (loaded at spec time per rule 4 above): unit tests for pure logic, integration tests for I/O boundaries, E2E for critical user flows. Identify which code layers the feature introduces and match test types accordingly.
 - Success criteria

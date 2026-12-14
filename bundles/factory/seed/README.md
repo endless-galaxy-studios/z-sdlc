@@ -18,17 +18,17 @@ needs here. `sdlc-migrate` never overwrites it.
 
 ## Enablement record
 
-The install's decisions and state (`[sdlc-root]/process/factory-runbook.md` § 0 and § 1), kept by
-`sdlc-run-runbook factory-enablement` (`[sdlc-root]/process/runbooks.md` § The record). Write each
-decision when it's made, in CD's words, with the date and the session it was made in, and say later
-whether it was built or dropped.
+What's particular to this project's install (`[sdlc-root]/process/factory-runbook.md` § 0 and § 1), kept by
+`sdlc-run-runbook factory-enablement` (`[sdlc-root]/process/runbooks.md` § The record): where it departs from the
+organization's answers, decisions still open, and what only CD can do, each with whether it's done. The
+organization's answers stay in the organization's record.
 
 **Status:** not started
 
 **Next:** § 2, the inventory.
 
-| # | Question | Answer (CD's words) | Date | Session | Built, deferred or dropped |
-|---|---|---|---|---|---|
+| # | Question | Answer | Done, open or deferred |
+|---|---|---|---|
 
 **Inventory** (runbook § 2): the stack-fit table, the hosts that deploy from git, the production
 host's profile, credential reach, and the "New" items.

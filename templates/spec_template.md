@@ -55,6 +55,9 @@
 ### Interface / Adapter Changes
 - [New methods, new fields, or "None"]
 
+### What Each New Setting, Field and Check Is For
+- [For each new setting, stored or returned field, output and check: what reads it, and the case only it covers. One that restates what the platform or another part already decides (a list of users beside the repository's permissions) is left out, or "None new"]
+
 ---
 
 ## 4. Design

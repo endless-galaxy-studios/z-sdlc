@@ -36,10 +36,10 @@ at a time, and writes each step's check to the record (`[sdlc-root]/process/runb
   and ships as a release, then migrates in. During an install,
   batch those fixes: one release per phase, not one per fix, and never move a tag a project may already
   have fetched. The third project took five migrations in four days; each one cost a review round.
-- **Every decision is written down when it's made,** in the project's `.github/factory/README.md` §
-  Enablement record (the seed has its skeleton): the question, the answer in CD's words, the date, and
-  the session it was made in. A decision another session relays is confirmed in this session before
-  anything acts on it. A decision that is later built or dropped gets a line saying which.
+- **The Enablement record holds what's particular to this project,** in its `.github/factory/README.md`
+  (the seed has its skeleton): where it departs from the organization's answers, decisions still open,
+  and what only CD can do, each with whether it's done. The organization's answers aren't copied into
+  it, and facts the inventory or `bootstrap.py` shows aren't decisions.
 - **Every recommendation names its alternatives and what it forecloses.** A recommendation with no
   alternative is a decision taken for CD.
 - **Credentials stay out of the agent's sight.** Two forms, and nothing else:
@@ -66,17 +66,16 @@ at a time, and writes each step's check to the record (`[sdlc-root]/process/runb
 ## 1. The day-one form: ask it all in one sitting
 
 Ask these together, grouped by topic, before any file changes: four at a time, the recommended answer
-first, each with its alternatives. Record the answers (§ 0). "Cost to reverse" is how much work a
+first, each with its alternatives. Record what § 0 says to. "Cost to reverse" is how much work a
 changed answer undoes later: ask the high ones carefully, once.
 
 **Organization-wide rows are answered once per organization** (the Scope column). The first project in an
 organization asks every row and writes the organization-wide answers to the organization's record (§ 4.5). A
-later project reads them from there and shows them together, for CD to confirm once or change, then asks the
-rest: the per-project rows, the per-project part of a row that has both, and any organization-wide row the
-record doesn't answer yet. It finds the record where an earlier project's Enablement record names it, or asks CD
-where it is, once. The project's Enablement record (§ 0) holds every answer either way, and names the record. A changed
-organization-wide answer is written back to the organization's record in the same work: it changes what the
-next project starts from, not what earlier projects did.
+later project takes them as its own answers without asking again, and asks only the rest: the per-project rows,
+the per-project part of a row that has both, and any organization-wide row the record doesn't answer yet. It
+finds the record where an earlier project's Enablement record names it, or asks CD where it is, once. When CD
+changes an organization-wide answer, the change goes into the organization's record in the same work: it changes
+what the next project starts from, not what earlier projects did.
 
 | # | Question | Options | Usual answer | Cost to reverse | Who decides | Scope |
 |---|---|---|---|---|---|---|
@@ -85,7 +84,6 @@ next project starts from, not what earlier projects did.
 | A3 | Whose GitHub identity do agent sessions use? | The sessions App for the product's code, CD's login for infra and setup (factory.md step 13: no seat; its key on CD's machine mints a token for one repository; CD reviews and approves the App's PRs and merges CD's own with the bypass); CD's login for everything (every agent PR is CD's, so CD merges with the ruleset bypass and can't approve); a second account's fine-grained token (a paid seat; CD reviews and approves). An identity of their own names who acted; it contains nothing while a session can still reach CD's login | The sessions App, with infra and setup on CD's login (CD, 2026-11-12). Whichever is chosen, step 9's team of required reviewers is needed: without it, an App's approval merges CD's own PRs | Medium | CD | Organization |
 | A4 | Who runs root steps on hosts, and who writes host tokens? | CD; the agent with temporary sudo, removed after | CD writes every token; root steps by CD, or by the agent under temporary sudo CD grants and removes | Low | CD | Organization |
 | A5 | What may be pushed to the default branch during the install, and when may a push that deploys go out? | Hold; allow; a window | Name what may ship, and the project's deploy windows | Low | CD | Organization: the policy. Project: what may ship and its windows |
-| B1 | Does an existing stack profile fit? (§ 2's stack-fit table answers it) | Existing; a new profile upstream (§ 4.1) | Whatever § 2 shows | Medium once workflows render | Agent proposes, CD confirms | Project |
 | B2 | What does a job's `verify` have to pass? | CI's checks; plus integration; plus the migration round trip | CI's checks plus integration, plus the migration round trip if the project migrates | Low | CD | Organization |
 | B3 | Where do non-secret test settings live? | The project's test setup (conftest, fixtures); CI's environment | The project's test setup: the suite must run with no CI-only variables | Low | CD | Organization |
 | C1 | Release model (D4 rule 13)? | Release branch (the default); the fallback, execution-PR gates | Release branch, unless production's host can't follow a branch | **High** | CD | Project |
@@ -300,27 +298,25 @@ role, through the real route; an MCP token bound to the reader's connection fail
 
 - **The shared runner tiers** (step 8) belong to the shared host's own repository, never a project's.
   Usually nothing to run for a new project. When a run is due (a runner version bump, a host setting),
-  by a login no agent session uses:
+  from an up-to-date clone (setup refuses one that differs from the default branch):
 
   ```bash
   gh repo clone <organization>/<host repository> && cd <host repository>
   sudo TIER=<tier> bash .github/factory/host/setup.sh
   ```
 
-  The first run for a repository prints a deploy key and stops: the agent adds it read-only once CD
-  pastes it, then CD runs setup again. Look at every tier's state while there, the CI tier's
-  included.
+  With an SSH agent for git, add `--preserve-env=SSH_AUTH_SOCK` after `sudo`: setup fetches the default
+  branch as you to compare. Look at every tier's state while there, the CI tier's included.
 - **The production tier,** if § 1 C3 chose one (§ 4.3):
-  - a host preflight: the SSH login name, `openssl version` (OpenSSL 3, which receipt signing needs),
-    `nft --version`, free disk, and any other tier's `check` before and after;
+  - a host preflight: the SSH login name, `nft --version`, free disk, and any other tier's `check`
+    before and after;
   - a fresh copy of the default branch on the host (`git archive` over SSH when the host has no
     GitHub credential);
-  - setup's two runs, with the deploy key;
-  - **[CD]** creates the host token and writes it (`read -s`, root-only); the agent never sees it;
-  - `verify-token`, then `check`.
+  - setup, then `check`. The `factory-broker` bundle's setup prints a read-only deploy key on its
+    first run and stops, for its daily drift fetch: add it, then run setup again.
 
-  Re-run setup after any change to a file in the operations digest (`gates.py`, `ed25519.py`, the
-  broker, `ops.json`).
+  Re-run setup after any change to a file in the operations digest (`gates.py`, the broker,
+  `ops.json`).
 
 **Check:** the runner shows online in its own group; `check` returns ok.
 
@@ -347,8 +343,7 @@ only the default branch.
   pull-request bypass covers a failing required check is to be shown in the drill, not assumed. The
   fallback is removing the check from the ruleset for that one merge, then restoring it.
 - **Every scheduled alarm has an outside heartbeat** (§ 4.6).
-- **The Enablement record** says done, deferred, or dropped for every decision; the organization's
-  records are updated in the same work.
+- **The Enablement record** has nothing open that isn't named as deferred, with its owner.
 - **One real issue has gone through** (§ 3.5).
 
 ---
@@ -403,10 +398,9 @@ only the default branch.
 
 1. **The host profile and a read-only API spike** (§ 2 item 6), before any design.
 2. **The model** follows from it: a host that deploys a branch makes a checks-only broker (the release
-   branch is the deploy); a host that can't makes a deploying one (the fallback), or, once built, one
-   that follows the branch (D4 rule 13).
+   branch is the deploy); a host that can't makes a deploying one (the fallback, D4 rule 13).
 3. **The broker's shape:** start from an existing broker's design, not its code, since the host API
-   is most of it. Every broker keeps the rule 7 check (provenance on a release branch), signed receipts,
+   is most of it. Every broker keeps the rule 7 check (provenance on a release branch),
    the ledger, sandboxed steps, an instance suffix on every name when a host runs several tiers, and a
    per-user request client.
 4. **The catalog** (`production/ops.json`): typed read operations, and backups; `release_gates: true`
@@ -493,10 +487,9 @@ organization's record (a page in its own docs; never a secret).
 | Services deployed concurrently meeting an older schema | A startup wait; add-only contracts | § 4.3 |
 | A dashboard change that redeploys, or re-enables auto-deploy | Report, read back, never deploy unasked | § 3.7 |
 | A shared runner tier owned by a project | The shared host's own repository | factory.md step 8 |
-| Setup's first run printing a deploy key and stopping | Add the key, run again | § 3.6 |
 | Firewall rules the host's `nft` refuses | Test with `nft -c` | § 4.3 |
 | Scheduled alarms that don't run on schedule | An outside heartbeat | § 3.8 |
-| A decision relayed between sessions, or reversed, or never built | The Enablement record | § 0 |
+| A decision reversed or never built | The Enablement record | § 0 |
 | Release churn mid-install | Batch fixes; never move a tag | § 0 |
 | A long install losing state across context compactions | A committed handoff at each phase's end | § 0 |
 | A revert PR failing a required check during a rollback | Prove the bypass in the rollback drill | § 3.8 |
@@ -534,8 +527,8 @@ right-hand column says what to do.
 - **Runner versions:** GitHub stops sending jobs to a runner more than 30 days behind its latest
   release. A z-sdlc release bumps `setup.sh`'s `RUNNER_VERSION`; re-run each tier's setup after it,
   well inside the 30 days.
-- **Digest files:** a production host re-runs its setup after any change to `gates.py`, `ed25519.py`,
-  the broker or `ops.json`, or every gate is refused.
+- **Digest files:** a production host re-runs its setup after any change to `gates.py`, the broker
+  or `ops.json`, or every gate is refused.
 - **The runner audit** is regenerated after any intended change to runner groups or their runners, a
   new project's workflows included, and after a release that changes `runner_audit.py`: the workflow
   carries its own copy of the script.

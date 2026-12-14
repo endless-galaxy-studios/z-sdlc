@@ -37,6 +37,120 @@ Each entry contains:
 
 ---
 
+## 2026-12-14: A factory install makes each decision once and records only what's particular to the project
+
+**Origin:** The second external review, of overengineering in the factory, which CD approved (its G7).
+
+**What changed:**
+1. `process/factory-runbook.md` § 0: the Enablement record holds where the project departs from the organization's answers, decisions still open, and what only CD can do, each with whether it's done. It no longer records every decision in CD's words with its date and session, or confirms a decision relayed from another session.
+2. § 1: a later project takes the organization's answers as its own without asking CD to confirm them again, and asks only the rest. Row B1 (does a stack profile fit) goes: § 2's inventory shows it, and a misfit is § 4.1's.
+3. The closing check and the time-costs table follow.
+4. `bundles/factory/seed/README.md`: the record's skeleton is the shorter table.
+
+**Rationale:** The organization's record already holds its answers, and the inventory and `bootstrap.py` show the facts. A per-install transcript and a reconfirmation of unchanged policy cost CD a sitting and kept two copies in step.
+
+---
+
+## 2026-12-14: Agents return no field the job already knows; reports may carry images; halt markers drop their version and lift reason
+
+**Origin:** The external audit CD approved. The incubator's PR #187 made the code change.
+
+**What changed:**
+1. `skills/sdlc-implement/SKILL.md`: follow-ups carry no `F1`, `F2` IDs. They're numbered by their position in the list.
+2. `skills/sdlc-revise/SKILL.md`: the result's `orchestrator` drops `self_edits`, which nothing read. The manager rule still holds with no economics exception.
+3. `skills/sdlc-plan/SKILL.md`: a headless split no longer lists its parts in the result as well. The split record's parts table is what CD approves, and the caller files the parts from it.
+4. `process/factory.md`:
+   - D2 rule 3: writer jobs refuse token-shaped strings, and no longer images and embeds.
+   - D1 rule 5: the halt and held markers carry no `v`, and the lift marker no `by`.
+
+**Rationale:**
+- A field the job already knows, or that nothing reads, is one more thing an agent can get wrong. The plan's second copy of its parts table could disagree with the one CD merged.
+- The image ban rejected legitimate illustrations, while the token check beside it is what keeps a pasted credential out of a comment.
+- A marker's `v` selected no reader, and the lift's `by` changed nothing the lift did.
+
+---
+
+## 2026-12-14: Runner host setup runs from its checkout, and the runner audit needs no isolation of its own
+
+**Origin:** The external audit CD approved. The incubator's PR #186 made the code change.
+
+**What changed:**
+1. `process/factory.md` enablement step 8: setup runs from the checkout it's started in, after checking that its remote is the tier's recorded owner and that its host files, `factory.json` and `defaults.json` match that repository's default branch, fetched as the user who ran `sudo`. One setup runs at a time. Root's own deploy key and clone, the blob-checked staging, the re-run of a staged copy and the first run that prints a key and stops all go.
+2. Step 12: the runner audit drops its isolation. Its repository no longer has to be outside every runner group, and every group no longer has to have `selected` visibility for its sake, so a group that could run the audit's own job is no longer reported. Its Apps are no longer vetted, and the "Not seen" note about a runner answering for the audit goes. The hourly drift comparison and its alarms are unchanged.
+3. `process/factory-runbook.md` § 3.6: shared tiers run setup from an up-to-date clone, with `--preserve-env=SSH_AUTH_SOCK` when git uses an SSH agent. The deploy key's first run, and its row in the table of what costs time, go.
+
+**Rationale:** Setup already refuses a checkout that isn't the owner's default branch, so a root-owned clone fetched with its own key only repeated that check, at the cost of two runs and a key per repository and host. The audit's drift comparison catches the changes it exists for. Keeping its repository out of every group raised a permanent alert for groups configured on purpose.
+
+---
+
+## 2026-12-14: Production gates drop signed receipts, the broker's approver list, and the release-branch follower design
+
+**Origin:** The external audit CD approved. The incubator's PR #185 made the code change.
+
+**What changed:**
+1. `process/factory.md` D4:
+   - Rule 7: the broker checks that the run's deployment was approved in the production environment, whose required reviewers decide who may approve. It no longer checks the approver against a list of its own.
+   - Rule 8: a gate's result is bound to its PR, gate and digest and kept in the ledger, with no ed25519 signature or committed public key. The hosted report job posts it, and continues execution for the gate the tracker records execution stopped at.
+   - Rule 13's provenance and release-gate checks no longer require an approver's merge: the release branch's ruleset decides who may merge.
+   - Forbids 3 drops "an approver's"; Forbids 6 (an unverified signature) goes. The costs and the digest files no longer name the public key or `ed25519.py`.
+2. The design for a broker that follows the release branch on a host that can't (`factory-follow.yml`) goes, with its mentions in rules 10, 13 and 14, Forbids 4 and the enablement steps. It was designed on 2026-11-06 and never built: such a host uses the fallback, execution-PR gates.
+3. D1 rule 5 no longer calls D4's gate markers "display only, never trusted": the tracker records an execution PR's plan and the gate it stopped at, and the broker rebuilds what may run from the plan itself.
+4. `process/factory-runbook.md`: the production tier's setup drops OpenSSL 3, a host token and `verify-token`, which no broker has. The `factory-broker` bundle's deploy key is kept for its drift fetch. The digest files and § 4.3 drop signatures, and the follower option.
+
+**Rationale:** GitHub's environment reviewers already decide who approves a gate, and the release branch's ruleset decides who merges, so a second list on the host only had to be kept in step with them. The ledger already stops a digest running twice, and the result is bound to its PR, gate and digest without a signature, which only proved where a well-formed result came from. Rules for a mechanism that doesn't exist cost every reader the time to find that out.
+
+---
+
+## 2026-12-14: Smoke drops its canary control and the browser's hostile-client checks
+
+**Origin:** The external audit CD approved. The incubator's PR #184 made the code change.
+
+**What changed:**
+1. `process/factory.md` D2 rule 5: smoke's sandbox probe no longer has an unsandboxed control that finds planted canaries first. The sandboxed scan for credentials by value and by name stays, and the PID-namespace check compares with the job's own namespace.
+2. D6 rule 4: the browser probe no longer checks the browser's forced flags, a second client asking for its own browser or launch options, a context proxy, or a page reaching the host's run-servers, and its unsandboxed control goes. App load, WebGL, the screenshot, trace and video, the outside world refused, the sandbox proxy's narrow allowance and the allowed host stay.
+3. `bundles/factory/seed/factory.json`: the echo service's note no longer names the removed `credential-mask` job.
+
+**Rationale:** The browser checks tested requests the factory's own client never makes (another browser, its own launch options, a context proxy), and the control proved the scanner could find a credential it planted itself. They cost probes kept in step with the browser host's version, and another way an enabled project's smoke can fail. What a job needs to know is still checked on every smoke run: no credential in reach, the network narrowed to what the stage allows, and the evidence comes back.
+
+---
+
+## 2026-12-14: The factory's rules drop a write-capable key design that was never built, and two statements that weren't true
+
+**Origin:** An external audit of the factory for fields and measures nothing needs, which CD asked for. CD approved its cuts.
+
+**What changed:** `process/factory.md`:
+1. D2 rule 8 now says only what holds: a service key that can write or spend isn't supported, every `services.json` entry declares `read_only`, and `services.py` refuses one that doesn't. The opt-in procedure for such keys goes. It was designed on 2026-11-03 but never built, and no project could use it.
+2. D1 rule 4 no longer explains `factory-advance`'s `github-actions[bot]` comment as a `pull_request` event that can't use the `main`-only environment. A PR merged into `main` runs with `main`'s ref, and every plan PR merges into `main`.
+3. D1's costs no longer say adding a stage takes a `case` line in resume. Resume reads the stage's entry in `stages.json`.
+
+**Rationale:** A rule describing a mechanism that doesn't exist, or a reason that isn't true, costs every reader the time to find that out.
+
+---
+
+## 2026-12-14: Every new setting, field and check names what reads it and the case only it covers
+
+**Origin:** CD, after the factory's `cd.user_id` setting was designed, reviewed twice and shipped before anyone noticed the repository's permissions already decided what it decided: "i don't like that cd.user_id made it this far." An external audit then found more of the same: settings equal to their defaults, fields written and never read, checks another check already made.
+
+**What changed:**
+1. `process/review-lenses.md` § Primary Lens: a new setting, stored or returned field, output or check that doesn't name what reads it and the case only it covers is a finding, small or not. The examples include a list of users beside the repository's permissions and an approver list beside an environment's required reviewers.
+2. `templates/spec_template.md` § Scope: a section, *What Each New Setting, Field and Check Is For*.
+3. `skills/sdlc-plan/SKILL.md` step 2: the spec's required fields include it.
+4. `process/external-review-gate.md`: the external plan reviewer's brief asks for it.
+
+**Rationale:** Each one is a thing to set, keep in step and explain, and being harmless doesn't earn it a place. The overengineering lens already named options that could be hard-coded and checks that duplicate a framework guarantee, but nothing asked a design to say what reads each new field. Neither the design nor its reviewers asked that question, so a duplicate of the platform's own decision read as a feature.
+
+---
+
+## 2026-12-14: CD is whoever the repository lets push; `cd.user_id` is gone
+
+**Origin:** CD: "in a multiuser org, everybody with access to the repo will have their perms managed that way. in a public repo, it will be up to the owner to set repo perms. so cd.user_id seems useless."
+
+**What changed:** `process/factory.md` D5 rule 4 and `skills/sdlc-revise/SKILL.md`'s requests no longer name `factory.json`'s optional `cd.user_id`. CD is a person the repository lets push (admin, maintain or write), and who that is follows the repository's permissions.
+
+**Rationale:** In a one-person organization, a team or a public repository, the repository's permissions already decide who may push, so a second list in the factory's settings only duplicates them. No project set it. A project whose `factory.json` still has the block deletes it: the render refuses a setting no template uses (the incubator's #187).
+
+---
+
 ## 2026-12-13: `factory:pause` stops the factory at the agent's next step
 
 **Origin:** The design for v4.0.0, Part 1 (pause and stop). CD: "lets do a halt-in-place and halt-drop", named pause and stop. Pause waited for the unfinished-work record, which a paused agent leaves.
