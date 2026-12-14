@@ -37,6 +37,47 @@ Each entry contains:
 
 ---
 
+## 2026-12-13: `factory:pause` stops the factory at the agent's next step
+
+**Origin:** The design for v4.0.0, Part 1 (pause and stop). CD: "lets do a halt-in-place and halt-drop", named pause and stop. Pause waited for the unfinished-work record, which a paused agent leaves.
+
+**What changed:**
+
+1. `process/factory.md` § Labels: the `factory:pause` row, a property. Implement's working agent stops at its next step and keeps its work as an unfinished-work record. Any other agent finishes. A run whose agent hasn't started is cancelled and held. The lift re-runs what it held and carries on what it left unfinished. The `factory:stop` row: adding it while pause is on replaces pause.
+2. `process/factory.md` D1 rule 5: the halt marker names either label, and a stop that replaces a pause opens a new one, which keeps what the pause recorded. A new `factory-stopping` marker records each run the pause left to stop: the lift re-runs one that failed without leaving a record, since a stop before the first commit has nothing to publish. The unfinished-work record comes from a pause too.
+
+**Rationale:** The agent hears the pause through a file its job mirrors from the label, since the sandbox has no network. The time budget's stop already commits the work and returns `Unfinished`, so a pause reuses it. A revision at work finishes for now: stopping one partway needs the reply handler's record of which requests it finished.
+
+---
+
+## 2026-12-13: the factory carries on unfinished work
+
+**Origin:** The design for v4.0.0, Part 1, § Carrying on unfinished work. CD: "a way to continue unfinished work". Until now a run that stopped before its time limit left CD to finish it by hand: implement refused a branch that existed, and `continue_pr` carried on only after a production gate.
+
+**What changed:**
+
+1. `process/factory.md` D1 rule 5: the unfinished-work record, `factory-unfinished`, on the issue, with the run's `plan` and a comparison's `advisor` when it had them. Implement's `continue_pr` carries on from the head it names, as from the head the last finished gate ran on. § Labels' `factory:review-capped` row: such a run is parked the same way, with the record.
+2. `skills/sdlc-execute`, `skills/sdlc-lite-execute`: Headless restart covers an unfinished stop (start from the commit it left; carry on at the first step not done). Lite's note on uncommitted phases says a time-limit stop commits.
+3. `skills/sdlc-implement`: a Headless restart paragraph for a fix continued after an unfinished stop. Its checkout is the PR's head, so a test the unfinished work leaves failing is part of what's left, not a red `base`, and a stop that commits nothing commits nothing more. The Preconditions line points to it.
+4. `process/headless-mode.md` § Stop before a time limit: a caller may carry on from what the stop committed.
+
+**Rationale:** The record names the head it left, so a push since then is refused, and a continued run that pushed nothing can be retried. A run killed at the limit publishes nothing, so there's nothing to carry on from: the time budget's early stop is what makes the work continuable.
+
+---
+
+## 2026-12-13: `factory:stop` stops the factory on an issue
+
+**Origin:** The design for v4.0.0, Part 1 (pause and stop). CD: "we apply the factory stop label, and it should stop immediately". `factory:pause` comes once a working agent can stop at its next step, which needs the unfinished-work record.
+
+**What changed:**
+
+1. `process/factory.md` § Labels: the `factory:stop` row, a property. It says what it cancels and what it lets finish, that a start is held while it's on, that taking it off re-runs what it held, and which of CD's acts lift it and drop what it held.
+2. `process/factory.md` D1 rule 5: the halt's markers (`factory-halt`, `factory-held`, `factory-lift`), the App's on the issue, and advance's `factory-lift` as `github-actions[bot]`.
+
+**Rationale:** Held work is recorded as runs and re-run on the lift: a run's title doesn't carry its dispatch inputs (implement's says nothing of its plan), and GitHub's API doesn't return them, while a re-run has them all.
+
+---
+
 ## 2026-12-13: every start checks that it's CD's
 
 **Origin:** The design for v4.0.0, Part 1 (R3). F1 made `people.py` the one rule for who counts as CD, but only resume and the stage contexts used it: revise, `factory:go` and `factory:gate-retry` still asked for write access, and the label starts asked nothing beyond "a person".
