@@ -37,6 +37,20 @@ Each entry contains:
 
 ---
 
+## 2026-12-16: Smoke probes the pause hook
+
+**Origin:** v4.0.0's follow-ups: smoke had no probe for `factory:pause`'s stop hook, the managed-settings hook that refuses an implement agent's next tool call while the issue is paused (incubator #331).
+
+**What happened:** the hook was proven by unit tests and one live trial, but nothing on the runners showed it installed and refusing.
+
+**Changes made:**
+
+1. **`process/factory.md` D2 rule 5:** a bullet for the probe. Smoke's `implement-tools` job installs the hook as implement does, then runs it as Claude Code runs it before a tool call (`pause_check.py`); what it shows, and that the agent session's own part (Claude Code loading the hook, the agent stopping) isn't shown.
+
+**Rationale:** D2 rule 5 lists what smoke proves before a stage relies on it; the pause hook is now one of those things.
+
+---
+
 ## 2026-12-16: `process/factory.md` describes the writer's replay onto a newer default branch
 
 **Origin:** v4.0.0's follow-ups: the writer's replay (incubator #215, #220) was built and imported, but the process doc never said it happens.
