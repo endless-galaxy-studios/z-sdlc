@@ -1083,7 +1083,8 @@ class ReportComment(unittest.TestCase):
     POST = "api repos/o/r/issues/5/comments"
     UNLABEL = "api -X DELETE repos/o/r/issues/5/labels/factory:revise"
 
-    def run_step(self, status, result, bundle="", comment="", knowledge=None, **extra):
+    def run_step(self, status, result, bundle="", comment="", knowledge=None, existing=(), **extra):
+        """existing: the PR's comments, which report.sh said reads (that read isn't among the calls)."""
         import yaml
         jobs = yaml.safe_load((FACTORY.parent / "workflows" / "factory-revise.yml").read_text())["jobs"]
         step = [s for s in jobs["writer"]["steps"] if s.get("name") == "Post the revision comment"][0]
@@ -1094,8 +1095,11 @@ class ReportComment(unittest.TestCase):
             (d / "ws" / ".github" / "factory").symlink_to(FACTORY)
             (d / "temp").mkdir()
             (d / "bin").mkdir()
+            (d / "existing").write_text("".join(json.dumps(c) + "\n" for c in existing))
             (d / "bin" / "gh").write_text(textwrap.dedent(f"""\
                 #!/bin/bash
+                # report.sh said's read of the PR's comments, before it posts.
+                case " $* " in *" --paginate "*) cat {d}/existing; exit 0 ;; esac
                 n=$(( $(wc -l < {d}/calls) ))
                 echo "${{*/body=*/body}}" >> {d}/calls
                 for a in "$@"; do
@@ -1258,7 +1262,7 @@ class ReportComment(unittest.TestCase):
         failed = {**self.ANSWER, "status": "failed", "reason": "The review asks for no change @cd."}
         r, calls, bodies = self.run_step("failed", failed)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(calls, [f"{self.POST} -f body", self.UNLABEL])
+        self.assertEqual(calls, [f"{self.POST} -F body", self.UNLABEL])
         self.assertEqual(bodies[0], "**The revision made no change.** The review asks for no change @\u200bcd. "
                                     f"<sub>factory revise · [run]({RUN_URL})</sub>")
         comment = "<!-- factory-revise: 2 -->\n\n**Revision 2 of 3:** Renamed it.\n"
@@ -1267,6 +1271,16 @@ class ReportComment(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(calls, [f"{self.POST} -F body", self.UNLABEL])
         self.assertEqual(bodies[0], comment)
+        # A re-run of the job finds the revision comment an earlier attempt posted: it isn't posted again, so its
+        # factory-revise marker counts once toward the limit. Another user's copy of it doesn't count.
+        app = json.loads((FACTORY / "factory.json").read_text())["app"]["user_id"]
+        r, calls, _ = self.run_step("done", self.ANSWER, bundle="yes", comment=base64.b64encode(comment.encode()).decode(),
+                                    existing=[{"id": 1, "user": {"id": app}, "body": comment}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, [self.UNLABEL])
+        r, calls, _ = self.run_step("done", self.ANSWER, bundle="yes", comment=base64.b64encode(comment.encode()).decode(),
+                                    existing=[{"id": 1, "user": {"id": app + 1}, "body": comment}])
+        self.assertEqual(calls, [f"{self.POST} -F body", self.UNLABEL])
 
     def test_no_commits_for_any_other_status_posts_nothing(self):
         for status in ("escalated", "awaiting-approval"):

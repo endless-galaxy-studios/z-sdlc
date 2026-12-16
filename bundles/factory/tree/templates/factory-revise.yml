@@ -821,10 +821,14 @@ jobs:
             reason=$(printf '%s' "$RESULT" | jq -r '.reason | gsub("<!--"; "&lt;!--") | gsub("@(?=[A-Za-z0-9])"; "@\u200b") | gsub("#(?=[0-9])"; "#\u200b")')
             # With the run's knowledge record (knowledge_record.py), when there is one.
             k=$(python3 -I .github/factory/knowledge_record.py render --room "${#reason}" || true) nl=$'\n'
-            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="**The revision made no change.** $reason${k:+$nl$k$nl$nl} <sub>factory revise · [run]($RUN_URL)</sub>" > /dev/null
+            printf '%s' "**The revision made no change.** $reason${k:+$nl$k$nl$nl} <sub>factory revise · [run]($RUN_URL)</sub>" > comment.md
+            .github/factory/report.sh said "$PR" comment.md \
+              || gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
           elif [ "$BUNDLE" = yes ]; then
             printf '%s' "$COMMENT" | base64 -d > comment.md
-            gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+            # Once: its factory-revise marker counts toward the revision limit (report.sh said).
+            .github/factory/report.sh said "$PR" comment.md \
+              || gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
           elif [ "$STATUS" = done ]; then
             # done with no commit (agent_job.sh bundle's 'done?'): the review asked a question, or for what's already
             # true, and this is the answer. No factory-revise marker, so it isn't counted toward the revision limit.
@@ -850,7 +854,8 @@ jobs:
               >> "$RUNNER_TEMP/answer.md" || true
             printf '\n<sub>factory revise · [run](%s) · no commit: not counted toward the revision limit</sub>\n' "$RUN_URL" \
               >> "$RUNNER_TEMP/answer.md"
-            gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@"$RUNNER_TEMP/answer.md" > /dev/null
+            .github/factory/report.sh said "$PR" "$RUNNER_TEMP/answer.md" \
+              || gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@"$RUNNER_TEMP/answer.md" > /dev/null
           else
             echo "::error::status $STATUS with no commits to publish"; exit 1
           fi

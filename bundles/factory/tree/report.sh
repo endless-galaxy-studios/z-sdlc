@@ -17,7 +17,16 @@
 #                  continued execution's question on the PR still waits for CD's answer.
 #   properties     print the property labels, one a line: the labels that aren't states, which every state
 #                  change keeps (split_parts.py reads them here)
-# Environment: ISSUE_NUMBER; GH_TOKEN and GH_REPO for labels.
+#   said <n> <file>
+#                  exit 0 when the App already posted <file> on issue or PR <n>: a comment of its whose body is
+#                  the file's (line endings and trailing space aside). A re-run of a writer job keeps its run's ID,
+#                  which the comment's footer links, so an earlier attempt's comment is this one, and the job goes
+#                  on without posting it again: `report.sh said "$n" comment.md || gh issue comment "$n" -F
+#                  comment.md`. Not said, or the comments can't be read: exit non-zero, and the caller posts.
+#                  Another of the run's comments (a failure report, a reservation) is another body, and a re-run
+#                  of the agent that says something else is news: both post.
+# Environment: ISSUE_NUMBER; GH_TOKEN and GH_REPO for labels, and for said (a token that reads the item's
+# comments: the one that posts).
 # Tested in CI by tests/test_report.py.
 set -euo pipefail
 
@@ -72,8 +81,26 @@ case "$cmd" in
     printf '%s\n' "${PROPERTIES[@]}"
     ;;
 
+  said)
+    number=$1 file=$2
+    [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "::error::report.sh said: not an issue or PR number: $number"; exit 2; }
+    app=$(jq -r .app.user_id "$here/factory.json")
+    [[ $app =~ ^[0-9]+$ ]] || { echo "::error::factory.json has no app.user_id"; exit 2; }
+    # Read whole before matching: a reader that stops at the first match would cut gh off mid-page.
+    comments=$(gh api "repos/$GH_REPO/issues/$number/comments" --paginate --jq '.[]') \
+      || { echo "::warning::#$number's comments couldn't be read, so this posts without checking for an earlier attempt's"; exit 1; }
+    if jq -n -e --argjson app "$app" --rawfile want "$file" '
+         def norm: gsub("\r"; "") | sub("\\s+\\z"; "");
+         ($want | norm) as $want | any(inputs; .user.id == $app and ((.body // "") | norm) == $want)' \
+         <<< "$comments" > /dev/null; then
+      echo "Already on #$number: an earlier attempt of this run posted it, so it isn't posted again."
+      exit 0
+    fi
+    exit 1
+    ;;
+
   *)
-    echo "usage: report.sh check|labels|properties ..." >&2
+    echo "usage: report.sh check|labels|pr-labels|properties|said ..." >&2
     exit 2
     ;;
 esac

@@ -224,6 +224,132 @@ class Wiring(unittest.TestCase):
         # agent_job.sh freeze copies every *.py beside it to $CHECKS, where the installed command runs it from.
         self.assertIn('install -m 644 "$here"/*.py', (FACTORY / "agent_job.sh").read_text())
         self.assertTrue((FACTORY / "pause_hook.py").is_file())
+        self.assertTrue((FACTORY / "pause_check.py").is_file())
+
+
+class SmokeProbe(unittest.TestCase):
+    """factory-smoke's implement-tools job installs the hook as implement does, in implement's container, and runs it as
+    Claude Code would (pause_check.py): refused while the pause file is there, allowed when it isn't."""
+
+    def jobs(self, workflow):
+        return yaml.safe_load((FACTORY.parent / "workflows" / workflow).read_text())["jobs"]
+
+    def test_the_probe_installs_the_hook_with_implements_own_command_line(self):
+        implement = yaml.safe_load((FACTORY.parent / "workflows" / "factory-implement.yml").read_text())
+        stage = implement["jobs"]["implement"]
+        job = self.jobs("factory-smoke.yml")["implement-tools"]
+        names = [s.get("name") or s.get("uses", "") for s in job["steps"]]
+        install = job["steps"][names.index("Install the stop hook")]
+        theirs = next(s for s in stage["steps"] if s.get("name") == "Install the stop hook")
+        self.assertEqual(install["run"], theirs["run"])
+        self.assertEqual(install["env"]["AGENT_MINUTES"], implement["env"]["AGENT_MINUTES"])
+        for key in ("runs-on", "container"):
+            self.assertEqual(job[key], stage[key], key)
+        self.assertIn("agent_job.sh freeze implement-sandbox.settings.json",
+                      job["steps"][names.index("Freeze the checker; start the test services; install dependencies")]["run"])
+        # After every agent step, so none of them runs under it; then the probe, on the file it wrote.
+        agents = [i for i, s in enumerate(job["steps"]) if "claude-code-action" in s.get("uses", "")]
+        hook, probe = names.index("Install the stop hook"), names.index("Probe the stop hook")
+        self.assertLess(max(agents), hook)
+        self.assertEqual(probe, hook + 1)
+        self.assertIn('/usr/local/bin/python3 -I "$CHECKS/pause_check.py" /etc/claude-code/managed-settings.json',
+                      job["steps"][probe]["run"])
+        for i in (hook, probe):
+            self.assertEqual(job["steps"][i]["if"], "!cancelled()")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.settings = self.root / "etc" / "claude-code" / "managed-settings.json"
+        self.pause, self.start = self.root / "w" / ".factory" / "pause", self.root / "agent-start"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install(self):
+        subprocess.run([sys.executable, "-I", str(FACTORY / "pause_hook.py"), "install", str(self.settings),
+                        "--pause", str(self.pause), "--start", str(self.start), "--minutes", "240", "--margin", "20"],
+                       check=True)
+
+    def write(self, settings):
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.write_text(json.dumps(settings))
+
+    def stand_in(self, code, matcher="*", managed_only=True):
+        """Managed settings whose hook runs `code` in Python, with the real hook's options."""
+        command = shlex.join([sys.executable, "-c", code, "--pause", str(self.pause), "--start", str(self.start),
+                              "--minutes", "240", "--margin", "20"])
+        self.write({"allowManagedHooksOnly": managed_only, "hooks": {"PreToolUse": [
+            {"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}})
+
+    def probe(self):
+        r = subprocess.run([sys.executable, "-I", str(FACTORY / "pause_check.py"), str(self.settings)],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    def errors(self, out):
+        return [line for line in out.splitlines() if line.startswith("::error::")]
+
+    def test_the_hook_as_installed_passes(self):
+        self.install()
+        code, out = self.probe()
+        self.assertEqual(code, 0, out)
+        self.assertIn("### Stop hook: passed", out)
+        for row in ("| no pause file: Bash | allowed | allowed |", "| paused: Bash | denied | denied: CD has paused",
+                    "| paused: a subagent's Bash | denied | denied: CD has paused", "| paused: git commit | allowed |",
+                    "| paused: the result | allowed |", "| pause lifted: Bash | allowed | allowed |",
+                    "| budget not spent: Bash | allowed |", "| budget spent: Bash | denied | denied: This run's time"):
+            self.assertIn(row, out)
+        self.assertEqual(self.errors(out), [])
+        # It leaves no pause file, start mark or .factory directory behind.
+        self.assertFalse(self.pause.exists() or self.start.exists() or self.pause.parent.exists())
+
+    def test_a_hook_that_never_refuses_fails(self):
+        self.stand_in("import sys; sys.stdin.read()")
+        code, out = self.probe()
+        self.assertEqual(code, 1)
+        self.assertIn("### Stop hook: FAILED", out)
+        errors = self.errors(out)
+        self.assertIn("::error::paused: Bash: expected denied, got allowed", errors)
+        self.assertIn("::error::budget spent: Bash: expected denied, got allowed", errors)
+        self.assertEqual(len(errors), 4, errors)
+
+    def test_a_hook_that_fails_lets_the_call_go_on_and_fails_the_probe(self):
+        self.stand_in("import sys; sys.exit('broken')")
+        code, out = self.probe()
+        self.assertEqual(code, 1)
+        self.assertIn("::error::no pause file: Bash: expected allowed, got exit 1 (Claude Code lets the call go on): "
+                      "'broken'", self.errors(out))
+
+    def test_a_hook_that_doesnt_reach_every_tool_or_lets_the_repositorys_hooks_run_fails(self):
+        self.install()
+        settings = json.loads(self.settings.read_text())
+        settings["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
+        settings["allowManagedHooksOnly"] = False
+        self.write(settings)
+        code, out = self.probe()
+        self.assertEqual(code, 1)
+        self.assertIn("::error::the managed settings don't set allowManagedHooksOnly, so the repository's own hooks "
+                      "would run", self.errors(out))
+        self.assertIn("::error::the PreToolUse hook matches 'Bash', not every tool ('*')", self.errors(out))
+
+    def test_no_managed_settings_or_no_hook_in_them_fails(self):
+        code, out = self.probe()
+        self.assertEqual(code, 1)
+        self.assertIn("can't read the managed settings", out)
+        self.write({"allowManagedHooksOnly": True, "hooks": {}})
+        code, out = self.probe()
+        self.assertEqual(code, 1)
+        self.assertIn("::error::the managed settings hold no single PreToolUse hook group", self.errors(out))
+
+    def test_a_pause_file_already_there_stops_the_probe_and_stays(self):
+        self.install()
+        self.pause.parent.mkdir(parents=True)
+        self.pause.touch()
+        code, out = self.probe()
+        self.assertEqual(code, 1)
+        self.assertIn(f"::error::already there before the probe: {self.pause}", out)
+        self.assertTrue(self.pause.exists())
 
 
 if __name__ == "__main__":

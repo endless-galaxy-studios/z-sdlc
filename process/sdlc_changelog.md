@@ -37,6 +37,38 @@ Each entry contains:
 
 ---
 
+## 2026-12-16: A re-run says its comment once, smoke probes the pause hook, and the replay takes the higher `Next ID` (the factory imported from the incubator, 9bbaac9..bd4f666)
+
+**Origin:** v4.0.0's follow-ups (CD, 2026-12-16: ship them all as v4.0.1), and a live run whose writer job, re-run
+after a failure that followed its comment (a label change or the gate run's request), said "Draft PR opened" twice
+for one PR (the incubator's #333).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - **A re-run of a writer job says its comment once (#333):** `report.sh said <n> <file>` exits 0 when the App
+     already posted that body on issue or PR n, and the caller skips its post. The body's footer links the run,
+     which a re-run keeps, so an earlier attempt's comment is the same body; the run's other comments (a failure
+     report, a reservation, a notice) and a re-run of the agent that says something else are other bodies and still
+     post, and comments that can't be read post as before. Checked before posting: implement's writer and
+     reproduce's report, plan's writer, triage's apply, revise's and revise-doc's posts, the gate's result and the
+     merge notice (`tests/test_said.py` runs each step twice). Plan's already-open notice gets the marker check
+     implement's has, and both read the comments whole before matching: implement's piped `gh` into `grep -q`
+     under `pipefail`, which read a long thread's match as none and posted the notice again.
+   - **Smoke probes the pause hook (#331):** `factory-smoke.yml`'s `implement-tools` job installs `factory:pause`'s
+     stop hook as implement does and runs it as Claude Code would before a tool call (`pause_check.py`). A test
+     shows the state/tier pairing in triage's result check refuses a null tier (`tests/test_triage_result.py`).
+   - **The replay takes the higher `Next ID` (#332):** `factory_branch.sh`'s `keep-both` driver, for the catalog,
+     keeps the higher of two moved `Next ID` lines.
+2. **`bundles/factory/seed/README.md`:** the rules it lists run to D7. The incubator's own README changed its file
+   table (#183, #333); the generic seed has none, so nothing else follows.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `bd4f666`.
+
+**Rationale:** a failed label change or dispatch, re-run, no longer repeats what the factory already said, and the
+two v4.0.0 follow-ups that `process/factory.md` already describes now ship with it.
+
+---
+
 ## 2026-12-16: A replayed run takes the higher of two moved `Next ID`s
 
 **Origin:** v4.0.0's follow-ups: when the default branch and a run both added a plan, both moved the catalog's `Next ID` line, and the writer's replay onto the default branch's tip was refused (incubator #220 left it to a person; fixed in incubator #332).

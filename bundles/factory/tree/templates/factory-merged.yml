@@ -111,7 +111,11 @@ jobs:
               notice="Plan approved (#$PR merged): execution started." ;;
           esac
           if [ -n "$notice" ]; then
-            GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "$notice <sub>factory advance · [run]($RUN_URL)</sub>"
+            # Once: a re-run of this job after a failed dispatch finds the notice it posted (report.sh said, with the
+            # App's token: this job's own can't read the issue).
+            printf '%s <sub>factory advance · [run](%s)</sub>' "$notice" "$RUN_URL" > notice.md
+            GH_TOKEN="$APP_TOKEN" .github/factory/report.sh said "$ISSUE" notice.md \
+              || GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" -F notice.md
             echo "$notice" >> "$GITHUB_STEP_SUMMARY"
           fi
           case $ROUTE in

@@ -201,8 +201,11 @@ jobs:
             # Said once, as a notice that only says something waits (never a reply's history cutoff), with what ends
             # the wait; the issue keeps the open PR's state (report.sh pr-labels), and nothing starts.
             marker=$(printf '<!-- factory-queued: {"v":1,"kind":"code","item":%s,"pr":%s,"run":%s} -->' "$ISSUE_NUMBER" "$CODE_PR" "$RUN_ID")
-            # Once: a re-run of this job after a failed label change finds the notice it posted.
-            if ! gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[].body' | grep -qF "$marker"; then
+            # Once: a re-run of this job after a failed label change finds the notice it posted. Read whole before
+            # matching (grep -q stopping early would cut gh off mid-page, which pipefail read as not found), and a read
+            # that fails posts.
+            if ! bodies=$(gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[].body') \
+               || ! grep -qF "$marker" <<< "$bodies"; then
               gh issue comment "$ISSUE_NUMBER" --body "$marker
           **This issue's code PR is already open in #$CODE_PR**, so this run starts nothing. **What ends the wait:** $CODE_WAYS <sub>factory implement · [run]($RUN_URL)</sub>"
             fi
@@ -1089,8 +1092,9 @@ jobs:
           # the comment has room for it, then the footer.
           python3 -I .github/factory/knowledge_record.py render --room "$(wc -c < comment.md)" >> comment.md || true
           printf '\n<sub>factory implement · [run](%s)</sub>\n' "$RUN_URL" >> comment.md
-          # Comment first: a needs-input label must never exist without its stage marker.
-          gh issue comment "$ISSUE_NUMBER" -F comment.md
+          # Comment first: a needs-input label must never exist without its stage marker. Once: a re-run of this job
+          # after a failed dispatch or label change finds the comment it posted, and goes on to them (report.sh said).
+          .github/factory/report.sh said "$ISSUE_NUMBER" comment.md || gh issue comment "$ISSUE_NUMBER" -F comment.md
           if [ "$status" = awaiting-approval ]; then
             # For the commit this job pushed: factory-gate.yml refuses it if the branch has moved since.
             # With this run's ID: its start caps the request's history cutoff on an item with no reply ledger yet, so a
@@ -1462,8 +1466,10 @@ jobs:
           NEXT: ${{ steps.check.outputs.next }}
         run: |
           set -euo pipefail
-          # Comment first: a needs-input label must never exist without its stage marker.
-          gh issue comment "$ISSUE_NUMBER" -F "$RUNNER_TEMP/out/comment.md"
+          # Comment first: a needs-input label must never exist without its stage marker. Once: a re-run of this job
+          # after a failed dispatch finds the comment it posted (report.sh said).
+          .github/factory/report.sh said "$ISSUE_NUMBER" "$RUNNER_TEMP/out/comment.md" \
+            || gh issue comment "$ISSUE_NUMBER" -F "$RUNNER_TEMP/out/comment.md"
           if [ "$NEXT" = needs-input ]; then
             # factory:needs-repro stays: CD's reply restarts the reproduce step (factory-resume.yml).
             .github/factory/report.sh labels factory:needs-input

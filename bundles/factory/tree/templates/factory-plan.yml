@@ -235,8 +235,13 @@ jobs:
           { read -r pr kind; read -r ways; } <<< "$found"
           # A notice that only says something waits (a factory-queued marker): never a reply's history cutoff.
           marker=$(printf '<!-- factory-queued: {"v":1,"kind":"planned","item":%s,"pr":%s,"run":%s} -->' "$ISSUE_NUMBER" "$pr" "$GITHUB_RUN_ID")
-          GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE_NUMBER" --body "$marker
+          # Once: a re-run of this job after a failed label change finds the notice it posted. Read whole before
+          # matching (grep -q stopping early would cut gh off mid-page), and a read that fails posts.
+          if ! bodies=$(GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[].body') \
+             || ! grep -qF "$marker" <<< "$bodies"; then
+            GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE_NUMBER" --body "$marker
           **The $kind for this issue is already open in #$pr**, waiting for your approval, so this run plans nothing. **What ends the wait:** $ways <sub>factory plan · [run]($RUN_URL)</sub>"
+          fi
           GH_TOKEN="$APP_TOKEN" .github/factory/report.sh labels ""
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "Planned nothing: #$ISSUE_NUMBER's $kind is open in #$pr" >> "$GITHUB_STEP_SUMMARY"
@@ -978,7 +983,8 @@ jobs:
           # the comment has room for it, then the footer.
           python3 -I .github/factory/knowledge_record.py render --room "$(wc -c < comment.md)" >> comment.md || true
           printf '\n<sub>factory plan · [run](%s)</sub>\n' "$RUN_URL" >> comment.md
-          gh issue comment "$ISSUE_NUMBER" -F comment.md
+          # Once: a re-run of this job after a failed label change finds the comment it posted (report.sh said).
+          .github/factory/report.sh said "$ISSUE_NUMBER" comment.md || gh issue comment "$ISSUE_NUMBER" -F comment.md
           case "$status" in
             awaiting-approval|escalated|split) new="" ;;
             needs-input|rescope) new=factory:needs-input ;;

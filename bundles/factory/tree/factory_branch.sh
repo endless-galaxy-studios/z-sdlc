@@ -59,16 +59,19 @@
 #                         cleanly (a conflict, or a commit the default branch already made), and the
 #                         checkout is left as it was. Where both sides only added lines at the same place in the
 #                         changelog or the catalog (each run's entry at the changelog's top, its row at the catalog's
-#                         end), the replay keeps both (keep-both): that is no conflict.
+#                         end), the replay keeps both (keep-both): that is no conflict. Nor is the catalog's Next ID
+#                         line when both moved it (both added a plan): it takes the higher ID.
 #   create <branch>       (writer job) push $RUNNER_TEMP/out/head as the new branch <branch> with GH_TOKEN; a
 #                         branch already at that head (the job re-run after its push) is left as it is, and
 #                         one anywhere else is another run's, refused
-#   keep-both <first> <base> <main> <replayed>
+#   keep-both <first> <base> <main> <replayed> [next-id]
 #                         (git's merge driver, set by onto's replay for the changelog and the catalog only) merge a
 #                         file the default branch (<main>) and a replayed commit both changed, from <base>: where
 #                         both only added lines at the same place, both are kept whole, <first>'s (main or replayed)
-#                         above; a line either side changed or removed there is a conflict (exit 1). The result is
-#                         written to <main>
+#                         above; a line either side changed or removed there is a conflict (exit 1). With next-id
+#                         (the catalog's): a Next ID line both changed, and nothing else beside it, takes the side
+#                         with the higher ID, its line as that side wrote it (`Next ID: **D24**` or
+#                         `**Next ID:** D24`; the default branch's on a tie). The result is written to <main>
 # check and switch run in an agent job before its agent, from the frozen copy in $CHECKS, check first.
 set -euo pipefail
 
@@ -101,8 +104,9 @@ fetch() {
 # Fails on a conflict, and on a commit that comes out empty (the default branch already made it).
 # Two runs that both add a changelog entry, or a catalog row, add them at the same place, which git calls a conflict.
 # keep-both merges those two files instead: the run's entry above the default branch's in the changelog (newest
-# first), its row after the default branch's in the catalog (in the order they merge). It is set on these
-# cherry-picks alone, through an attributes file beside the tree, so the repository's own merges are as they were.
+# first), its row after the default branch's in the catalog (in the order they merge), and in the catalog the higher of
+# two moved Next IDs (two plans). It is set on these cherry-picks alone, through an attributes file beside the tree,
+# so the repository's own merges are as they were.
 replay() {
   local tree=$1 attrs="${1%/*}/attributes" c
   printf '%s\n' "/ops/sdlc/process/sdlc_changelog.md merge=factory-newest-first" \
@@ -112,7 +116,7 @@ replay() {
       GIT_COMMITTER_DATE=$(g log -1 --date=raw --format=%cd "$c") \
       g -C "$tree" -c commit.gpgSign=false -c core.attributesFile="$attrs" \
         -c merge.factory-newest-first.driver="bash '$here/factory_branch.sh' keep-both replayed %O %A %B" \
-        -c merge.factory-appended.driver="bash '$here/factory_branch.sh' keep-both main %O %A %B" \
+        -c merge.factory-appended.driver="bash '$here/factory_branch.sh' keep-both main %O %A %B next-id" \
         cherry-pick --allow-empty "$c" >&2 || return 1
   done
   g -C "$tree" rev-parse HEAD
@@ -294,10 +298,24 @@ print(bad[0] if bad else "")' "$here" "$stage")
   keep-both)
     # git's diff3 merge leaves each place both sides changed whole, as one hunk, and its base part is empty where both
     # only added lines there. Its markers are 40 characters long, and a file with a line that starts like one is a
-    # conflict, so no line is misread as one.
+    # conflict, so no line is misread as one. With next-id (the catalog's), a hunk that is the Next ID line alone on
+    # all three sides, in any form the plan stage's claim reads, takes the side with the higher ID, its line as it is
+    # (the default branch's on a tie): each plan's ID is reserved before its agent starts, the highest of the catalog's
+    # Next ID, its rows and every earlier reservation plus one, so two plans never share one, and once both are in
+    # the catalog the next free ID is past the higher.
     python3 -I -c '
-import subprocess, sys
-first, base, main, replayed = sys.argv[1:]
+import re, subprocess, sys
+first, base, main, replayed, *mode = sys.argv[1:]
+if mode not in ([], ["next-id"]):
+    sys.exit("usage: keep-both <first> <base> <main> <replayed> [next-id]")
+# The claim step regex, on a whole line: only markup before and after the ID.
+NEXT_ID = re.compile(rb"[\s>*_-]*next id[*_]*:[*_\s]*d([0-9]+)[*_\s]*", re.I)
+
+def next_id(part):
+    """The ID a hunk part holds when it is a Next ID line alone, else None."""
+    found = len(part) == 1 and NEXT_ID.fullmatch(part[0])
+    return int(found.group(1)) if found else None
+
 size = 40
 marks = tuple(c * size for c in (b"<", b"|", b"=", b">"))
 for path in (base, main, replayed):
@@ -319,9 +337,13 @@ for line in merged.stdout.splitlines(keepends=True):
     elif line.startswith(marks[2]):
         side = "replayed"
     elif line.startswith(marks[3]):
-        if hunk["base"]:
+        ids = {side: next_id(part) for side, part in hunk.items()}
+        if not hunk["base"]:
+            out += hunk[first] + hunk["replayed" if first == "main" else "main"]
+        elif mode and None not in ids.values():
+            out += hunk["replayed" if ids["replayed"] > ids["main"] else "main"]
+        else:
             sys.exit(1)
-        out += hunk[first] + hunk["replayed" if first == "main" else "main"]
         hunk = None
     else:
         hunk[side].append(line)

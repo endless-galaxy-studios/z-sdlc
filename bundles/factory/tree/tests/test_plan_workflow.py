@@ -161,6 +161,17 @@ class PlanAlreadyOpen(OpenFixtures, unittest.TestCase):
         # Back to the state the open PR gives the issue: no state label left behind.
         self.assertIn(["issue", "edit", "7", "--remove-label", "factory:ready-to-plan"],
                       [w["call"] for w in writes if w.get("call", [])[:2] == ["issue", "edit"]])
+        # A re-run of the job (its label change failed) finds the notice and doesn't say it twice.
+        from test_starts import Steps, step
+        data = self.data([self.plan_pr()])
+        data["repos/o/r/issues/7/comments"].append({"id": 2, "user": {"type": "Bot", "id": self.APP},
+                                                    "body": comment[0][-1]})
+        again_results, _, again = Steps().run_steps(
+            data, {"ISSUE_NUMBER": "7"}, (step("factory-plan.yml", "Is the issue's plan already open"),
+                                          {"APP_TOKEN": "app", "ISSUE_NUMBER": "7", "GITHUB_RUN_ID": "991"}))
+        self.assertEqual([r.returncode for r in again_results], [0], [r.stdout + r.stderr for r in again_results])
+        self.assertFalse([w for w in again if w.get("call", [])[:2] == ["issue", "comment"]])
+        self.assertTrue([w for w in again if w.get("call", [])[:2] == ["issue", "edit"]])
         # And the run's jobs see it: the ID isn't reserved, and the planning job doesn't start (nor its failure report).
         plan = yaml.safe_load((WORKFLOWS / "factory-plan.yml").read_text())["jobs"]
         self.assertIn("needs.claim.outputs.open == ''", plan["plan"]["if"])

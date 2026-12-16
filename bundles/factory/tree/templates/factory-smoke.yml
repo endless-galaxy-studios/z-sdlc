@@ -11,8 +11,9 @@
 # server and never the sandbox, and that a tool off the entry's list is refused, for a planning and an
 # execution entry (when services.json lists an MCP service, or dispatched with mcp_probe). The browser-host
 # job proves the browser route from inside the implement stage's sandbox (when factory.json names a browser
-# host; D6), required before any stage gets it. Re-run after every action, image or tool-policy change, and
-# after any change to the browser host or the project's Playwright version.
+# host; D6), required before any stage gets it. The implement-tools job proves implement's tool policy and, with no
+# agent session, factory:pause's stop hook as installed (pause_check.py). Re-run after every action, image or
+# tool-policy change, and after any change to the browser host or the project's Playwright version.
 # The general and general-replies jobs prove the general tier's two kinds of runner the same way: isolation, the
 # tool policy and the credential scan (host/setup.sh TIER=general).
 name: factory-smoke
@@ -899,7 +900,8 @@ jobs:
   # process, outside the Bash sandbox, with the OAuth token in its environment: implement-tools.args'
   # deny rules must refuse writes to the system, the runner's directories, HOME and the agents'
   # configuration, while allowing the workspace. And what an implement run needs must work in the
-  # sandbox: committing, the test database over its Unix socket, the web toolchain.
+  # sandbox: committing, the test database over its Unix socket, the web toolchain. factory:pause's stop hook, installed
+  # as implement installs it, must refuse a tool call while the pause file is there and let it go on when it isn't.
   implement-tools:
     runs-on: [self-hosted, %{runners.strict}]
     permissions:
@@ -1112,6 +1114,32 @@ jobs:
           /usr/local/bin/python3 -I "$CHECKS/ceiling_check.py" "$EXEC" "${BASH_MAX_TIMEOUT_MS:-}" > "$CHECKS/ceiling.md" || bad=1
           cat "$CHECKS/ceiling.md" >> "$GITHUB_STEP_SUMMARY"
           grep '^::error::' "$CHECKS/ceiling.md" || true
+          exit $bad
+
+      # factory:pause's stop hook (pause_hook.py), installed as implement installs it before its agent: the same command
+      # line, into Claude Code's managed settings in this container. After the agent probes, so none of them runs
+      # under it, and even after a failed assertion: the hook is a separate fact worth having.
+      - name: Install the stop hook
+        if: "!cancelled()"
+        shell: bash
+        env:
+          AGENT_MINUTES: "%{limits.agent_minutes}"
+        run: |
+          /usr/local/bin/python3 -I "$CHECKS/pause_hook.py" install /etc/claude-code/managed-settings.json \
+            --pause "$GITHUB_WORKSPACE/.factory/pause" --start "$RUNNER_TEMP/agent-start" --minutes "$AGENT_MINUTES" --margin 20
+
+      # The hook read back from the managed settings and run as Claude Code runs it before a tool call (pause_check.py):
+      # refused while the pause file is there, a subagent's call too; git commit and the result still go on; allowed
+      # once the file is gone; refused once the time budget is spent. Not shown here, since it takes an agent session:
+      # that Claude Code loads the hook and the agent stops when refused.
+      - name: Probe the stop hook
+        if: "!cancelled()"
+        shell: bash
+        run: |
+          bad=0
+          /usr/local/bin/python3 -I "$CHECKS/pause_check.py" /etc/claude-code/managed-settings.json > "$CHECKS/pause.md" || bad=1
+          cat "$CHECKS/pause.md" >> "$GITHUB_STEP_SUMMARY"
+          grep '^::error::' "$CHECKS/pause.md" || true
           exit $bad
 
       # Checkout's post step runs git in this workspace; the agent could have left files in .git for it.

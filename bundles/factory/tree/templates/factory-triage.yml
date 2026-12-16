@@ -411,8 +411,10 @@ jobs:
             } > comment.md
           fi
 
-          # Comment first: a needs-input label must never exist without its stage marker.
-          gh issue comment "$ISSUE_NUMBER" -F comment.md
+          # Comment first: a needs-input label must never exist without its stage marker. Once: a re-run of this job
+          # after a failed label change finds the comment it posted (report.sh said); a re-run of the triage agent
+          # that decides otherwise posts its own.
+          .github/factory/report.sh said "$ISSUE_NUMBER" comment.md || gh issue comment "$ISSUE_NUMBER" -F comment.md
           # Then labels in one call: add the new state, drop every other factory:* state label
           # (including review-capped/escalated: only CD starts triage). factory:advisor is a property,
           # not a state: it follows this run's advisor decision. factory:follow-up and factory:go are

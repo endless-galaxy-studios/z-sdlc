@@ -641,7 +641,10 @@ jobs:
               -f body="**Gate $GATE: the runner's result doesn't answer this request**, so nothing was posted as its result and execution doesn't continue. Check the run and the host ledger. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
             exit 1
           fi
-          GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@result.md > /dev/null
+          # Once: a re-run of this job after a failed tracker update or dispatch finds the result it posted, from the
+          # same receipt (report.sh said); a new receipt (an error's re-run and approval) is a new result.
+          GH_TOKEN="$APP_TOKEN" .github/factory/report.sh said "$PR" result.md \
+            || GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@result.md > /dev/null
           echo "Gate $GATE: $status" >> "$GITHUB_STEP_SUMMARY"
           # The tracker: a done gate clears the stop, so the next segment can run. Only once, and only for the
           # gate execution is stopped at: a re-run of an older report must not restart anything.

@@ -470,14 +470,19 @@ class NewBranch(unittest.TestCase):
         self.agent_bundle = self.root / "agent.bundle"
         git("bundle", "create", "-q", str(self.agent_bundle), f"{self.base}..HEAD", cwd=agent)
 
-    def plan_run(self):
+    def plan_run(self, catalog=CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D5") + RUN_ROW + CATALOG_REST):
         """A plan run's commits, with a writer job to publish them: its changelog entry at the top, its catalog row
         at the end with Next ID past it, an edit of x and the plan; then its entry revised."""
-        self.agent(({CHANGELOG: LOG_TOP + entry("the run") + LOG_REST,
-                     CATALOG: CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D5") + RUN_ROW + CATALOG_REST,
+        self.agent(({CHANGELOG: LOG_TOP + entry("the run") + LOG_REST, CATALOG: catalog,
                      "docs/x.md": "x, planned\n", "docs/plan.md": "plan\n"}, "Plan D4\n\nRefs #9"),
                    ({CHANGELOG: LOG_TOP + entry("the run", "revised") + LOG_REST}, "Revise the changelog entry"))
         self.writer()
+
+    def reset_main(self):
+        """main back at the base, and no branch published yet, for the next case."""
+        git("push", "-q", "-f", str(self.remote), f"{self.base}:refs/heads/main", cwd=self.src)
+        git("checkout", "-q", "-B", "main", self.base, cwd=self.src)
+        git("update-ref", "-d", f"refs/heads/{self.BRANCH}", cwd=self.remote)
 
     def show(self, rev, path):
         return subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.ws, check=True, capture_output=True,
@@ -648,21 +653,60 @@ class NewBranch(unittest.TestCase):
         self.assertEqual(self.show(head, CATALOG),
                          CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D5") + parts + RUN_ROW + CATALOG_REST)
 
+    def test_a_replay_of_two_plans_takes_the_higher_next_id(self):
+        # Each plan's ID is reserved before its agent starts, the highest the catalog, its rows and earlier
+        # reservations know plus one, so main's plan and the run's took D4 and D5 between them, in either order, and
+        # the next free ID is past the higher. Both rows are kept, main's first.
+        def plan(n, issue):
+            return (CATALOG_TOP.replace("**Next ID:** D4", f"**Next ID:** D{n + 1}"),
+                    f"| [D{n}](https://github.com/o/r/issues/{issue}) | Plan {n} | Planned |\n")
+        for case, (main_id, run_id) in {"main's plan took the higher ID": (5, 4), "the run's took it": (4, 5)}.items():
+            with self.subTest(case):
+                self.reset_main()
+                main_top, main_row = plan(main_id, 8)
+                run_top, run_row = plan(run_id, 9)
+                tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n",
+                                      CATALOG: main_top + main_row + CATALOG_REST})
+                self.plan_run(run_top + run_row + CATALOG_REST)
+                r = self.onto()
+                self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+                pushed = self.guard_again(tip)
+                self.assertEqual(self.show(pushed, CATALOG), CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D6")
+                                 + main_row + run_row + CATALOG_REST)
+                self.assertEqual(self.commits(tip, pushed), self.commits(self.base, self.head))
+                self.assertEqual(self.run_script("create", self.BRANCH).returncode, 0)
+                # The writer job re-run after its push replays to the same commits, and finds its own branch.
+                self.writer()
+                r = self.onto()
+                self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+                self.assertEqual(self.guard_again(tip), pushed)
+
+    def test_a_next_id_only_main_moved_is_mains(self):
+        # main's plan took D4; the run added a split part's row and left Next ID as it was.
+        mains, part = "| [D4](https://github.com/o/r/issues/8) | Four | Planned |\n", "| D3a | Three, part a | Planned |\n"
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n",
+                              CATALOG: CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D5") + mains + CATALOG_REST})
+        self.plan_run(CATALOG_TOP + part + CATALOG_REST)
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+        self.assertEqual(self.show(self.guard_again(tip), CATALOG),
+                         CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D5") + mains + part + CATALOG_REST)
+
     def test_a_conflict_keep_both_cannot_settle_is_refused(self):
         mains = LOG_TOP + entry("main's fix") + LOG_REST
         cases = {
             "main rewrote the changelog line below the run's entry":
                 {CHANGELOG: LOG_TOP + LOG_REST.replace("an older entry", "an older entry, retitled")},
-            # Two plans: the limit of keep-both, which keeps both only where both only added.
-            "both moved the catalog's Next ID":
-                {CATALOG: CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D6")
+            # Two plans, and main also changed the row the run's follows: the higher Next ID settles only that line.
+            "both moved the catalog's Next ID, and main changed the row above the run's":
+                {CATALOG: CATALOG_TOP.replace("**Next ID:** D4", "**Next ID:** D6").replace("Three | In progress",
+                                                                                           "Three | Complete")
                  + "| [D5](https://github.com/o/r/issues/8) | Five | Planned |\n" + CATALOG_REST},
             "another file both changed, the changelog's entries aside": {CHANGELOG: mains, "docs/x.md": "x, elsewhere\n"},
         }
         for case, files in cases.items():
             with self.subTest(case):
-                git("push", "-q", "-f", str(self.remote), f"{self.base}:refs/heads/main", cwd=self.src)
-                git("checkout", "-q", "-B", "main", self.base, cwd=self.src)
+                self.reset_main()
                 self.move_main({self.WORKFLOW: "on: [push, pull_request]\n", **files})
                 self.plan_run()
                 r = self.onto()
@@ -689,6 +733,71 @@ class NewBranch(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(git("diff", "--name-only", "--diff-filter=U", cwd=self.ws, env=self.env), CHANGELOG)
+
+
+class KeepBoth(unittest.TestCase):
+    """keep-both on its own, as git runs it on three files, the result in main's: with next-id, as on the catalog."""
+
+    def merge(self, base, main, replayed, *mode):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [pathlib.Path(tmp) / name for name in ("base", "main", "replayed")]
+            for path, text in zip(paths, (base, main, replayed)):
+                path.write_text(text)
+            r = subprocess.run(["bash", str(SCRIPT), "keep-both", "main", *map(str, paths), *mode], cwd=tmp,
+                               capture_output=True, text=True)
+            return r.returncode, paths[1].read_text()
+
+    @staticmethod
+    def catalog(next_id, *rows):
+        """The catalog with this Next ID line and these rows added to the active table's end."""
+        return ("# Project Deliverable Catalog\n\n" + next_id + "\n\n## Active Deliverables\n\n| ID | Name |\n"
+                "|----|------|\n| D21 | Old |\n" + "".join(f"| D{n} | Plan {n} |\n" for n in rows)
+                + "\n## Completed Deliverables\n")
+
+    def test_two_moved_next_ids_take_the_higher_in_either_order(self):
+        # Main's plan and the run's took D22 and D23 between them: Next ID D23 against D24.
+        for form in ("Next ID: **D{}**", "**Next ID:** D{}"):
+            for main_id, run_id in ((23, 22), (22, 23)):
+                with self.subTest(form=form, main=main_id, run=run_id):
+                    self.assertEqual(self.merge(self.catalog(form.format(22)),
+                                                self.catalog(form.format(main_id + 1), main_id),
+                                                self.catalog(form.format(run_id + 1), run_id), "next-id"),
+                                     (0, self.catalog(form.format(24), main_id, run_id)))
+
+    def test_ids_compare_as_numbers_and_a_tie_keeps_mains_line(self):
+        cases = {"D9 against D10": ("Next ID: **D8**", "Next ID: **D10**", "Next ID: **D9**", "Next ID: **D10**"),
+                 "D10 against D9": ("Next ID: **D8**", "Next ID: **D9**", "Next ID: **D10**", "Next ID: **D10**"),
+                 "one ID written two ways": ("**Next ID:** D8", "**Next ID:** D9", "Next ID: **D9**", "**Next ID:** D9")}
+        for case, (base, main, run, merged) in cases.items():
+            with self.subTest(case):
+                self.assertEqual(self.merge(self.catalog(base), self.catalog(main, 8), self.catalog(run, "8a"),
+                                            "next-id"), (0, self.catalog(merged, 8, "8a")))
+
+    def test_a_next_id_one_side_moved_is_that_sides(self):
+        # One side's plan took D22; the other added a split part's row and left Next ID as it was.
+        moved, part = self.catalog("Next ID: **D23**", 22), self.catalog("Next ID: **D22**", "21a")
+        base = self.catalog("Next ID: **D22**")
+        self.assertEqual(self.merge(base, moved, part, "next-id"), (0, self.catalog("Next ID: **D23**", 22, "21a")))
+        self.assertEqual(self.merge(base, part, moved, "next-id"), (0, self.catalog("Next ID: **D23**", "21a", 22)))
+
+    def test_anything_else_both_changed_is_still_a_conflict(self):
+        base, main = self.catalog("Next ID: **D22**"), self.catalog("Next ID: **D24**", 23)
+        run = self.catalog("Next ID: **D23**", 22)
+        def see(text):
+            return text.replace("Next ID", "See Next ID")
+        cases = {
+            "a row both changed, beside two moved Next IDs":
+                (base, main.replace("| D21 | Old |", "| D21 | Done |"), run.replace("| D21 | Old |", "| D21 | Closed |"),
+                 "next-id"),
+            "a Next ID line with more on it":
+                (base, self.catalog("Next ID: **D24** (D23 reserved)", 23), run, "next-id"),
+            "a line that only mentions Next ID": (see(base), see(main), see(run), "next-id"),
+            # The changelog's merge has no Next ID to settle.
+            "without next-id": (base, main, run),
+        }
+        for case, (b, m, r, *mode) in cases.items():
+            with self.subTest(case):
+                self.assertEqual(self.merge(b, m, r, *mode), (1, m))
 
 
 class Usage(FactoryBranch):
