@@ -377,6 +377,35 @@ class ImportFactory(unittest.TestCase):
         self.run_it("--to-incubator")
         self.assertEqual((self.inc / "ops/sdlc" / PROCESS).read_text(), "rules, revised\n")
 
+    def test_to_incubator_adds_a_new_bundle_skill(self):
+        # A skill z-sdlc added to the bundle, which the incubator has never had.
+        self.run_it("--apply")
+        new = "skills/sdlc-reply/SKILL.md"
+        manifest = json.loads((self.z / "skeleton/manifest.json").read_text())
+        manifest["bundles"]["factory"]["skills"].append(new)
+        self.put(self.z, "skeleton/manifest.json", json.dumps(manifest))
+        self.put(self.z, new, "reply text\n")
+        code, out = self.run_it()
+        self.assertEqual(code, 1, out)  # something for a person: copy it to the incubator
+        self.assertIn(f".claude/{new}: the incubator has no copy of z-sdlc's {new}; copy it into the incubator", out)
+        code, out = self.run_it("--to-incubator")
+        self.assertIn(f"added    .claude/{new}", out)
+        self.assertEqual((self.inc / ".claude" / new).read_text(), "reply text\n")
+        self.commit("the new skill")
+        code, out = self.run_it()
+        self.assertNotIn("sdlc-reply", out)
+
+    def test_a_mirror_the_incubator_removed_is_flagged_not_recreated(self):
+        self.run_it("--apply")
+        git(self.inc, "rm", "-q", ".claude/" + SKILL)
+        self.commit("the incubator drops the skill")
+        code, out = self.run_it()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f".claude/{SKILL}: the incubator removed its copy of z-sdlc's {SKILL} since the last import", out)
+        self.assertNotIn("has no copy", out)
+        code, out = self.run_it("--to-incubator")
+        self.assertFalse((self.inc / ".claude" / SKILL).exists())
+
     def test_only_committed_work_is_imported(self):
         self.put(self.inc, ".github/factory/guard.py", "x = 99\n")  # not committed
         code, out = self.run_it("--apply")

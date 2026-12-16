@@ -417,7 +417,22 @@ class Import:
             try:
                 copy = self.blob(self.commit, theirs)
             except Stop:
-                self.needs.append((NOTE, f"{theirs}: the incubator has no copy of z-sdlc's {ours}"))
+                had = False
+                if self.last:
+                    try:
+                        self.blob(self.last, theirs)
+                        had = True
+                    except Stop:
+                        pass
+                if had:  # the incubator removed or moved its copy: a change to bring here, never to undo
+                    self.needs.append((FIX, f"{theirs}: the incubator removed its copy of z-sdlc's {ours} since "
+                                            "the last import; remove or move it in z-sdlc too, or restore it "
+                                            "there"))
+                    continue
+                # A skill or doc z-sdlc added (a new bundle skill): the incubator takes it like a newer copy.
+                self.newer_mirrors.append((ours, theirs, "added"))
+                self.needs.append((NOTE, f"{theirs}: the incubator has no copy of z-sdlc's {ours}; copy it into the "
+                                         "incubator (--to-incubator)"))
                 continue
             if copy == (self.root / ours).read_bytes():
                 continue
@@ -433,7 +448,7 @@ class Import:
                 self.needs.append((FIX, f"{theirs}: the incubator changed its copy of z-sdlc's {ours} since the "
                                         "last import; port the change into z-sdlc, then copy it back"))
             else:
-                self.newer_mirrors.append((ours, theirs))
+                self.newer_mirrors.append((ours, theirs, "changed"))
                 self.needs.append((NOTE, f"{theirs}: z-sdlc's {ours} is newer; copy it into the incubator "
                                          "(--to-incubator)"))
 
@@ -493,7 +508,7 @@ class Import:
         """Write z-sdlc's own changes (bundle code it's ahead on, newer skills and process docs) into the
         incubator's working tree, for a person to commit there with the incubator's CI."""
         writes = [(f"{self.source}/{rel}", how, self.tree_dir / rel) for rel, how in self.ahead]
-        writes += [(theirs, "changed", self.root / ours) for ours, theirs in self.newer_mirrors]
+        writes += [(theirs, how, self.root / ours) for ours, theirs, how in self.newer_mirrors]
         if not writes:
             print("\nNothing for the incubator: it has every z-sdlc change.")
             return

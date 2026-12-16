@@ -48,6 +48,7 @@ It reads the incubator at a commit (`--commit`, default `HEAD`), never its worki
 
 - **[fix first] A setting a JSON seed has in the incubator but not in the bundle** (for example `smoke.echo_host` in `factory.json`): add it to the bundle's seed with Endless Galaxy's shared default. A project installing the bundle without it fails to render.
 - **[fix first] The incubator changed its copy of z-sdlc's text:** port the change into z-sdlc (with a z-sdlc changelog entry), then copy it back.
+- **[fix first] The incubator removed its copy of z-sdlc's text:** a skill or doc it had at the last import is gone (removed or moved). Make the same change in z-sdlc, or restore the copy in the incubator; `--to-incubator` never recreates it.
 - **[check, then --accept] A conflict:** bundle code changed in both the incubator and z-sdlc since the last import. Merge z-sdlc's change into the incubator's file and commit it there; then `--apply --accept` takes the incubator's.
 - **[check, then --accept] A text seed the incubator changed since the last import:** decide whether the bundle's generic version needs the same change.
 - **[check, then --accept] Incubator-specific text added to bundle code:** a path, host or name only the incubator has. Make the code read it from `factory.json` (or the project's own file) in the incubator, then import again; accept it only when the text is right for every project.
@@ -67,7 +68,7 @@ It writes the bundle code and records the commit in `import.json`, and later rep
 python3 .claude/skills/zsdlc-import-factory/scripts/import_factory.py --to-incubator
 ```
 
-It writes what z-sdlc is ahead on (bundle code, skills, `process/factory.md`) into the incubator's working tree, at the commit you imported, and refuses if the incubator has uncommitted changes in those files. Commit them in the incubator with its changelog entry and let its CI pass; the next report shows them in sync. Then record that commit with `--apply --commit <it>` (nothing is copied; `last_import` moves to it). Until then, the next z-sdlc change to a handed-back file reads as changed on both sides, a conflict, and the proof installs the incubator's copy without it.
+It writes what z-sdlc is ahead on (bundle code, skills, `process/factory.md`, and a skill the bundle gained that the incubator has no copy of yet) into the incubator's working tree, at the commit you imported, and refuses if the incubator has uncommitted changes in those files. Commit them in the incubator with its changelog entry and let its CI pass; the next report shows them in sync. Then record that commit with `--apply --commit <it>` (nothing is copied; `last_import` moves to it). Until then, the next z-sdlc change to a handed-back file reads as changed on both sides, a conflict, and the proof installs the incubator's copy without it.
 
 ### 4. Prove
 
