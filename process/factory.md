@@ -694,8 +694,10 @@ so a re-run after the push replays them to the same commits and finds its own br
 again there, before the push.
 - **Both sides adding at the same place is no conflict.** The run's changelog entry goes above the default branch's
   new one, and its catalog row after the default branch's new row.
-- **Anything else that doesn't replay cleanly stops the publish:** a line both sides changed (the catalog's
-  `Next ID`, when both added a plan), or a commit the default branch already made. The failure comment says the
+- **Nor is the catalog's `Next ID` when both moved it** (both added a plan): it takes the higher ID. Each plan's ID is
+  reserved before its agent starts, so two plans never share one, and the next free ID is past the higher.
+- **Anything else that doesn't replay cleanly stops the publish:** any other line both sides changed, or a commit the
+  default branch already made. The failure comment says the
   default branch changed what the run touched, the commits are in the run's bundle artifact (`implement-bundle` or
   `plan-bundle`), and a re-run starts the agent again from the default branch.
 

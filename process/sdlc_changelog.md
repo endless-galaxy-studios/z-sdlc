@@ -37,6 +37,20 @@ Each entry contains:
 
 ---
 
+## 2026-12-16: A replayed run takes the higher of two moved `Next ID`s
+
+**Origin:** v4.0.0's follow-ups: when the default branch and a run both added a plan, both moved the catalog's `Next ID` line, and the writer's replay onto the default branch's tip was refused (incubator #220 left it to a person; fixed in incubator #332).
+
+**What happened:** the replay's merge driver for the catalog kept both sides' appended rows, but treated a line both sides changed as a conflict, and `Next ID` is such a line whenever two plans land.
+
+**Changes made:**
+
+1. **`process/factory.md` § Publishing on a newer default branch:** the catalog's `Next ID`, when both sides moved it, takes the higher ID, which is safe because each plan's ID is reserved before its agent starts; any other line both sides changed still stops the publish.
+
+**Rationale:** two plans published close together no longer need a person to finish the second one's publish.
+
+---
+
 ## 2026-12-16: Smoke probes the pause hook
 
 **Origin:** v4.0.0's follow-ups: smoke had no probe for `factory:pause`'s stop hook, the managed-settings hook that refuses an implement agent's next tool call while the issue is paused (incubator #331).
