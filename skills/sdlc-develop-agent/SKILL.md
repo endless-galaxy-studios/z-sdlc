@@ -43,6 +43,12 @@ Create new domain agents or enrich existing ones with patterns from external sou
 - **Failed dispatch:** if `sdlc-reviewer` returns without actionable results, re-dispatch with refined context — do not skip the review step.
 - **Session scope:** this rule stays active for the entire session.
 
+Both modes' dispatches name the agent's knowledge: `sdlc-reviewer` at CREATE's and ENRICH's quality gates, and ENRICH's workers.
+
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 ---
 
 ## CREATE Mode

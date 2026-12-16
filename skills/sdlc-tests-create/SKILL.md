@@ -127,6 +127,12 @@ Coverage Map — {N} functions inventoried, {M} gaps identified ({K} critical)
 
 **Dispatch ALL relevant domain agents to audit the coverage map.** The SDET knows testing patterns but doesn't have deep domain knowledge of (for example) webhook lifecycle, subscription state machines, or recovery flows. Domain experts catch gaps the SDET would miss. Each agent's perspective matters — do not subset. Read `[sdlc-root]/knowledge/architecture/agent-orchestration-patterns.yaml` for AOP2 (decompose by concern for review work) and AOP5 (group sizing).
 
+Every dispatch in this skill, the gap analysts' here and the SDET's in Step 3, names the agent's knowledge:
+
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 ### Which agents to dispatch
 
 Use `[sdlc-root]/process/agent-selection.yaml` to identify which agents to dispatch. For lenses, see `[sdlc-root]/process/review-lenses.md` — test gap analysis uses the **coverage**, **security at boundaries**, **contract safety**, **performance**, **data integrity**, and **standard** lenses (not overengineering or type safety — those are review-only).

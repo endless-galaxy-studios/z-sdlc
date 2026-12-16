@@ -11,10 +11,10 @@ The description of a pull request that asks CD to approve agent-written work. Wr
 
 The rules for anything CD reads come first: `[sdlc-root]/process/writing-for-cd.md`. Lead with what CD needs, use plain language, say each thing once, show evidence over claims, say where you're unsure, don't invent, and avoid stock phrasing. On top of those, a PR:
 
-- **Tells CD, for sure:** the original problem, what changes for users, what CD is approving, what's tackled and what's left out, the risk, and how it will be (or was) verified.
+- **Tells CD, for sure:** the original problem, what changes for users, what CD is approving, what's tackled and what's left out, the risk, and how it will be (or was) verified. A code PR says first, in one paragraph, what the whole change is, and shows what wasn't verified before what was.
 - **Uses code names only where they help CD find or check something:** How it works, Learn the change, verification evidence and findings.
 - **Keeps the fixed order and headings.** The sections below, in this order. Omit a section only where it says so, and add none. Detail that doesn't fit goes in the agent record or stays in the plan.
-- **Fits about 450 words above the agent record** for a plan PR (about 550 for a plan's brief from an interactive run), about 500 for a code PR, with each section's share given below. If the change won't fit, it is probably too big for one PR. A PR has one purpose you can state in a sentence.
+- **Fits about 450 words above the agent record** for a plan PR (about 550 for a plan's brief from an interactive run), about 650 for a code PR, with each section's share given below. If the change won't fit, it is probably too big for one PR. A PR has one purpose you can state in a sentence.
 - **Gives each section one job.** The problem describes today; What changes for users describes afterwards; What you're approving names the choices; Scope names the boundaries; How it works explains the flow; Learn the change explains files and terms.
 - **Puts the approach here and lines in code.** How it works explains the approach and how the pieces fit. Why a particular line exists goes in a comment beside it.
 - **Leaves an empty list empty.** No Deferred, Deviations or Concepts is fine.
@@ -84,14 +84,23 @@ Review rounds and open minor findings, FACTS scores, models and cost, deferred n
 
 ## Code PR
 
-The same skeleton, with these changes:
+The same skeleton, with these changes. Together they walk CD through the change in plain words: what it is, what changes for people and underneath, and how far it was verified.
 
+- **The summary** [≤80] opens the description, before The problem, with no heading: the whole change in one plain paragraph, for someone who hasn't read the issue. What was wrong, what this does about it, and what it means for the people the product serves.
+- **What changes for users** [≤50] lists each visible change as a card, most important first: `**title** (major): what changes, and why.` **Major** marks a change CD must know about to approve; the rest are **minor**. Or: Nothing visible.
+- **Under the hood** [≤50] follows What changes for users: cards of the same shape for what no user sees but a reviewer should know (a new table, a changed contract, a moved boundary). Omit it when there are none.
 - **What you're approving** names the behavior being merged. A decision needs a rejected alternative only where one was weighed.
 - **Deviations from the approved plan** [≤30] follows What you're approving: what changed from the plan, and why. Omit it for a direct fix with no plan.
 - **Scope integrity** [≤20] follows Scope: "No tests or CI checks weakened; touched only the planned files", or each exception with its reason.
-- **How it was verified** [≤50] replaces How it will be verified. Results, not intent: the commands and their outcome, test counts, CI status, screenshots or video for a UI change, and any check that couldn't run.
+- **How it was verified** [≤70] replaces How it will be verified. Results, not intent. It opens with the count by state ("7 verified, 1 needs a look, 1 not tested"), then lists the gaps first, one line per check:
+  - **Failed:** a check that ran and didn't pass, and what that means for the change.
+  - **Needs a look:** something the plan or issue asked for that wasn't measured, and what CD should check.
+  - **Not tested:** a check that couldn't run, why, and what covers it instead.
+  - **Verified:** a command or check and its outcome, with counts: tests, CI status, screenshots or video for a UI change. For a bug fix, the new test failing before the fix and passing after, or why none could fail first.
+- **How it works** ends with a **Where it fits** line when the change passes through more than one place: the modules in the order data flows, each marked (new) or (changed) when it is.
 - **Files, in reading order** name files in the diff.
-- **In a software factory PR,** the factory adds Where to look above the author's Review focus: the changed files the project's review rules flag. The Risk line leads with the rules' tier when it's above the author's rating (`[sdlc-root]/process/factory.md` § Where to look). The author's own Review focus and rating don't change: the author doesn't see the rules' results.
+- **In a software factory PR,** the factory adds Where to look above the author's Review focus: the changed files the project's review rules flag. The Risk line leads with the rules' tier when it's above the author's rating (`[sdlc-root]/process/factory.md` § Where to look). After it, Overlaps open PRs: the other open PRs that change the same files, and whether each would merge (`[sdlc-root]/process/factory.md` § Overlaps open PRs). The author's own Review focus and rating don't change: the author doesn't see the rules' results. An overlap the author found with another open PR goes in their own Review focus, by the PR's number.
+- **Every software factory PR** (code, plan or spec) also carries a dropdown after its agent record: the knowledge files the agents of the run that wrote it opened, against what was mapped to them and what their dispatch named (`[sdlc-root]/process/factory.md` § The knowledge record). The factory builds it from the runtime's record of the run; the author writes nothing for it.
 
 ## Example: Plan PR
 
@@ -143,6 +152,20 @@ One shared set of parsers reads each filter, trims spaces, checks it against a f
 The sections that differ, for the same change after execution. The values are illustrative:
 
 ```markdown
+The orders API ignored filter values it didn't recognize, so a typo such as `?in_stock=ture` showed customers products nobody can order. Every filter the issue lists now checks its value and answers a bad one with a 400 error naming the allowed values. The web app sends only valid values, so its screens don't change.
+
+## The problem
+...
+
+## What changes for users
+- **Bad filter values fail** (major): A bad filter value returns a 400 error naming the filter and its allowed values, so a typo no longer returns other data.
+
+## Under the hood
+- **One set of parsers** (minor): Every view reads its filters through `query_params.py`, which replaces two lists of valid values that had drifted apart.
+
+## What you're approving
+...
+
 ## Deviations from the approved plan
 - None.
 
@@ -150,8 +173,15 @@ The sections that differ, for the same change after execution. The values are il
 No tests or CI checks weakened; touched only the 15 planned files.
 
 ## How it was verified
-- `pytest -q api/orders/tests`: 64 new tests failed before the change and pass after; 412 passed in all.
-- Breaking `parse_bool` made 9 tests fail.
-- CI: lint, type check and the API suite green on the PR.
-- Not run: a browser check (no screen changed).
+4 verified, 1 not tested.
+
+- **Not tested:** A browser check: no screen changed; the API tests cover every error the web app can get.
+- **Verified:** `pytest -q api/orders/tests`: 64 new tests failed before the change and pass after; 412 passed in all.
+- **Verified:** Breaking `parse_bool`: 9 tests failed.
+- **Verified:** CI: lint, type check and the API suite green on the PR.
+- **Verified:** A request with `?in_stock=ture`: 400, naming `true` and `false`.
+
+## How it works
+...
+**Where it fits:** `api/orders/views/catalog.py` (changed) → `api/orders/views/query_params.py` (new) → `api/orders/errors.py`
 ```

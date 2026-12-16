@@ -78,6 +78,10 @@ Every agent dispatched during TRIAGE must receive:
 
 Dispatch prompts describe *what to investigate and why*. Agents decide *how*. Do not tell an agent what the root cause is — let them find it independently and converge. Parallel independent investigations are more valuable than one agent being given the answer.
 
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 **Cross-domain knowledge injection:** When an agent investigates outside its primary domain (e.g., `debug-specialist` tracing into payment logic, `performance-engineer` examining data-layer queries), consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the other domain's agent and include those knowledge files in the dispatch prompt.
 
 ### Hypothesis Investigation Dispatch Template

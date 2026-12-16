@@ -93,6 +93,10 @@ Reader feedback during a walkthrough is the point, not an interruption.
 4. **Record decisions where they live**: product decisions into the artifact and its decision record (feasibility doc, provenance log); standing principles into the knowledge layer per `[sdlc-root]/process/discipline_capture.md`. A decision made mid-walkthrough that only lives in the conversation is a decision lost.
 5. **Report revisions when they land**, in one or two sentences, and correct anything already walked through that the revision changed.
 
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 ### 6. Wrap-up and hand-back
 
 After the final part:

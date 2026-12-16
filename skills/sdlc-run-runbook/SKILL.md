@@ -67,6 +67,10 @@ own word where it names one:
 its limits: an inventory is read-only; no agent reads or writes a secret's value, runs a root step, or pushes.
 In a headless run, the prompt also says the run is headless.
 
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 **Review lenses.** Every change a step makes goes through a PR CD reviews, with review rounds sized to its risk
 (`sdlc-review-code`): the full roster for production code, host setup and security boundaries. An implementation
 reviewer checks that the change does what the step says; a security reviewer checks that nothing widens a

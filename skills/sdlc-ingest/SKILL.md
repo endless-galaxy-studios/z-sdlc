@@ -77,6 +77,10 @@ If the user says "ingest from provenance", "ingest approved research", or simila
 6. Proceed with normal EXTRACT flow (step 3) using the fetched content
 7. After completion, update the selected provenance entry's status to `ingested` (in the PROVENANCE step)
 
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 This mode replaces steps 1-2 (SURVEY and SCOPE) — the provenance entry already contains source metadata and discipline targeting.
 
 ### 1. Survey the Content

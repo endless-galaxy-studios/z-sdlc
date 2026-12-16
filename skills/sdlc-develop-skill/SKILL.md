@@ -36,6 +36,12 @@ Create or modify SDLC skills following z-sdlc conventions. Scaffold new skills w
 | "Modify a skill", "update a skill", "customize a skill", "add a phase to X" | **MODIFY** | Modify Workflow below |
 | Unclear | Ask: "Are you creating a new skill or modifying an existing one?" | — |
 
+Both modes' quality gates dispatch `sdlc-reviewer` (CREATE step 9, MODIFY M4), and each dispatch names its knowledge:
+
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 ---
 
 ## CREATE Mode
@@ -126,6 +132,7 @@ Generate the skill body based on type. All types share common requirements; each
 - **Red Flags** — `## Red Flags` table (see step 6)
 - **Integration** — `## Integration` section (see step 7)
 - **Headless stop rule** — the `headless-stop-rule` block from `[sdlc-root]/process/headless-mode.md` § Mirrored Stop Rule, copied verbatim inside `MIRROR-START`/`MIRROR-END` comment markers whose label joins the source file and block id as `{process-file}#{section-id}` (per `[sdlc-root]/process/project-section-markers.md` § MIRROR Markers) — never the source doc's `MIRROR-SOURCE` markers. Place it directly after the skill's `**AskUserQuestion mandate:**` paragraph if it has one, otherwise directly before its first `##` section. Every `sdlc-*` skill carries it, including skills that never ask anything, so the rule needs no per-skill judgment; add it to project skills too. The mirror table already covers both, so no table row is needed. A gate whose stop needs stating at the gate itself — the status it stops with, what the stop carries, a step it skips, or an outward action it would otherwise take — gets its own **Headless run:** line at the gate, outside the markers. A skill whose restart from step 1 would repeat a side effect or lose counted state (a D-number, completed phases, a review round) also gets a **Headless restart** paragraph in its entry step. In z-sdlc source, add such gates to the doc's § Integration list; in a target project that list is upstream-owned, so keep the line in the skill and propose the list entry upstream.
+- **Knowledge in every dispatch** — a skill of any type that dispatches an agent carries the `knowledge-dispatch` block verbatim, between its `MIRROR` markers, where every dispatch reaches it (`[sdlc-root]/process/knowledge-routing.md` § The dispatch-time contract)
 
 #### Orchestration Skills (additional requirements)
 

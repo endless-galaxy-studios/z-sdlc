@@ -50,6 +50,12 @@ One departure from the Manager Rule is deliberate: a diff check stands in for §
 
 **Agent Dispatch Protocol:** Dispatch prompts describe WHAT and WHY: the slice, the rule, the report to return. Which comments to cut in a file is the agent's call under the rule.
 
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
+Step 5's check is the one exception: its fresh `code-reviewer` gets only the rule and `references/machine-read-comments.md`, so every cut is judged against one standard.
+
 ## Inputs and Output
 
 - **Input:** the argument above, a clean working tree for the files in scope, and the project's verify command (`[sdlc-root]/process/verify-command.md`).

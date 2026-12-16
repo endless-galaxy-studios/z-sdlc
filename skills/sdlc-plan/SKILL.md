@@ -48,6 +48,14 @@ Follow the state machine in `[sdlc-root]/process/deliverable_lifecycle.md`. When
 - **No semantic revert:** fixing a bug by removing the feature is not a fix — preserve the user's requested behavior.
 - **Session scope:** this rule stays active for the entire session. There is no post-commit wind-down mode.
 
+Every dispatch in either mode names the agent's knowledge: CHECKER's auditors and fixers, and APPLIER's spec and plan writers and reviewers.
+
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
+A spec writer's list is the one step 2 builds for the spec. The Approval Brief's fresh reader is the exception: it gets no knowledge, only what the Approval Brief step gives it.
+
 ## Mode Selection
 
 | User Intent | Mode | Entry Point |
@@ -374,7 +382,7 @@ These artifacts are optional and demand-driven — create them when the discover
 - each assumption CD hasn't decided (this run's or an agent's own judgment), in one line with its source;
 - each open choice in one line: the choice, the recommendation, and what the main alternative would cost.
 
-Discovery facts and detail go in `notes`, not in the question.
+Discovery facts and detail go in `notes`, not in the question. When the caller's schema gives a question fields of its own (what was found, the question, its options), the list is what was found, the question is whether this is the right basis for the spec, and its options are go ahead (recommended) and change it.
 
 It is one question, not a batch. Blocking questions have already stopped the run one at a time at the DISCOVERY-GATE, and the check-in comes after the gates pass, when none is left. Ask it once per deliverable, and record it in `notes` (`[sdlc-root]/process/headless-mode.md` § The Rule).
 
@@ -663,7 +671,7 @@ Dispatch all review agents in parallel. Collect feedback.
 <!-- MIRROR-START: review-fix-loop.md#plan-review-mechanics -->
 **Plan review loop — critical mechanics.** Canonical protocol: `[sdlc-root]/process/review-fix-loop.md` § Plan Review. Shared definitions (severity, deduplication, scope-change marker, Open Minor Findings): `[sdlc-root]/process/finding-classification.md`. These steps are inlined so that skipping the read does not skip the behavior.
 
-1. **Fresh reviewer subagents, every round.** Dispatch each reviewer as a new subagent in its own context window — never a resumed reviewer from an earlier round. Re-review prompts include the previous round's findings table and what the revision changed, require reading the current plan file rather than recalling it, ask for regressions beyond the prior findings, and state that a clean report is an expected, acceptable outcome. Each reviewer's prompt asks it to state the sequence of events that reaches each finding, and asks for its findings in its final message only, with no progress updates.
+1. **Fresh reviewer subagents, every round.** Dispatch each reviewer as a new subagent in its own context window — never a resumed reviewer from an earlier round. Re-review prompts include the previous round's findings table and what the revision changed, require reading the current plan file rather than recalling it, ask for regressions beyond the prior findings, and state that a clean report is an expected, acceptable outcome. Each reviewer's prompt asks it to state the sequence of events that reaches each finding, and asks for its findings in its final message only, with no progress updates. Each reviewer's and the writing agent's dispatch carries its knowledge, as the knowledge-dispatch block says (`[sdlc-root]/process/knowledge-routing.md` § The dispatch-time contract).
 2. **Deduplicate, calibrate, then classify.** Merge duplicates first, then calibrate every severity by impact × likelihood (the impact on the implementation if the plan is executed as written; likely means a normal workflow reaches it, and a finding only an unusual chain of events reaches, unless it loses data or an attacker could choose that path, is a rare-path finding: not `major`, and classified DECIDE; one that loses data or that an attacker could choose is at least `major` however rare its path), then classify each finding in the Classification Table. Fill the `Scope change` column for every FIX finding: `yes` if the fix changes the approach, adds or removes files, or changes a phase or agent assignment. Never downgrade a severity to reach the exit bar.
 3. **One revision dispatch per round.** All FIX findings go to the writing agent in a single revision dispatch. DECIDE findings go to CD via `AskUserQuestion`, the round's rare-path ones together in one question (a headless run lists them in its result and goes on); one CD says to fix joins this round's revision dispatch with `Scope change` marked. PRE-EXISTING findings appear in the table and need no action.
 4. **Re-review trigger is mechanical.** Before the revision dispatch, record the plan's Files list and phase/agent assignments from your last Read of the plan file, and keep a copy of the plan file for the next round's divergence check; after the writer returns, Read it again and compare. Re-review is mandatory if ANY of these is true: (1) any FIX finding has `Scope change` = yes, (2) the revised plan's Files list differs from the pre-revision Files list, or (3) a phase was added, removed, or its assigned agent changed. Otherwise there is no re-review. Read the `Scope change` column and compare the before/after Files list; do not reason about whether the revision "changed the approach."

@@ -37,6 +37,878 @@ Each entry contains:
 
 ---
 
+## 2026-12-16: A replaced gate run says so, a re-triage never starts a second implementation, and the last live trials (the factory imported from the incubator, b3bdd41..9bbaac9)
+
+**Origin:** The last of CD's "nothing waits in silence" (the incubator's #316), the implement twin of #308 found
+in a live trial (#327), and a footer fix from another (#326). CD approved merging #316 with a live gate trial and
+running the two reply paths never trialled live (2026-12-16).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project, and the suite
+   passed first in a bare tree):
+   - **A gate run replaced while it waits for approval says so (#316):** when the gate's prepare cancels an older
+     waiting run whose request is stale, the PR says which run it replaced, why, and which run takes its place,
+     posted once the prepare's outcome is known (a failed post says no replacement waits); status reads are
+     reconciled by run ID. Its own Codex passes caught two bugs that would have stopped every gate (a
+     `cancelled()` in a step's env, and the request's attempt overwritten), both fixed and tested.
+   - **A re-triage never starts a second implementation (#327):** with the issue's own code PR open
+     (`open_work.py code`), triage starts no implement run and says the PR is open and what ends the wait; an
+     implement start reached anyway says so and stops cleanly; `report.sh pr-labels` keeps the open PR's state.
+   - **#326:** the "Carried on:" note names the revise run that posted it.
+   - **A replaced gate run reports nothing (#329, from the live gate trial):** the cancelled run's own report job
+     had posted "error … re-run and approve again" seconds after the replacement notice; a run with no receipt and
+     no production review now posts nothing and leaves the tracker alone when the replacing run's notice names its
+     run and cancelled attempt (`wait_notice.py replaced-by`, read for up to a minute).
+2. **`process/factory.md`:** the wait notice's kinds (`code`, the gate's replacement), How each wait is said, D7
+   rule 2 (the issue's own code PR stops a second implementation).
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `9bbaac9`.
+
+**Proven live** in the incubator, on scratch items since closed and removed from `main`: a gate request replaced
+while waiting, its prepare posting "Replaced: the gate run that waited for your approval is being cancelled" with the run taking its place; the replaced run ended cancelled and its replacement was rejected, so nothing was approved; an answer CD gave on a draft
+PR to the question the issue waited on reached the restarted stage as the handler's claim; a carry-on revision
+finished done and `finish-carry-on` marked the draft ready.
+
+**Rationale:** The factory never waits in silence, never starts work that's already open, and every reply path has
+now run live.
+
+---
+
+## 2026-12-16: Every skill that dispatches an agent carries the knowledge-dispatch block [contract-change]
+
+**Origin:** A Codex review of the knowledge-dispatch change (P1): `process/knowledge-routing.md` § The dispatch-time
+contract says every skill that dispatches workers, reviewers or fixers carries the `knowledge-dispatch` block word for
+word, and only six did. Most of the others named some knowledge in their own words (an author's, a reviewer's, a
+cross-domain agent's) or none, so their dispatches fell back on the agent-side contract, which in measured runs read
+a mapped file 5% of the time.
+
+**Changes made:**
+
+1. **The block, verbatim between its `MIRROR` markers, where every dispatch of the skill reaches it** (a skill with
+   modes carries it before them, so each mode's dispatches are covered):
+   - `sdlc-tests-create` (the gap analysts and the SDET), `sdlc-tests-run` (the SDET and the domain agents it sends
+     fixes to), `sdlc-debug-incident` (the investigating agents);
+   - `sdlc-plan` (in its Manager Rule, before CHECKER and APPLIER: the auditors, fixers, writers and reviewers; a
+     spec writer's list is the one step 2 builds) and `sdlc-lite-plan` (the writing agent and the plan reviewers):
+     their plan-review block named the block, which they didn't carry, and the Approval Brief's fresh reader still
+     gets no knowledge; `sdlc-create-reference-doc` (the author and the review quorum);
+   - `sdlc-research` and `sdlc-ingest` (their research agents), `sdlc-idea` (a project-tier specialist for an emerged
+     unknown), `sdlc-design-consult` (the `design` bundle: `ui-ux-designer`), `sdlc-walkthru` (the artifact's
+     writing agent), `sdlc-manage-github` (the `github-provenance` bundle: the agents that read issue batches);
+   - `sdlc-cleanup-comments` (the slice agents and fixers; its step 5 checker keeps its two files, said beside the
+     block), `sdlc-develop-verify-skill` (the helper's writer, the source readers, the reviewer), `sdlc-run-runbook`
+     (each step's agent);
+   - `sdlc-develop-agent` and `sdlc-develop-skill` (`sdlc-reviewer` in both modes, and ENRICH's workers), and
+     `sdlc-audit` (every mode: the compliance auditor, the health sweep's agents; the Promotion Verification Gate's
+     judges, in any mode, keep its neutral evidence payload alone).
+   Their own knowledge sentences stay: the block adds what they lacked (every dispatch, each file with what it
+   covers, the same list for a fix or re-review, and the prompt saying so when an agent has no entry).
+2. **Not changed:**
+   - **No dispatch:** `sdlc-reflect` (the orchestrator writes its entries and prunes memories), `sdlc-handoff` (it
+     recommends a direct dispatch, never makes one), `sdlc-port-opencode` (its one dispatch is a smoke test that the
+     ported wiring works), `sdlc-playbook-generate` (it records a session's dispatches), `sdlc-triage`,
+     `sdlc-reply`, `sdlc-explain`, `sdlc-status`, `sdlc-archive`.
+   - **`sdlc-initialize` and `sdlc-migrate`:** each runs z-sdlc's own copy of its instructions, outside an adapter's
+     rewrite (bootstrap copies `sdlc-initialize`, outside the manifest; a migration follows the release's
+     `sdlc-migrate` from Git), and an adapter project's knowledge layer has no map for the block to point at:
+     `sdlc-initialize`'s adapter path skips the flat-file phase for a `knowledge-seed` handler, and `sdlc-migrate`'s
+     audit prompt already says there's no map. Their dispatches (the agents initialization creates, and the
+     compliance auditor) stay as they are; covering them takes an adapter-aware rule, not the verbatim block.
+3. **`process/knowledge-routing.md`:** the mirror table lists all 24 copies, and any skill of a project's own that
+   carries the block (so `sdlc-reviewer` doesn't flag a new project skill's copy as unlisted, nor an older project
+   skill as missing one).
+4. **`BOOTSTRAP-LITE.md`:** the lite bootstrap strips the block's two marker lines, which name `knowledge-routing.md`
+   (not installed in lite), and keeps its paragraph: its verification failed on them, in `sdlc-lite-execute` since
+   the block arrived and now in `sdlc-lite-plan` too.
+5. **`sdlc-develop-skill`, `.claude/skills/zsdlc-create-skill`:** a new skill of any type that dispatches an agent
+   carries the block (and, in z-sdlc, joins the mirror table), so the scaffold doesn't reopen the gap.
+6. **`skeleton/contract_changes.yaml`:** entry `0036`: an adapter that rewrites the block's copies rewrites these
+   too, and its replacement doc's mirror table lists them; a migration checks the merged skills for the block
+   without overwriting a project's marked sections.
+
+**Rationale:** The contract is the dispatch side's, and a skill that dispatches without the block leaves its agents to
+the side that measured 5%. The block is one line in each skill and changes no step.
+
+---
+
+## 2026-12-16: The older-gate rule covers only a request that still stands, and #256's contract change gets its ledger entry
+
+**Origin:** A Codex pass over z-sdlc's unreviewed commits (the rules commit and the knowledge-dispatch patch).
+
+**Changes made:**
+
+1. **`process/factory.md`** D1 rule 7, CD's rules for replies: an older gate waiting for approval is handled first
+   while its request still stands; one a newer request replaces (a new head, or CD asking again, D4 rule 17) is
+   cancelled, and the PR says which run takes its place.
+2. **`skeleton/contract_changes.yaml`:** entry `0035`, paired with the `[contract-change]` entry "Every dispatch
+   names the agent's knowledge": what an adapter that replaces `process/knowledge-routing.md` must carry.
+
+**Rationale:** The rule as first written contradicted D4's replacement of a stale request; and every
+`[contract-change]` entry is paired with a ledger entry, so `sdlc-migrate` lists it.
+
+---
+
+## 2026-12-16: Video chapters, every wait said, the stage reads the handler's claims, and requests a revision never reached are kept (the factory imported from the incubator, a952e64..b3bdd41)
+
+**Origin:** Part 3b (CD, 2026-12-15: "3b build now"), built and proven in the pilot project and brought into the
+bundle through the incubator (its PR #295), and the rest of the code for CD's rules for replies (#297, #298, #299,
+#300, #305).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - **Video chapters (#295):** the filmed pass's module (`evidence_film.mjs`) records each caption's time in the
+     page, on the browser's clock, against the first real document's first render, which is where the video
+     starts; `evidence.py` carries `chapters.json` as an optional key; the PR lists `0:24 <text>` under the video
+     link. Proven in the pilot project on its browser host: every chapter within 122 ms of its caption's first
+     frame, against a 0.5 s bar. A page left blank before its first navigation makes chapters early by about that
+     wait (documented in the module's header).
+   - **Nothing waits in silence (#297):** `wait_notice.py` and `factory-waiting.yml` (hosted) say on the item, once,
+     what it waits on and what ends the wait: a run queued behind another of the item's, a stage's agent waiting for
+     a runner, a held resolve, an acknowledgement (with the run's link, and "approve or reject it" for a gate
+     waiting on CD), escalated stops and `factory:wait`; wait notices stay out of the reply handler's history
+     cutoff.
+   - **The stage reads the handler's claims (#298, #300):** every stage start reads `reply_state.py claimed`; picks
+     come only from the reply the handler accepted as the answer, so a question about an option is never taken as
+     a pick; an answer CD gives on a PR reaches the restarted stage (the "reply on the issue" redirect is retired);
+     the classifier names the replies its action is for, and on a waiting issue the rest are handled on their own
+     pass, never stranded.
+   - **Never said twice (#299):** a revision that runs out of time keeps CD's requests for the next revision,
+     which takes the earlier work as its own; carry-on with kept requests starts that revision; skip notes ask CD
+     again only where going on would start something the reply wasn't about, and say why.
+   - **A carry-on revision finishes the job (#307):** a revision that CD's carry-on started marks the draft ready
+     when it ends done and nothing is left (no kept request, no gate, no unfinished work, a clean merge, no halt,
+     no newer reply), with a contents-write token made only then; otherwise it says on the PR why it stays a draft.
+   - **A review of #284–#298 as a whole (#306):** resume's recheck hands a claim back as the App (a token set in the
+     wrong order had posted it as github-actions, which the ledger ignores); only a restart answers a waiting
+     question, and an answer the stage can't read gives no picks; the conflict sweep's turn notices read the
+     default branch with the job's token; an escalated stop with work left offers only the changes.
+   - **A re-triage never starts a second plan (#308, from the final live trial):** with the issue's own spec, plan
+     or split PR open (`open_work.py planning`), triage starts no plan run and says the plan is waiting in #N and
+     what ends the wait; a plan run reached anyway says so and stops cleanly instead of failing on the branch. A
+     merged spec plans at full tier.
+   - **#305, #309, #310:** the tests that relied on the incubator's own files (`tests/test_gates.py`, its skills,
+     its production tier) build what they need, so the suite passes in any project (the last import's empty-project
+     proof failed on the first; this import's suite was also run in a bare tree first).
+2. **`process/factory.md`:** D1 rule 7 (how each wait is said, the claim the stage reads, kept requests), D1 rule
+   5's `factory-queued` marker, D7 rule 2 (the issue's own planning PR stops a second plan), § Resolving
+   conflicts, the evidence section's chapters. **`skills/sdlc-triage`,
+   `sdlc-implement`, `sdlc-revise`, `sdlc-reply`, `sdlc-reproduce`:** the claimed replies and kept requests.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `b3bdd41`.
+
+**Rationale:** CD's replies are acted on once, as written, wherever CD wrote them, and the factory always says what
+it's waiting on.
+
+---
+
+## 2026-12-15: A review of the evening's range, reply ways forward on a stuck resolve, kept requests, a shared JSON-lines reader, and no work done twice (the factory imported from the incubator, ec5287d..a952e64)
+
+**Origin:** A whole-range Codex review of the evening's merges (the incubator's #291) and its follow-ups (#292,
+#296), and the first code for CD's rules for replies (#294, #293).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator; in an empty project, see The proof below):
+   - **#291:** a resolve run no longer hides CD's earlier PR replies from the handler; the one-PR conflict sweep
+     retries a tried head when CD dispatches it; a resolve history that can't be read stops that PR instead of
+     retrying it; a resolve's follow-ups are listed in its comment.
+   - **#292:** a resolve that escalated or failed ends with CD's ways forward by reply: the decision on the PR (a
+     revision merges first), continue once the cause is gone, or resolving it by hand.
+   - **#294:** a revision that stops in its resolution keeps CD's requests for the next revision (a `stopped`
+     ledger line listing them); continue on such a PR starts that revision again; its notice never asks CD to say
+     them again.
+   - **#296:** `json_lines.py`, one reader for gh's JSON lines that splits on newlines only, so a comment holding
+     U+2028, U+0085 or U+2029 no longer breaks every reader; a test refuses `splitlines()` on such output;
+     `revise_gate.sh` reads the gate tracker itself, and a tracker it can't use is unknown (held) instead of "no
+     plan". `gates.py` is unchanged (its bytes are in the production broker's digest); the threads it reads are
+     converted to ASCII first.
+   - **#293:** a continue's claim records what it starts, and a queued release or resume checks again before
+     starting and skips what has already started (no work done twice); a stop record
+     (`<!-- factory-stopped: … -->`) on every pushed stop, which carry-on reads, so it never marks ready a head with
+     work left.
+2. **`process/factory.md`:** § Resolving conflicts, D1 rule 5's stop record, rule 7's act and CD's rules for replies
+   (the incubator's copy now carries them). **`skills/sdlc-revise/SKILL.md`:** a stopped resolution keeps the
+   requests. **`skills/sdlc-reply/SKILL.md`:** `continue`'s rows.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `a952e64`.
+
+**The proof:** it passed in the incubator. In the empty project, two tests failed: #293's `tests/test_unfinished.py`
+imports fixtures from `tests/test_gates.py`, which is the incubator's own and which the import excludes. The bundle's
+code is unaffected; the tests are being made self-contained in the incubator, to come with the next import.
+
+**Rationale:** The factory acts on each of CD's replies once, never asks for one twice, and never repeats work.
+
+---
+
+## 2026-12-15: CD's rules for replies: acted on as posted, never said twice, no work done twice, nothing marked ready that isn't, an older gate first, nothing waits in silence
+
+**Origin:** CD's answers to the Codex findings the night's PRs had declined (2026-12-15).
+
+**Changes made:**
+
+1. **`process/factory.md`** D1 rule 7 gains § CD's rules for replies:
+   - a posted reply is acted on as posted: no edit or delete is tracked, a correction is a new reply, and the newer
+     of two disagreeing replies wins;
+   - CD never says a thing twice unless nothing else can work: a request a run couldn't finish passes to the next
+     run, and an answer CD gave on a PR reaches the restarted stage through the handler's claim (replacing the
+     answer that asked CD to repeat it on the issue);
+   - no work is done twice: a queued start checks again what it would start;
+   - nothing is marked ready that isn't: carry-on marks ready only a head with no unfinished work;
+   - an older gate waiting for approval is handled first, and the answer says so.
+   - nothing waits in silence: whenever the factory waits (CD's answer, an approval, another run, a queue, a
+     halt, a hold), the item says what it waits on and what ends the wait.
+
+The incubator builds the code these rules need (the stage reads the handler's claims; a mixed batch on the issue
+and a PR goes on; queued release and resume re-check their route; a per-head record of unfinished work; a stopped
+revision hands its requests on; a notice on every wait), and the next import brings it.
+
+**Rationale:** CD's replies are king, so the factory acts on each once, as written, and never makes CD repeat one.
+
+---
+
+## 2026-12-15: A revision of a conflicted PR merges first, CD's ways forward, spec and plan PRs resolve too, and a continuation's first cutoff (the factory imported from the incubator, 9542585..ec5287d)
+
+**Origin:** The rest of the knowledge-record and open-work design's Part 4 (the incubator's #284, #285, #286), and
+CD's "fix it" for a continuation's first cutoff (#283).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - **A revision of a conflicted code PR merges the default branch first** (#284): `factory_branch.sh
+     test-merge` tests the merge on the job's git; the revision resolves, then makes CD's change; a revision that
+     stops in its resolution behaves like one that made no change, and the notice asks CD to say again what was
+     asked. A resolve's `failed` record now sits on its own line, so the sweep reads that head as tried.
+   - **CD's ways forward** (#285): on a code PR whose resolve stopped, the reply handler's row offers `continue`
+     (dispatch the resolve again, with the claim) and `revise` (a revision that merges first); the reply sweep
+     counts that resolve as the claim's run; lifting a halt starts the conflict sweep.
+   - **Spec and plan PRs** (#286): `factory-revise-doc.yml` gains resolve mode and a revision that merges first;
+     `revise_doc_guard.py` checks a merge (`MERGED`), with the stage's paths before and after it; the gate refuses
+     a resolve in the wrong workflow; the conflict sweep covers spec and plan PRs, and the reply handler has their
+     rows.
+   - **A continuation's first cutoff** (#283): triage's next stage, reproduce's plan, the gate's continuation and
+     implement's gate request pass their run and attempt; with no ledger yet, the cutoff is the App's newest
+     comment from before that attempt started, and the hold writes it to the ledger, so a reply CD gave while the
+     run worked holds the next stage and can't be cut off. The ledger's history cutoff is the earliest any marker
+     carries.
+2. **`process/factory.md`:** § Resolving conflicts (revisions, the reply rows, spec and plan PRs, git versions),
+   D1 rules 5 and 7. **`skills/sdlc-revise/SKILL.md`:** a revision that merges first, and resolve mode for doc PRs.
+   **`skills/sdlc-reply/SKILL.md`:** the conflicted rows.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `ec5287d`.
+
+**Rationale:** A conflict never blocks CD's next instruction, and no reply CD gives while a run works is lost.
+
+---
+
+## 2026-12-15: The conflict sweep, and the reply sweep reaches every item the handler accepts (the factory imported from the incubator, ec90de7..9542585)
+
+**Origin:** The knowledge-record and open-work design's Part 4, second half's first PR (the incubator's #281), and
+CD's answers to two questions the reply handler's fixes left open (2026-12-15: yes to sweeping improve reports and
+release PRs; a PR answer to a waiting question is asked for on the issue), the incubator's #282.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - **The conflict sweep** (`factory-conflicts.yml`, on a push to the default branch, daily, or dispatched for
+     one PR; `open_work.py conflicts`): every open factory code PR is tested with `merge-tree`; a conflicted one
+     whose head hasn't been tried is resolved, two a sweep at most, unless `revise_gate.sh resolve --check` holds
+     it. `resolve_notice.py` says what was held, started or tried; a clean resolve leaves a `clean` marker.
+     Its first run on the incubator's `main` found nothing to resolve.
+   - **The reply sweep** (`reply_sweep.py`) also visits the App's improve reports and release PRs (about 18 more
+     calls an hour at today's counts), and a release on a release PR posts on the PR.
+   - **A PR answer to a waiting question** (`reply_act.py`, `reply_state.py`): a `continue` whose replies include
+     one on a PR doesn't restart the stage, which reads only the issue's thread; the answer asks CD to reply on the
+     issue, and the ledger lists the batch as `redirected`. A batch on both threads waits whole, on the issue.
+2. **`process/factory.md`:** § Resolving conflicts (the sweep, one try per head), D1 rule 5's ledger, rule 7's
+   sweep and the `factory:needs-input` row. **`skills/sdlc-reply/SKILL.md`:** a PR answer is `continue`, and the
+   writer asks for it on the issue.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `9542585`.
+
+**Rationale:** A factory PR that falls behind is found and resolved without CD asking, and no answer CD gives is
+consumed where the stage can't read it.
+
+---
+
+## 2026-12-15: Every dispatch names the agent's knowledge [contract-change]
+
+**Origin:** `factory-knowledge-record-and-open-work_design.md`, Part 1 (CD, 2026-12-13: fix the dispatch side; Q1,
+"relevant"). Agents mostly don't read their knowledge: in 900 runs whose prompt named none of their mapped files, 5%
+opened one, against 27 of 33 whose prompt named one. Only `sdlc-review-code` and `sdlc-plan` named an agent's own
+files in its dispatch. The factory's record (Part 2, above) gives the baseline: in the incubator's first runs with
+it, code stages' agents opened none of their mapped files and no dispatch named one.
+
+**Changes made:**
+
+1. **`process/knowledge-routing.md`** § The dispatch-time contract becomes the mirror source `knowledge-dispatch`:
+   every worker, reviewer and fixer dispatch names the agent's mapped files, each with what it covers, and the agent
+   reads what bears on its task; an agent with no entry gets none, and a fix or re-review carries the same list. Its
+   table lists the copies; § Limitations says the dispatch names every file and the agent picks. The Standard Phrases
+   table gains a row for the block.
+2. **`process/review-fix-loop.md`:** item 2 of the code-review mechanics block and item 1 of the plan-review block
+   say each reviewer's and fixer's (or writer's) dispatch carries its knowledge, as the knowledge-dispatch block
+   says. Re-copied into all eight mirrors (`sdlc-execute`, `sdlc-lite-execute`, `sdlc-review-code`,
+   `sdlc-create-reference-doc`, `sdlc-implement`, `sdlc-revise`, `sdlc-plan`, `sdlc-lite-plan`).
+3. **`sdlc-execute`, `sdlc-lite-execute`:** the EXECUTE dispatch list gains item 7, its knowledge, and carries the
+   block; the cross-domain paragraph stays. **`sdlc-review-code`:** its knowledge-routing sentence becomes the
+   block. **`sdlc-implement`, `sdlc-revise`, `sdlc-reproduce`** (the `factory` bundle, from the incubator): the block
+   in their dispatch steps, and the factory-sandbox block names `.factory/knowledge.json`.
+4. **`templates/pr_description_template.md`:** a factory PR's knowledge dropdown, among the factory's additions.
+5. **`process/factory.md`** (from the incubator): the factory-sandbox block's line on `.factory/knowledge.json`.
+6. **`agents/sdlc-reviewer.md`, `.claude/skills/zsdlc-audit/references/compliance-methodology.md`:** the mirror
+   sources they check include `knowledge-routing.md`'s and `factory.md`'s.
+7. **`bundles/factory/tree/`** (imported from the incubator, `53f9c52..ec90de7`, its PR #256; the proof passed in the
+   incubator and in an empty project; `import.json`'s `last_import` moves to `ec90de7`): `knowledge_record.py`'s
+   `dispatch.json` (each agent's mapped files with what each covers and `spec_relevant`, with `spec_filter`),
+   `agent_job.sh knowledge-map` (`.factory/knowledge.json` in every stage's workspace, read from the agent's own
+   checkout), and the general stages' prompts, which carry the dispatch wording and point at it.
+
+**Why `[contract-change]`:** the block's opening sentence is the phrasing contract's dispatch-time phrase, word for
+word, but the block is the first mirror that carries a contract phrase. An adapter that replaces
+`process/knowledge-routing.md` with its own (Neuroloom's does) must carry the block's source, in its own terms, in
+that replacement, and replace each skill copy with it whole, or its installs report mirror drift. The paired change is
+the Neuroloom plugin's `docs/knowledge-routing.md` § The dispatch-time contract and `references/pattern-mapping-rules.md`
+(on a branch of the plugin, released with the z-sdlc version that carries this).
+
+**Baseline before it** (the record's first 8 runs in the incubator): agents opened 3 of 356 mapped files across 25
+subagent runs, all in the one plan run, whose dispatch already named an agent's files.
+
+**Rationale:** Naming the files is what makes an agent read them, and the dropdown shows CD whether it did.
+
+---
+
+## 2026-12-15: The factory resolves conflicts in its own code PRs, started by hand (the factory imported from the incubator, b4935ba..53f9c52)
+
+**Origin:** The knowledge-record and open-work design's Part 4 (CD's answer: the factory resolves its own
+conflicts), first half, built in the incubator's PR #270 after a spike that measured the job-side merge, the
+guard's `merge-tree` against the agent's merge, git versions and merge methods. CD approved merging it and proving
+it live (2026-12-15).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - `factory_branch.sh switch --merge`: the job merges the default branch's head into the PR before the agent
+     (`--no-ff --no-commit`, diff3 style, as the factory), lays the configuration over, lists the conflicted
+     paths, and aborts a merge that would carry the PR's edit into a protected path.
+   - `implement_guard.py` (`MERGED`): one merge, oldest, whose parents are the PR's head then the merged commit;
+     nothing changed from git's own merge (`merge-tree --write-tree`) outside the conflicted files; no conflict
+     marker left; protected paths equal the default branch's; exactly one note per conflicted file; the scans
+     cover only the resolution and the fixes after it.
+   - `revise_gate.sh resolve [--check]`: holds a PR with a production gate to pass, a halted issue, another revise
+     run, or a head where carry-on would start; one notice per head and reason.
+   - `factory-revise.yml`'s `resolve` input (title `claim-resolve`, the revision's concurrency group, so a revision
+     asked for mid-resolve queues and starts from the resolved head); it stops before the agent on a clean merge,
+     a workflow change the merge would bring in (the App can't push workflow files), or a dependency file in
+     conflict (the install would read its conflict markers).
+   - `resolve_notice.py`: the resolve's comment, `<!-- factory-resolve: {"v":1,"head","merged","status"} -->`,
+     with what each resolution kept and the remerge diff. It counts toward no revision limit.
+   - `revise.schema.json`: `resolve`, empty for a revision.
+2. **`process/factory.md`:** D7 rule 7 (the factory keeps its own PRs mergeable), its Forbids and cost, D1 rule
+   5's marker, and § Resolving conflicts. **`skills/sdlc-revise/SKILL.md`:** § Resolve mode.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `53f9c52`.
+
+**Proven live** on a scratch PR in the incubator: a revision on the new schema; a resolve whose conflict needed a
+decision escalated and pushed nothing; a resolve with a clear answer merged the default branch, kept both sides,
+passed the guard and pushed the merge, and the PR became mergeable.
+
+**Not built yet:** the conflict sweep, a revision that resolves first, spec and plan PRs, and the reply handler's
+row.
+
+**Rationale:** A factory PR that falls behind its default branch shouldn't wait on CD to merge the default branch
+into it; the guard keeps the resolution to the conflicted files.
+
+---
+
+## 2026-12-15: A retried `continue` never starts something else (the factory imported from the incubator, 590719b..b4935ba)
+
+**Origin:** Three findings of a second Codex pass over z-sdlc's unpushed commits that nothing earlier covered,
+fixed in the incubator's PR #275.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - `reply_act.py`, `reply_state.py`: what `continue` starts (triage again, the label's stage, a restart of the
+     asking stage, or a lift) is read at intake and again before act; when it changed (another stop, a halt set
+     again, a newer stage marker), act answers with what changed and starts nothing, as carry-on and revise
+     already did.
+   - `factory-reply.yml`: the sweep's default branch falls back to the branch the workflow runs on, since a
+     scheduled event can leave the repository's default branch empty.
+2. **`process/factory.md`:** D1 rule 7's act job. **`skills/sdlc-reply/SKILL.md`:** a reply older than the
+   waiting question never continues from it.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `b4935ba`.
+
+**Open for CD:** a continuation whose first read has no ledger yet takes the newest factory comment as its cutoff;
+capping it at the dispatching run's start needs `actions: read` on the start jobs and the cutoff written with the
+hold. Build it in its own change, or leave it, since the handler's acknowledgement usually writes the ledger first.
+
+**Rationale:** A reply is acted on as CD meant it when it was read, never as whatever the item became since.
+
+---
+
+## 2026-12-15: A Codex review of z-sdlc's unpushed bundle code, and its fixes (the factory imported from the incubator, acd47fa..590719b)
+
+**Origin:** A Codex pass over z-sdlc's unpushed commits raised 17 findings in the factory bundle's code, which the
+incubator's PRs #273 and #274 verified against the code and fixed there first.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - **The ledger:** a revision's receipt carries `"done":true` and the sweep never releases it, so a finished
+     revision's requests can't be pending again; a claim over replies on more than one thread goes on the issue,
+     where a closed PR can't take it away.
+   - **The sweep:** two releases on one item no longer crash it, and it reads every dispatched run of the last
+     25 hours, not the newest 100.
+   - **Halts:** a reply's start (`factory-release.yml`, `revise_gate.sh`) holds under a halt set after the claim
+     instead of lifting it, as the gate already did; a hold opens the halt if the listener hasn't yet.
+   - **Identity:** a held or owed marker is posted as the App, or the start fails visibly.
+   - **Reads:** a release PR's pin branch (`G2` in upper case) is a factory PR; a PR row acts only on
+     `factory/<n>-<kind>`; a review's first read keeps its own inline comments; a question beside an improve
+     report's decisions reaches the handler; the classifier gets the issue's body as evidence.
+   - **Recovery:** a refused re-run of a held step, and a lift that fails partway, are said on the issue.
+   - **The knowledge record:** a read inside a shell compound command (`if`, `while`, `for`, `case`) counts as
+     skippable.
+2. **`process/factory.md`:** the ledger's receipt and the halt row. **`skills/sdlc-reply/SKILL.md`:** the
+   context's `body`.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `590719b`.
+
+**Declined:** re-checking a claimed author's write access between the claim and its run (the permission is checked
+when the reply is claimed). **Open for CD:** whether the hourly sweep also reads improve reports and release PRs,
+and whether a free-form answer on a PR is passed into the stage it restarts or CD is asked to answer on the issue.
+
+**Rationale:** The reply handler has to act on each reply exactly once; these were the paths where it could act
+twice, never, or against a newer stop.
+
+---
+
+## 2026-12-15: A Codex review of the whole overnight range, and its fixes (the factory imported from the incubator, 81f21eb..acd47fa)
+
+**Origin:** One Codex review over everything the incubator merged overnight (its PRs #247 to #258), since several
+commits had never been reviewed together. Its fixes are the incubator's PRs #271 and #272.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - `reply_act.py`, `factory-reply.yml`: the classifier's PR diff leaves out the lines of files that may hold
+     credentials (env files, the stack's env file, keys), and a diff with a token-shaped line isn't shown at all;
+     carry-on at review-capped and gate targets the issue's own `factory/<n>-impl` PR; a factory PR is one the App
+     opened; the sweep reads the clock once; the contents-write token is made only for marking a draft ready.
+   - `knowledge_record.py`: a read in an `&&` chain counts only when the call succeeded and nothing could have
+     skipped it, so the record never overcounts.
+   - A stray `result.json` the step tests had written at the incubator's root is gone; those tests run in a
+     scratch directory.
+2. **`process/factory.md`:** § The knowledge record's counting rule. **`skills/sdlc-reply/SKILL.md`:** what the
+   diff leaves out.
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `acd47fa`.
+4. **`.claude/skills/zsdlc-import-factory/`** (z-sdlc's own, from a Codex pass over z-sdlc's unpushed commits): a
+   skill or process doc the incubator had at the last import and no longer has is flagged to fix first. Before, the
+   import read it as a skill the incubator had never had, and `--to-incubator` recreated it.
+
+**Declined, with reasons in the incubator PRs:** carry-on telling a moved head's unfinished record apart (no
+per-head stop record exists, and marking ready merges nothing); re-classifying an edited reply (CD, 2026-12-13: no
+edit-history checks); a gate retry while an obsolete approval waits, and conversational codes read as picks (Part 1
+and Part 2 follow-ups); project-specific credential patterns in the public bundle.
+
+**Rationale:** The overnight work was reviewed piece by piece; this reviews it whole.
+
+---
+
+## 2026-12-15: A question for CD carries lettered options; a code PR lists the open PRs it overlaps
+
+**Origin:** The v4 design's Part 2 (CD, 2026-12-07: "make the format malleable with JSON", "options plus your own
+words"; 2026-12-13: codes like `1a`) and the knowledge-record design's Part 3 (the factory sees open PRs).
+
+**Changes made:**
+
+1. **The factory's side** (imported from the incubator, `c746097..81f21eb`, its PRs #247 to #257; `import.json`'s `last_import` moves to `81f21eb`, and the proof passed in the incubator and in an empty project): triage, plan and implement return each
+   question as what was found, the question, why it matters and options (label, consequence, recommended); the
+   stop comment shows each option's code (`1a`) and carries the same data in a `factory-questions` marker; a reply
+   of codes alone restarts the stage without the classifier. A code PR lists the other open PRs that change its
+   files and whether each would merge; triage and the code and plan stages read a snapshot of open work; a stage
+   doesn't start a second effort on an issue another open PR already closes.
+2a. **`process/factory.md`:** D7 (new): what the factory knows of other open work, and the rules for it; § Overlaps
+    open PRs (a code PR lists the other open PRs changing its files, each merge-tested against it; the list never
+    blocks a post). **`skills/sdlc-implement/SKILL.md`, `skills/sdlc-revise/SKILL.md`:** they read the open-work
+    snapshot; implement stops with a question when another open PR already changes the same behavior. **`skills/sdlc-triage/SKILL.md`:** an open PR that already does the work, or changes the same
+    behavior, is a collision; the issue context's open-work snapshot; no live `@mentions` in what it writes.
+2. **`skills/sdlc-plan/SKILL.md`:** the discovery check-in is one question, its list in what was found, with options
+   to go ahead or change it. **`skills/sdlc-triage/SKILL.md`, `skills/sdlc-implement/SKILL.md`** (ported from the
+   incubator's copies): a question is what was found, the question, why, and options with a consequence each, the
+   recommended one marked; CD's picks arrive in the context as `answers`. **`process/factory.md`:** the
+   `factory-questions` marker, and D1 rule 7's option shortcut (a reply that only picks one option per question
+   continues the stage with no classifier). **`skills/sdlc-reply/SKILL.md`:** the context's `questions` and
+   `answers`, and a pick with words is an answer to the waiting question.
+3. **`process/headless-mode.md`:** a caller's schema may give a question options; map onto it.
+4. **`process/writing-for-cd.md`:** a question's row: what was found, the decision, why, and each option's
+   consequence, the recommended one first.
+5. **`templates/pr_description_template.md`:** in a factory PR, Overlaps open PRs follows Where to look.
+
+**Rationale:** CD answers with a code from a phone, and sees before merging which other open work a PR collides
+with.
+
+---
+
+## 2026-12-15: A code PR, and an execution's Completion Report, open with a plain-words walkthrough
+
+**Origin:** The v4 design's Part 3a. CD decided the walkthrough comes from the implement stage's JSON result
+(2026-12-07), that it's for every code PR, interactive sessions' included, so the shared template's code variant
+changes with the factory's PR body (2026-12-13), and that revisions never rewrite PR bodies (2026-12-13). Part 3b,
+the video's chapters, waits for its spike.
+
+**Changes made:**
+
+0. **The factory's side** (imported from the incubator, `c746097..81f21eb`, its PRs #247 to #257; `import.json`'s `last_import` moves to `81f21eb`, and the proof passed in the incubator and in an empty project): `implement.schema.json`'s `brief`
+   (summary, cards, Under the hood, Where it fits, verification items with a state), the PR body that renders it with
+   its JSON copy (`factory-brief`), and a code revision's verification copy (`factory-verification`).
+0a. **`process/factory.md`, `skills/sdlc-implement/SKILL.md`, `skills/sdlc-revise/SKILL.md`** (ported from the
+    incubator's copies): D1 rule 5's `factory-brief` and `factory-verification` copies, § Where to look's
+    walkthrough, § After migrating's "merge while no implement or execute run is working" (a run whose agent started
+    on the old `brief` shape is refused at publish), the implement skill's brief row and the revise skill's
+    verification row (a check that still fails is `failed`, only on an escalated revision).
+1. **`templates/pr_description_template.md`:** the code variant opens with a one-paragraph summary, gives What
+   changes for users as cards (title, major or minor, what and why), adds Under the hood (cards for what no user
+   sees), counts How it was verified by state and lists the gaps first (failed, needs a look, not tested, then
+   verified),
+   and ends How it works with Where it fits. A code PR's budget is about 650 words (was 500); its example shows
+   the new sections.
+2. **`process/writing-for-cd.md`:** the code PR and Completion Report budget is about 650 words, and the
+   Completion Report block takes the same summary, cards, Under the hood, grouped verification and Where it fits.
+   Its copies in `skills/sdlc-execute/SKILL.md` and `skills/sdlc-lite-execute/SKILL.md` step 5 match it.
+3. **`CLAUDE-SDLC.md`:** § Writing for CD's budget line says 650 for a completion report.
+
+**Rationale:** A code PR said what each section held but not, in one place, what the whole change is or how far
+its evidence goes. The summary and cards let CD read the change before its details, and listing what wasn't
+verified first shows the gaps before the claims.
+
+---
+
+## 2026-12-15: Every run shows which knowledge files its agents opened
+
+**Origin:** The knowledge-record design's Part 2 (CD, 2026-12-13: "the way i'd like to verify is by having the
+PR/issue/comment include what knowledge files were read (in a drop down)"). Built first, so the incubator collects a
+baseline before Part 1 changes how dispatches name knowledge.
+
+**What its spike found:** the agent step's execution file types every dispatch exactly (each subagent record carries
+its dispatch's tool-use ID and type), so the record reads it first and the session files only when the step left
+none. A real plan run's record: 3 of 81 mapped files opened by 6 agents in 19 runs, with no dispatch naming a file.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `c746097..81f21eb`, its PRs #247 to #257; `import.json`'s `last_import` moves to `81f21eb`, and the proof passed in the incubator and in an empty project): `knowledge_record.py`
+   (snapshot in `freeze`, record after every agent step, the dropdown); the dropdown after the Agent record in
+   every run's comment and in the PR body the run wrote; `run_metrics.py`'s `knowledge` counts; a smoke job,
+   `knowledge-record`, that proves the runner's session layout.
+2. **`process/factory.md`:** § The knowledge record (new).
+
+**Rationale:** Whether an agent read its knowledge is shown, from the runtime's own record, never assumed.
+
+---
+
+## 2026-12-15: A reply can say to carry on, a decision clears factory:escalated, and the classifier sees what each action does
+
+**Origin:** The v4 design's Part 1, slice E3 (R5, R6), and two Codex reviews: of the skill change below (a go-ahead
+from before a pause could lift it beside a newer question; "triage this now" on a held follow-up started
+implementation) and of this change itself.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `c746097..81f21eb`, its PRs #247 to #257; `import.json`'s `last_import` moves to `81f21eb`, and the proof passed in the incubator and in an empty project):
+   - `reply_act.py`: **carry-on** (R6), from live state: a held segment of execution is re-run; an unfinished
+     execution at the PR's head is continued (`continue_pr`); a draft at `factory:review-capped` (the only state
+     that says the work finished) is marked ready, before the claim, and any other draft stays parked with an
+     answer; a ready one is CD's to merge; at `factory:gate`, a fresh gate request at the head the reply was read
+     against (`factory-gate.yml`'s new `claim` input: a halt set since holds it rather than being lifted); a spec
+     or plan PR's answer says what merging starts. It refuses when the case, PR or head moved since the reply was
+     classified, and a revision is of the PR the reply was read about. A carry-on that dispatches claims first
+     and names what it dispatches (`dispatches`), and releases the claim if the dispatch fails.
+   - A claimed decision takes `factory:escalated` off the item's PRs, after the claim (R5).
+   - The classifier's context gains `effects` (what each allowed action does here, a held step's re-run included),
+     `after_halt` on each reply (against the current halt's own marker: stop replacing pause is a new halt), and a
+     PR's diff. A pass the issue's key started is about the newest reply's PR.
+   - `reply_sweep.py`: a carry-on claim is checked by its workflow's run for its item after the claim, read only in
+     the release window; a gate run a rejection failed is never asked for again.
+2. **`skills/sdlc-reply/SKILL.md`:** choose by `effects`; only a reply after the halt lifts it.
+3. **`process/factory.md`:** § The reply handler's actions (carry-on, escalated, effects).
+
+**Rationale:** "Stop reviewing and carry on" finishes what's left, whatever that is, and nothing the factory does
+is a different thing from what CD's reply was read as.
+
+---
+
+## 2026-12-15: A reply can say to go on: a waiting issue, a held follow-up, a stalled start and a halt
+
+**Origin:** The v4 design's Part 1, slice E's second step (§ Actions by item and state: continue).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `1f6d048..c746097`, its PRs #241, #242, #244 and #246; `import.json`'s `last_import` moves to `c746097`, and the proof passed in the incubator and in an empty project):
+   - `factory-release.yml` takes a dispatch with the claim (in its title) and the requester, whom it checks again:
+     it releases a held follow-up as `factory:go` does, starts a start label's stage again, and, for a reply only,
+     triages a waiting issue (or one whose triage never ran) again. `factory:go` is unchanged.
+   - `reply_act.py`: **continue** on those rows dispatches it; under a halt, from a reply newer than the halt, the
+     handler takes the label off and lifts it itself (`halt.py undo`: the listener ignores the App's label changes),
+     with a claim whose action is `lift`, so the sweep never waits for a run it doesn't start.
+   - `reply_sweep.py`: a continue's claim is cited by resume's or the release's run.
+2. **`process/factory.md`:** § The reply handler's actions.
+
+3. **`skills/sdlc-reply/SKILL.md`:** step 3's `continue` row says what it does in each row, and "go on", "carry
+   on" or "triage this now" is `continue` wherever it's allowed. The incubator's first try showed why: offered
+   `continue` on a waiting issue, the classifier answered that "a reply can't start triage", reading `continue` as
+   only a waiting question's restart.
+
+**Rationale:** "Carry on" from CD now moves a waiting or stalled issue without a label.
+
+---
+
+## 2026-12-15: A step the factory continues itself waits for CD's replies
+
+**Origin:** The v4 design's Part 1, the first of slice E's steps (R8: "a deferred reply goes before the next
+stage"). A reply acknowledged during triage waited through the plan or implement run triage started. CD's default
+(2026-12-15): after an answer or a question back, the held step runs, with CD's reply in its thread; a revision or
+a continue CD asked for replaces it.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `1f6d048..c746097`, its PRs #241, #242, #244 and #246; `import.json`'s `last_import` moves to `c746097`, and the proof passed in the incubator and in an empty project):
+   - The factory's four continuations pass `continuation=true` (triage's next stage, reproduce's plan, a gate's
+     continuation of execution); the gate's own request is the one with no requester.
+   - Plan's and implement's start job, and the gate's prepare job, hold such a run while CD's replies wait
+     (`reply_state.py waiting`, which reads no runs), after the halt check, with a `factory-owed` marker
+     (`reply_act.py owe`). CD's own starts never pass the flag.
+   - `reply_state.py`: the item's unsettled held steps (`owed`); a claim's `owed` (`rerun`, `dropped`) settles
+     them. `reply_act.py`: an answer, a question back or a refusal re-runs them, unless a newer run of the same
+     workflow for the item started (CD's own start); revise, continue and carry-on drop them and say so; a bare
+     "stop" settles nothing.
+2. **`process/factory.md`:** D1 rule 5's held-step marker and rule 7.
+
+**Rationale:** CD's reply is read before the factory's next step, never after it.
+
+---
+
+## 2026-12-15: Every reply handler pass releases its own item's stranded claims
+
+**Origin:** CD's choice (2026-12-15), once GitHub was seen starting this organization's schedules 4 to 12 hours late:
+"b", each handler pass also runs the sweep's release check for its own item, so a stranded reply is caught the next
+time anything happens on it.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `1f6d048..c746097`, its PRs #241, #242, #244 and #246; `import.json`'s `last_import` moves to `c746097`, and the proof passed in the incubator and in an empty project):
+   - `reply_sweep.py releases <read.json>`: the item's claims to release (the sweep's own rule: started nothing
+     after 15 minutes, or its run failed, once, within a day).
+   - `factory-reply.yml` intake runs it on every pass; `reply_act.py` gives it mode `release`, before any other:
+     act checks each claim again, posts the releases, and dispatches the handler for the item once more.
+2. **`process/factory.md`:** D1 rule 7.
+
+**Rationale:** The sweep stays the backstop for an item nothing happens on; anything that does happen on an item
+now frees its stranded replies at once.
+
+---
+
+## 2026-12-15: factory:revise with nothing left says so, and the sweep can be run by hand
+
+**Origin:** A review of the reply handler after its trials. CD's `factory:revise` after the handler only answered
+a comment revised nothing and said nothing; and this organization's schedules start hours late (the weekly improve
+run, 4 to 12 hours), so the hourly sweep hadn't run once two hours after it merged. Its first run, by hand, read
+every open factory issue in 40 seconds and found nothing due.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `c07ffc9..1f6d048`, its PR #240; `import.json`'s
+   `last_import` moves there):
+   - `reply_state.py requests`: CD's `factory:revise` or "Request changes" review takes every reply on the PR that
+     no revision answered and no revise claim took; one the handler only answered, refused or asked about counts.
+     An open PR whose issue CD closed is still read.
+   - `revise_gate.sh` reads the requests before it lifts a halt. None left: nothing starts, the halt stays, and the
+     PR says so in one line.
+   - `factory-reply.yml`: a dispatch with item `all` and source `sweep` runs the sweep now.
+2. **`skills/sdlc-reply/SKILL.md`:** a `revise` answer answers the reply's question and says only that a revision
+   starts: the revision decides the change from CD's reply and never reads the answer.
+3. **`process/factory.md`:** D1 rule 7 (running the sweep by hand); § Labels' `factory:revise`.
+
+**Rationale:** CD's label is an explicit request: it must either revise or say why it didn't.
+
+---
+
+## 2026-12-15: The reply handler reads CD's replies on the factory's PRs, and a reply can ask for a revision
+
+**Origin:** The v4 design's Part 1, the second half of its fourth build slice. With revisions reading CD's requests
+by ID (the entry below), a PR's conversation no longer needs to be revise's alone.
+
+**What the trial showed** (the incubator, on a scratch code PR): a comment posted while a revision worked stayed
+pending and a later pass claimed it; a PR comment's three pending replies went into one claim, which answered the
+question and started a revision titled with its claim; `factory:revise` right after ended quietly at its gate; and
+a comment review reached the handler and got an answer. The first PR comment failed twice, both fixed before the
+import: claude-code-action sets up the PR's branch on a PR's event and the classifier's job has no remote, so a PR
+comment is classified in a run the handler dispatches (`handoff`); and the App's tokens and the notice job lacked
+pull-requests permission. One limit stays: the classifier reads the default branch, not the PR's code.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `2d866f4..c07ffc9`, its PRs #235, #238 and #239; the
+   proof passed in the incubator and in an empty project):
+   - `factory-reply.yml` takes comments on open PRs too: a factory PR's comment is its issue's item (`pr-<n>`),
+     and every thread is read.
+   - `factory-revise-trigger.yml` sends any review that isn't "Request changes" (a comment, an approval, an inline
+     comment), on any factory PR, a split PR's included, to the handler (`source=review`).
+   - `reply_act.py`: **revise** on a factory code, spec or plan PR, or the issue's at `factory:review-capped` or
+     `factory:gate`, dispatches that PR's revise workflow with the claim, whose replies are the requests. The
+     answer goes on the thread CD wrote on last.
+   - The revise workflows' titles always carry the claim (`claim-none` without one), so the sweep finds the
+     revision a claim started and a halt still matches the run.
+   - `reply_sweep.py` also reads the issues of open factory PRs (an issue whose plan PR is open has no state
+     label), and releases a revise claim whose run failed, once.
+   - A comment on a PR is handed to a dispatched handler run (`handoff`, `source=comment`), and the App tokens of
+     act, notice and the sweep take pull-requests write.
+   - `.claude/skills/zsdlc-import-factory/import.json`: `last_import` moves to `c07ffc9`.
+2. **`process/factory.md`:** D1 rule 7 (PRs, reviews, one consumer per request); § The reply handler's actions
+   (revise built).
+
+**Rationale:** CD reviews on the PR. A question there now gets an answer, and a request there gets a revision,
+without a label.
+
+---
+
+## 2026-12-15: A revision reads CD's requests by reply ID, so a comment posted while it works is never lost
+
+**Origin:** The v4 design's Part 1, R4, the first half of its fourth build slice. A revision read CD's review "since
+the last revision", by time: a comment posted while a revision ran was older than that revision's comment, so the
+next revision never read it.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported with the entry above):
+   - `reply_state.py requests`: what a revision answers. The reply handler's claim's replies when CD's reply asked
+     for it; else CD's replies on the PR (its comments, reviews and inline comments) that no claim or revision
+     consumed, since its last revision from before the ledger. `ledger-line` builds the revision comment's marker.
+   - `revise_gate.sh` reads them in the hosted gate job and passes their IDs and the cutoff on. None left (CD's
+     `factory:revise` after the handler already revised for the same comment) ends the run there, quietly.
+   - `agent_job.sh revise-context` reads exactly the gate's IDs, with their bodies, through the same reader.
+   - The revision comment's second line, after `factory-revise: N`, is the ledger's marker for the requests it
+     answered (`implement_guard.revise_comment`, the doc guard, and the answer with no commit), so they're consumed.
+   - `factory-revise.yml` and `factory-revise-doc.yml` take a `claim` input for the handler.
+2. **`skills/sdlc-revise/SKILL.md`:** the context's `requests` are by ID, and a comment posted during the revision
+   isn't among them.
+3. **`process/factory.md`:** D1 rule 5's revision count and reply ledger; § Labels' `factory:revise`.
+
+**Rationale:** Reading by ID makes a reply's handling a fact recorded on GitHub, not a time window, so nothing CD
+writes falls between two revisions.
+
+---
+
+## 2026-12-15: The reply handler's first real replies: two fixes, and its answers speak CD's terms
+
+**Origin:** The incubator's trial of the reply handler (its PRs #226 to #228, merged), on scratch issues: a question
+on a waiting issue, a bare "stop", a question posted as a comment, and a waiting question answered, with a second
+reply posted while the restarted stage ran.
+
+**What happened:**
+- The first reply failed at intake twice, each time noticed once as designed: the sweep's cached reader had taken
+  `is_cd` from the reader it extends, and `reply_act.py`'s `main` shadowed its own `intake`. Both were invisible to
+  tests that read through fakes and called functions instead of the command (the incubator's #230 and #231 add
+  tests for each).
+- Then every path worked: the classifier answered on the replies runner about a minute after the comment, from a
+  comment event as well as a dispatch; "stop" got the labels' answer with no agent; **continue** restarted triage
+  through resume with CD's choice; the reply posted mid-run was acknowledged once and answered when the held run's
+  drain handed it over.
+- One answer named a field of its context file (`state.stage`) to CD.
+
+**Changes made:**
+
+1. **`skills/sdlc-reply/SKILL.md`:** step 5 and a red flag: say things in CD's terms, never the context file's
+   field names or what the agent can or can't see of the thread.
+2. **`bundles/factory/tree/`:** the two fixes, in the import with the handler (above).
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `2d866f4`.
+
+**Rationale:** CD reads the answer, never the context; a field name is noise in it.
+
+---
+
+## 2026-12-14: Every reply CD posts on a factory issue is acted on, by one handler [contract-change]
+
+**Origin:** The v4 design's Part 1 (CD, 2026-12-07: "if the factory applies the tag, it should NOT ignore further
+replies ... My replies are KING"), its first three build slices. Until now only a reply on a `factory:needs-input`
+issue did anything (resume restarted the stage); a question anywhere else, or a reply while a run worked, was
+dropped.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported from the incubator, `6e1ea4f..2d866f4`, its PRs #226 to #233; the
+   proof passed in the incubator and in an empty project):
+   - `reply_state.py`: the item, CD's pending replies (the ledger in the App's `factory-replies` markers, history
+     before the first one, revise's own requests, the improve harvest's grammar), the state, and the action
+     table's first matching row.
+   - `reply_act.py`: the writer. It re-reads the item and dispatches the handler once more when it moved, refuses
+     an action the state no longer allows, posts the answer with the claim, dispatches resume for **continue**
+     on `factory:needs-input`, releases a claim whose dispatch failed, acknowledges once while a run works, and
+     posts a once-only notice when a reply couldn't be read.
+   - `templates/factory-reply.yml`: intake (hosted, read-only), classify (an agent with Read, Grep and Glob only,
+     on the general tier's replies runner), act (the writer) and notice. A PR's conversation stays revise's
+     until revise reads by ID.
+   - `templates/factory-resume.yml`: dispatch-only, with the claim (in its title) and the reply's author, whom it
+     checks again. One consumer per reply.
+   - **The drain:** triage, plan, implement, revise, revise-doc, gate and release end with a `drain` job that
+     dispatches the handler for its item once the run ends, however it ended, so a reply acknowledged during the
+     run is acted on then.
+   - `reply_sweep.py` and the handler's hourly `sweep` job: replies waiting with no run coming get the handler; a
+     claim that started nothing, or whose run failed, is released once (within a day, whose runs it can see); a
+     classifier queued over 15 minutes gets one notice that the replies runner isn't taking work.
+   - `reply.schema.json`, `stages.json` (the classifier's metrics), `run_metrics.py` (its `action` outcome).
+2. **`skills/sdlc-reply/SKILL.md` (new), `skeleton/manifest.json`:** the classifier's skill, a factory bundle
+   skill. It picks one action from those the row allows and writes the answer for CD; only CD's replies are
+   instructions, and a reply that asks to stop is answered with the halt labels.
+3. **`process/factory.md`:**
+   - D1 rule 7, the reply handler, its drain and its sweep; rule 5's reply ledger; Costs (a reply during a run
+     waits for it; every comment, and every stage's drain, starts a short hosted job; adding a stage adds its
+     drain);
+   - § The reply handler's actions (new): what a reply can move, by state, as built so far;
+   - § Labels' `factory:needs-input`; § After migrating: a new workflow on a self-hosted tier is listed in its
+     runner group by `bootstrap.py --apply` after the merge;
+   - the stages' skills table names `sdlc-reply`.
+4. **`skeleton/contract_changes.yaml`:** 0034, that bootstrap step.
+5. **`.claude/skills/zsdlc-import-factory/` (z-sdlc's own tooling):** `--to-incubator` copies a bundle skill the
+   incubator has no copy of yet, as it does a newer one; it used to note it and copy nothing, so a new skill could
+   only reach the incubator by hand. `tests/test_import_factory.py` covers it.
+
+**Rationale:** CD's replies are the factory's input as much as its labels are. One handler, reading by reply ID,
+means a reply is acted on once, a question gets an answer wherever it's asked, and nothing older than the handler
+moves the first time it runs.
+
+---
+
+## 2026-12-14: Triage's agent runs on the general tier (the factory imported from the incubator, c8a8971..6e1ea4f)
+
+**Origin:** The v4 design's Part 4, its second step: the general tier was built, set up on the runner host and
+proven by smoke, with no stage on it yet. CD's decision (2026-12-13): triage's agent and the reply classifier leave
+the strict tier, so neither waits behind an implement or revise run of up to four hours. The incubator made the move
+in its PR #223, merged by CD.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/templates/factory-triage.yml`** (imported from the incubator): the `triage` job runs on
+   `[self-hosted, %{runners.general}]` instead of `runners.strict`. Its tool policy, container, token and steps are
+   unchanged. It's a light job: no Bash, no environment or services, a 25-minute agent step in a 40-minute job.
+2. **`process/factory.md`:**
+   - Enablement step 8, the general tier: `runners.general`'s runners take triage's agent and the other light jobs.
+   - § After migrating, the general tier: triage now needs it as well as smoke, so a project whose organization
+     hasn't set it up has triage queue until GitHub cancels it. The step is the same: set up the tier before the
+     migration's PR merges (contract change 0032).
+3. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` moves to `6e1ea4f`. The proof passed in the
+   incubator and in an empty project. The incubator's README changed only in its own rows; the seed's generic
+   README has none to match.
+
+**What the first runs showed** (two triages at once on the runner host's general tier, on scratch issues):
+- each ran on its own `runners.general` runner, in about 75 seconds;
+- the comments cite WebSearch and Context7 results (the job log hides the agent's tool calls; smoke's `general` job
+  is what proves a Context7 call succeeds on the tier);
+- the slice's process memory rose from about 210M idle to about 610M, so about 200M a triage job. The slice reached
+  its 4G high mark, but with page cache, which it gave back with no measurable memory pressure, and no job hit 5G;
+- the 300% CPU cap throttled 4.3 seconds in all, in the jobs' first 15 seconds.
+
+So the tier's defaults (4G, 5G, 300%) stay. These were short runs (11 turns), and a triage may take 25 minutes and 40
+turns, but about 200M a job leaves the 4G mark several times the room three jobs at once would use.
+
+**Rationale:** Triage is the first stage CD waits on, and it was queueing behind the longest jobs the factory runs.
+On the general tier it waits at most behind another triage.
+
+---
+
 ## 2026-12-14: The factory imported from the incubator (b2fcca4..c8a8971): the import's fixes handed back
 
 **Origin:** The incubator took the files z-sdlc changed after its import at `b2fcca4` in its PR #222, merged by CD.

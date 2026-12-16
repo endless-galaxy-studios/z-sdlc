@@ -68,6 +68,12 @@ Parse `$ARGUMENTS` to determine mode and source:
 
 **Session location:** Session JSONL files live in `~/.claude/projects/<project-dir-hash>/`. Locate by scanning for matching content or session ID. See `references/session-reading.md` for JSONL structure.
 
+Every mode's dispatches name the agent's knowledge (the compliance auditor, the health sweep's agents), but the Promotion Verification Gate's judges, in any mode: they get its neutral evidence payload and nothing else.
+
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 ## Compliance Mode
 
 Verify the project's SDLC health across 9 audit dimensions. Full methodology in `references/compliance-methodology.md`.

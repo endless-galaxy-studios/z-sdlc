@@ -703,3 +703,63 @@ changes:
       key and the installed ed25519.py and receipt.pub, before the next gate
       (the digest moved). The ledger keeps its records: no new baseline.
       process/factory-broker.md § After migrating has the steps.
+
+  - id: "0034"
+    date: "2026-12-14"
+    title: "The factory's reply handler: its workflow joins factory-pool after the merge"
+    type: other
+    changelog_ref: "2026-12-14: Every reply CD posts on a factory issue is acted on, by one handler [contract-change]"
+    notes: >
+      Non-optional for a project with the factory bundle. The release adds
+      factory-reply.yml, whose classify job runs on runners.general_replies
+      (the general tier, contract change 0032), and factory-resume.yml no
+      longer listens for comments: the handler dispatches it. GitHub refuses
+      a workflow in a runner group's selected-workflows list before it's on
+      the default branch, so once the migration's PR merges, CD runs
+      `python3 .github/factory/bootstrap.py --apply` with an organization
+      owner's gh login, which lists it in factory-pool. Until then a reply's
+      classify job waits queued (GitHub cancels it after 24 hours), and a
+      question CD answers in that window gets its answer once it's listed.
+      The bundle's new skill, sdlc-reply, installs with the bundle's other
+      skills. process/factory.md § After migrating has the step.
+
+  - id: "0035"
+    date: "2026-12-15"
+    title: "Every dispatch names the agent's knowledge: adapters carry the knowledge-dispatch block's source"
+    type: other
+    changelog_ref: "2026-12-15: Every dispatch names the agent's knowledge [contract-change]"
+    notes: >
+      Nothing to do for a project on z-sdlc's file-based knowledge: the
+      block's source (process/knowledge-routing.md § The dispatch-time
+      contract) and its copies in the skills install by direct copy. A
+      project whose adapter replaces process/knowledge-routing.md (Neuroloom)
+      migrates with an adapter version that carries the knowledge-dispatch
+      block's source in its replacement and rewrites each skill's copy to
+      it; with an older adapter the mirror check reports drift in the six
+      skills that carry the block, and their dispatches fall back to the
+      adapter's existing dispatch-time phrase.
+
+  - id: "0036"
+    date: "2026-12-16"
+    title: "Every skill that dispatches an agent carries the knowledge-dispatch block"
+    type: other
+    changelog_ref: "2026-12-16: Every skill that dispatches an agent carries the knowledge-dispatch block [contract-change]"
+    notes: >
+      A fresh install copies the skills. A migration content-merges them
+      (sdlc-migrate §2.2): where a project replaced a section that now
+      holds the block (marked, say sdlc-plan's Manager Rule), its
+      replacement stands and the merge result is checked for the block,
+      added beside the project's text, never over its marks. The block's
+      source is unchanged.
+      The knowledge-dispatch block now has 24 copies, not six (the mirror
+      table in process/knowledge-routing.md § The dispatch-time contract
+      lists them, the design bundle's sdlc-design-consult among them).
+      sdlc-initialize and sdlc-migrate don't carry it: they run z-sdlc's own
+      copies, outside an adapter's rewrite. A project whose adapter replaces
+      process/knowledge-routing.md (Neuroloom) migrates with an adapter
+      version that rewrites every copy to its source, not only the six it
+      names (contract change 0035), and whose replacement doc's mirror
+      table lists the 24 copies. An adapter whose declared support ends
+      before this release stops the migration at its version gate, before
+      any merge: upgrade the adapter. Drift in the new copies means an
+      adapter that declares support and didn't rewrite them.

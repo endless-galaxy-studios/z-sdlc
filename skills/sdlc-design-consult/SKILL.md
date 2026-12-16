@@ -38,6 +38,10 @@ Dispatch prompts must describe WHAT/WHY — implementation HOW is the agent's do
 
 **Critical:** The `ui-ux-designer` agent starts fresh each dispatch — it has no context from prior dispatches. Everything the agent needs must be in the dispatch prompt. The richer the context brief, the better the options.
 
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 ## Steps
 
 ### 1. Gather Context

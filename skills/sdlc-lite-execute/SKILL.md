@@ -231,6 +231,12 @@ Design Decisions — Phase [M]:
 4. **Binding Design Decisions** that constrain this phase's implementation
 5. **Prior phase artifacts** — when this phase depends on a completed phase that produced data artifacts (seed scripts, config files, type definitions), the dispatch prompt must tell the agent to read those files as the canonical reference. Agents that produce coupled artifacts will fabricate their own values if not told where the canonical data lives.
 6. **Library verification instructions** — when the phase involves external library/framework APIs, tell the agent to verify API usage via Context7 (`mcp__context7__resolve-library-id` → `mcp__context7__query-docs`) before writing integration code. Include the library names and versions from the project's dependency files. Agents must not rely on training data for API signatures, parameter names, or default behaviors.
+7. **Its knowledge** — every dispatch names the agent's mapped knowledge, as the block below says.
+
+<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->
+
 For independent phases, dispatch in parallel using multiple Agent tool calls in a single message.
 
 **Cross-domain knowledge injection:** When a phase requires an agent to work in a context outside its primary domain, consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the other domain's agent and include those knowledge files in the dispatch prompt. Use judgment — only inject when the agent is genuinely crossing into unfamiliar territory. Do not inject for routine single-domain work.
@@ -314,7 +320,7 @@ After ALL phases are done, run the **Review-Fix Loop** (over the work after the 
 **Review-fix loop — critical mechanics.** Canonical protocol: `[sdlc-root]/process/review-fix-loop.md`. Shared definitions (severity, deduplication, Open Minor Findings): `[sdlc-root]/process/finding-classification.md`. These steps are inlined so that skipping the read does not skip the behavior.
 
 1. **Verification gate before every round.** Run tests, type checks, lint, and configured static analysis before the first review round and again after every fix round. Fix failures before dispatching reviewers. (Reference docs have no build gate; they skip this step.)
-2. **Fresh reviewer subagents, every round.** Dispatch each reviewer as a new subagent in its own context window — never inline, never a resumed reviewer from an earlier round. Re-review prompts include the previous round's findings table and the fix diff, require reading the current artifact rather than recalling it, ask for regressions beyond the prior findings, and state that a clean report is an expected, acceptable outcome. Reviewers report findings only; they never fix. Each reviewer's prompt asks it to state the sequence of events that reaches each finding, and asks for its findings in its final message only, with no progress updates.
+2. **Fresh reviewer subagents, every round.** Dispatch each reviewer as a new subagent in its own context window — never inline, never a resumed reviewer from an earlier round. Re-review prompts include the previous round's findings table and the fix diff, require reading the current artifact rather than recalling it, ask for regressions beyond the prior findings, and state that a clean report is an expected, acceptable outcome. Reviewers report findings only; they never fix. Each reviewer's prompt asks it to state the sequence of events that reaches each finding, and asks for its findings in its final message only, with no progress updates. Each reviewer's and fixer's dispatch carries its knowledge, as the knowledge-dispatch block says (`[sdlc-root]/process/knowledge-routing.md` § The dispatch-time contract).
 3. **Deduplicate, calibrate, then classify.** Merge duplicates first: the same issue at the same location becomes one finding that keeps the highest reported severity. Then calibrate every severity by impact × likelihood before labelling it: likely means a normal workflow reaches it, and a finding only an unusual chain of events reaches, unless it loses data or an attacker could choose that path, is a rare-path finding: not `major`, and classified DECIDE; one that loses data or that an attacker could choose is at least `major` however rare its path. Then classify each finding in the Classification Table. Never downgrade a severity to reach the exit bar.
 4. **Fix critical and major findings each round.** Resolve every INVESTIGATE and DECIDE finding. Rare-path findings go to CD together, in one question per round (a headless run lists them in its result and goes on); only those CD says to fix join the minor batch. Minor FIX findings wait: once no critical or major findings remain, they get one batched fix pass. Before dispatching any fix, record the pre-fix snapshot — the tree hash printed by `t=$(mktemp); cp "$(git rev-parse --git-dir)/index" "$t"; GIT_INDEX_FILE="$t" git add -A; GIT_INDEX_FILE="$t" git write-tree; rm -f "$t"` (it includes untracked files and never touches the working tree or the real index) — and run the same command after the fixes for the post-fix snapshot.
 5. **Re-review roster is mechanical.** After every fix round, including the minor batch pass: if any applied fix was `critical` or `major`, or the touched files (`git diff --name-only` between the pre-fix and post-fix snapshots) go beyond the files named in the fixed findings, dispatch the **full roster**. Otherwise dispatch **only the reviewers who raised the fixed findings, plus the standing reviewers** (code-reviewer and software-architect; for reference docs, the skill's standing reviewer, code-reviewer), scoped to the fix diff. A fix that touches a new domain adds that domain's reviewer. Read the Severity column and compare file sets; do not reason about relevance.
@@ -470,7 +476,7 @@ Every execution MUST end with a Completion Report presented to the user, emitted
 Lite execution commits once (step 4), plus once per production gate, and moves the result doc to `completed/` before the report: Commits has one line, or one per gate commit plus the final one, and Full record is the `completed/` path.
 
 <!-- MIRROR-START: writing-for-cd.md#completion-report -->
-**Completion Report.** The report is the code variant of `[sdlc-root]/templates/pr_description_template.md`: the same sections in the same order, with bold labels instead of headings (they read better in a terminal), What was built in place of What you're approving, What you need to do first and Commits last. About 500 words, not counting What you need to do and Commits. Read the template's section rules and its Risk Tiers, with the project's always-high areas, before writing it. The result doc keeps the full record of every file, test and finding.
+**Completion Report.** The report is the code variant of `[sdlc-root]/templates/pr_description_template.md`: the same sections in the same order, with bold labels instead of headings (they read better in a terminal), What was built in place of What you're approving, What you need to do first and Commits last. About 650 words, not counting What you need to do and Commits. Read the template's section rules and its Risk Tiers, with the project's always-high areas, before writing it. The result doc keeps the full record of every file, test and finding.
 
 ```
 # [deliverable ID] done: [what was built, in plain words]
@@ -479,11 +485,16 @@ Lite execution commits once (step 4), plus once per production gate, and moves t
 - [a step outside the code: deploy, migration, environment variable, account, API key]
 - [ ] [a smoke test: what to do in the app, and what to check]
 
+[The whole change in one plain paragraph, for someone who hasn't read the issue: what was wrong, what this does about it, and what it means for people.]
+
 **The problem**
 [What prompted this, and the symptom a user saw, in 1–2 sentences.]
 
 **What changes for users**
-- [each visible change, in the user's terms] — or: Nothing visible.
+- **[title]** ([major | minor]): [what changes, in the user's terms, and why] — or: Nothing visible.
+
+**Under the hood**
+- **[title]** ([major | minor]): [what changes that no user sees but a reviewer should know, and why]
 
 **What was built**
 1. **[the behavior now in the code]** [the alternative it rejects, only where one was weighed]
@@ -507,12 +518,16 @@ Lite execution commits once (step 4), plus once per production gate, and moves t
 - [N] open minor findings, listed in the result doc
 
 **How it was verified**
-- `[command]`: [the result, with counts]
-- [a UI check and what it showed]
-- Not run: [the check, and why]
+[N verified, N failed, N needs a look, N not tested.]
+- Failed: [the check that didn't pass, and what that means]
+- Needs a look: [what the plan asked for that wasn't measured, and what to check]
+- Not tested: [the check, why it couldn't run, and what covers it instead]
+- Verified: `[command]`: [the result, with counts]
+- Verified: [a UI check and what it showed]
 
 **How it works**
 [The approach and how the pieces fit, in a short paragraph.]
+Where it fits: `[module]` (changed) → `[module]` (new) → `[module]`
 
 **Learn the change**
 - Files, in reading order: `path`: [its role in this change]; `path`: [role]
@@ -523,7 +538,8 @@ Lite execution commits once (step 4), plus once per production gate, and moves t
 - Full record: `[the result doc's final path]`
 ```
 
-- **Always present:** The problem, What changes for users, What was built, Deviations (`None.` when there were none), Scope's Tackled line, Scope integrity, Risk, Review focus, How it was verified, How it works, Learn the change's Files line, and Commits. **Left out when empty:** What you need to do, Not tackled, Deferred, a Review focus finding line with nothing to list, and Concepts.
+- **Always present:** the summary paragraph, The problem, What changes for users, What was built, Deviations (`None.` when there were none), Scope's Tackled line, Scope integrity, Risk, Review focus, How it was verified, How it works, Learn the change's Files line, and Commits. **Left out when empty:** What you need to do, Under the hood, Not tackled, Deferred, a Review focus finding line with nothing to list, a How it was verified state with nothing in it (and its count), Where it fits (a change in one place), and Concepts.
+- **Gaps first.** How it was verified lists what failed, what needs a look and what wasn't tested before what was verified, so CD sees how far the evidence goes before the evidence.
 - **What you need to do comes first,** because it is what CD acts on. It holds the deployment guide (manual deploy steps, environment variables, migrations, database changes, account setup) as bullets, and smoke tests as checkboxes. A change users can see always gets at least one smoke test. Smoke tests are user-facing actions: "Open the app and navigate to X", "Try creating a Y", "Check that Z appears on the dashboard". They are things you do in the running application, not CLI commands, unless the deliverable is CLI or terminal tooling.
 - **A skipped phase** goes under Deviations, with its reason.
 - **Evidence, not claims.** How it was verified shows this session's commands and results. Scope integrity comes from the POST-GATE file-deviation log and `git diff --stat` of the work over test and CI paths: a deleted, skipped or loosened test or check is an exception, with its reason.

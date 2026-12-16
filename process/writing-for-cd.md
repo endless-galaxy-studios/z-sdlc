@@ -41,13 +41,13 @@ A personal output style can sit on top, for example to set how deeply terms get 
 | What | Budget |
 |---|---|
 | A status update while working | 1–2 sentences |
-| A question | The decision, why it matters, and each option's consequence in a line |
+| A question | What was found, the decision in one sentence, why it matters, and each option's consequence in a line, the recommended one first. Each option is a real alternative, never a strawman beside the recommended one |
 | The reason a headless run stopped | 1–2 sentences |
 | A discovery check-in (`sdlc-plan`, headless) | About 300 words: only what CD hasn't already decided, one line per assumption and per choice |
 | An end-of-turn summary | About 150 words |
 | An approval brief: a spec's, or a plan's in a headless run | About 450 words |
 | A plan's approval brief in an interactive run (the post-planning report) | About 550 words |
-| A completion report or code PR description | About 500 words (a report's What you need to do and Commits come on top) |
+| A completion report or code PR description | About 650 words (a report's What you need to do and Commits come on top) |
 | An improvement proposal | About 100 words: the change, why (with its evidence) and the expected effect, a line or two each |
 
 ## Status Blocks
@@ -88,7 +88,7 @@ A spec's brief, and a plan's in a headless run, are the plan variant alone, in a
 The execution skills end with a Completion Report, shaped by the block below.
 
 <!-- MIRROR-SOURCE-START: completion-report -->
-**Completion Report.** The report is the code variant of `[sdlc-root]/templates/pr_description_template.md`: the same sections in the same order, with bold labels instead of headings (they read better in a terminal), What was built in place of What you're approving, What you need to do first and Commits last. About 500 words, not counting What you need to do and Commits. Read the template's section rules and its Risk Tiers, with the project's always-high areas, before writing it. The result doc keeps the full record of every file, test and finding.
+**Completion Report.** The report is the code variant of `[sdlc-root]/templates/pr_description_template.md`: the same sections in the same order, with bold labels instead of headings (they read better in a terminal), What was built in place of What you're approving, What you need to do first and Commits last. About 650 words, not counting What you need to do and Commits. Read the template's section rules and its Risk Tiers, with the project's always-high areas, before writing it. The result doc keeps the full record of every file, test and finding.
 
 ```
 # [deliverable ID] done: [what was built, in plain words]
@@ -97,11 +97,16 @@ The execution skills end with a Completion Report, shaped by the block below.
 - [a step outside the code: deploy, migration, environment variable, account, API key]
 - [ ] [a smoke test: what to do in the app, and what to check]
 
+[The whole change in one plain paragraph, for someone who hasn't read the issue: what was wrong, what this does about it, and what it means for people.]
+
 **The problem**
 [What prompted this, and the symptom a user saw, in 1–2 sentences.]
 
 **What changes for users**
-- [each visible change, in the user's terms] — or: Nothing visible.
+- **[title]** ([major | minor]): [what changes, in the user's terms, and why] — or: Nothing visible.
+
+**Under the hood**
+- **[title]** ([major | minor]): [what changes that no user sees but a reviewer should know, and why]
 
 **What was built**
 1. **[the behavior now in the code]** [the alternative it rejects, only where one was weighed]
@@ -125,12 +130,16 @@ The execution skills end with a Completion Report, shaped by the block below.
 - [N] open minor findings, listed in the result doc
 
 **How it was verified**
-- `[command]`: [the result, with counts]
-- [a UI check and what it showed]
-- Not run: [the check, and why]
+[N verified, N failed, N needs a look, N not tested.]
+- Failed: [the check that didn't pass, and what that means]
+- Needs a look: [what the plan asked for that wasn't measured, and what to check]
+- Not tested: [the check, why it couldn't run, and what covers it instead]
+- Verified: `[command]`: [the result, with counts]
+- Verified: [a UI check and what it showed]
 
 **How it works**
 [The approach and how the pieces fit, in a short paragraph.]
+Where it fits: `[module]` (changed) → `[module]` (new) → `[module]`
 
 **Learn the change**
 - Files, in reading order: `path`: [its role in this change]; `path`: [role]
@@ -141,7 +150,8 @@ The execution skills end with a Completion Report, shaped by the block below.
 - Full record: `[the result doc's final path]`
 ```
 
-- **Always present:** The problem, What changes for users, What was built, Deviations (`None.` when there were none), Scope's Tackled line, Scope integrity, Risk, Review focus, How it was verified, How it works, Learn the change's Files line, and Commits. **Left out when empty:** What you need to do, Not tackled, Deferred, a Review focus finding line with nothing to list, and Concepts.
+- **Always present:** the summary paragraph, The problem, What changes for users, What was built, Deviations (`None.` when there were none), Scope's Tackled line, Scope integrity, Risk, Review focus, How it was verified, How it works, Learn the change's Files line, and Commits. **Left out when empty:** What you need to do, Under the hood, Not tackled, Deferred, a Review focus finding line with nothing to list, a How it was verified state with nothing in it (and its count), Where it fits (a change in one place), and Concepts.
+- **Gaps first.** How it was verified lists what failed, what needs a look and what wasn't tested before what was verified, so CD sees how far the evidence goes before the evidence.
 - **What you need to do comes first,** because it is what CD acts on. It holds the deployment guide (manual deploy steps, environment variables, migrations, database changes, account setup) as bullets, and smoke tests as checkboxes. A change users can see always gets at least one smoke test. Smoke tests are user-facing actions: "Open the app and navigate to X", "Try creating a Y", "Check that Z appears on the dashboard". They are things you do in the running application, not CLI commands, unless the deliverable is CLI or terminal tooling.
 - **A skipped phase** goes under Deviations, with its reason.
 - **Evidence, not claims.** How it was verified shows this session's commands and results. Scope integrity comes from the POST-GATE file-deviation log and `git diff --stat` of the work over test and CI paths: a deleted, skipped or loosened test or check is an exception, with its reason.

@@ -35,11 +35,21 @@ This means every agent is responsible for finding its own name in the map and re
 
 ### The dispatch-time contract
 
-Skills that dispatch agents carry a parallel responsibility. Before dispatching, the skill consults the map and includes the agent's mapped file paths in the dispatch prompt, typically as a prefixed instruction:
+Skills that dispatch agents carry a parallel responsibility: the dispatch names the agent's knowledge. This covers cases where an agent's access to the map file cannot be assumed — for example, when an agent is invoked in a restricted tool environment or when the dispatch prompt is the primary vehicle for context — and it is what makes the reads happen. Left to the agent-side contract alone, agents mostly skip them: in 900 measured runs of agents whose definitions carry the Knowledge Context instruction, where the prompt named none of their files, 5% opened one; of 33 runs whose prompt named a mapped file, 27 did (CD, 2026-12-13, which made the dispatch side cover every dispatch). Every skill that dispatches workers, reviewers or fixers carries this block word for word:
 
-> Before implementing, read [paths] for relevant patterns.
+<!-- MIRROR-SOURCE-START: knowledge-dispatch -->
+**Knowledge in every dispatch.** Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the [agent-name] entry and include relevant knowledge files in the dispatch prompt. This holds for every agent you dispatch: a worker, a reviewer or a fixer. List each one with what it covers, under the line "Knowledge for this task: read what bears on it before you start." An agent with no entry gets none, and the prompt says so. A fix or re-review dispatch carries the same list as the first. Cross-domain injection adds the other domain's entries to it.
+<!-- MIRROR-SOURCE-END: knowledge-dispatch -->
 
-This covers cases where an agent's access to the map file cannot be assumed — for example, when an agent is invoked in a restricted tool environment or when the dispatch prompt is the primary vehicle for context. Including the paths directly in the dispatch is a belt-and-suspenders measure: the agent would find them via the map anyway, but the skill makes them explicit.
+| Mirror | Copies |
+|---|---|
+| `knowledge-dispatch` | `sdlc-audit`, `sdlc-cleanup-comments`, `sdlc-create-reference-doc`, `sdlc-debug-incident`, `sdlc-develop-agent`, `sdlc-develop-skill`, `sdlc-develop-verify-skill`, `sdlc-execute`, `sdlc-idea`, `sdlc-ingest`, `sdlc-lite-execute`, `sdlc-lite-plan`, `sdlc-plan`, `sdlc-research`, `sdlc-review-code`, `sdlc-run-runbook`, `sdlc-tests-create`, `sdlc-tests-run`, `sdlc-walkthru`, the `design` bundle's `sdlc-design-consult`, the `github-provenance` bundle's `sdlc-manage-github`, the `factory` bundle's `sdlc-implement`, `sdlc-revise` and `sdlc-reproduce`, and any skill of a project's own that carries it |
+
+The review loops' mirrored blocks (`[sdlc-root]/process/review-fix-loop.md` § Mirrored Critical-Steps Blocks) point every reviewer's and fixer's dispatch at this block, so the skills that copy those blocks apply it to their review rounds too. The markers follow `[sdlc-root]/process/project-section-markers.md` § MIRROR Markers: change the block here and re-copy it into every skill the table lists.
+
+**Why the relevant files, not all of them.** A reviewer's whole mapping can run to sixteen files and 60,000 tokens, and a review round dispatches several reviewers, so reading or pasting every file costs hundreds of thousands of tokens a run. The dispatch names every mapped file with what it covers, and the agent reads what bears on its task: a file it leaves unread is its judgment, not a skipped step (CD, 2026-12-13).
+
+**The factory shows whether it worked.** Every factory run's comment, and the PR body it writes, carries a dropdown of the knowledge files its agents opened, against what was mapped to them and what their dispatch named, built from the runtime's own record of the run, never from what an agent says (`[sdlc-root]/process/factory.md` § The knowledge record). In the factory, `.factory/knowledge.json` lists each agent's mapped files with what each covers, so the orchestrator writes the list without opening every file.
 
 **Cross-domain injection:** When an agent works in a context outside its primary domain, skills may inject knowledge files from *other* agents' mappings. For example, when dispatching an SDET to write tests for a feature, `sdlc-tests-create` looks up the agents who built that feature and includes their domain knowledge in the SDET's dispatch prompt. This ensures the tester understands the implementation's patterns and constraints without having to rediscover them. Skills use judgment here — cross-domain injection applies when genuinely crossing boundaries, not for routine single-domain work.
 
@@ -138,6 +148,7 @@ Skills and agents that reference the knowledge layer MUST use these exact phrase
 | Reading domain knowledge stores | `Read [sdlc-root]/knowledge/<domain>/<file>.yaml` | Use literal domain and file names |
 | Wiring new files to agent mappings | `update [sdlc-root]/knowledge/agent-context-map.yaml` | Use `update`, not "Read and add" or "Connect via" |
 | Appending to discipline parking lots | `Append to [sdlc-root]/disciplines/*.md` | For discipline capture instructions |
+| Naming an agent's knowledge in its dispatch (the `knowledge-dispatch` mirror block, § The dispatch-time contract) | The whole block, between its `MIRROR` markers; it opens with the dispatch-time form above | An adapter that replaces this doc carries the block's source, in its own terms, under the same section name, and replaces each skill copy with that source whole, so every copy still matches its source |
 
 ### Forbidden Phrasings (rewrite to canonical)
 
@@ -234,10 +245,10 @@ Prose-interpreted gates (where the LLM running the skill decides at runtime whet
 
 ## Limitations
 
-**Linear scaling with knowledge volume.** Each agent reads its full file list on every dispatch. As the number of knowledge files grows, so does the context consumed before an agent starts its actual work. There is no lazy loading, no relevance scoring, and no file-level caching across dispatches. For agents with large mappings (e.g., `architect` has 10+ files), this is a real cost.
+**Linear scaling with knowledge volume.** Each dispatch lists an agent's full file list, and the agent picks what bears on its task. As the number of knowledge files grows, so does the list, and the context an agent spends if it reads widely. There is no relevance scoring and no file-level caching across dispatches. For agents with large mappings (e.g., `architect` has 10+ files), this is a real cost.
 
 **Manual map maintenance.** Adding an agent, renaming a knowledge file, or reorganizing the knowledge directory requires a manual update to `agent-context-map.yaml`. There is no automation to detect drift between the map and the filesystem. A renamed file that isn't updated in the map will cause a silent read failure at dispatch time.
 
-**No conditional routing.** Every file in an agent's list is loaded on every dispatch, regardless of what the task actually requires. A `backend-developer` dispatched to fix a one-line bug still loads all backend knowledge files. Task-aware routing — selecting a subset of files based on task type or involved paths — is not supported by the current flat-list structure.
+**No conditional routing.** Every file in an agent's list is named on every dispatch, regardless of what the task actually requires; which ones the agent reads is its judgment, from what each covers. Task-aware routing — selecting a subset of files based on task type or involved paths — is not supported by the current flat-list structure.
 
 A tag-based alternative (where knowledge files carry tags and agents declare which tags they need) would address the last two limitations. That approach would allow richer routing logic and make map maintenance more resilient to file reorganization. No such mechanism exists in the current framework; this is a known area for future development.

@@ -13,7 +13,7 @@ decisions never override them. A project keeps only its settings and operating n
 | `.github/factory/` | The scripts, guards, schemas, tool policies, sandbox settings, workflow templates, the renderer (`render.py`), the workflow policy check, the stack profiles, the setup tools (`bootstrap.py`, `create_app.py`, `host/setup.sh`), the settings' defaults (`defaults.json`), the echo service's source (`echo/`) and their tests | z-sdlc: refreshed by every migration |
 | `.github/factory/factory.json`, `planning.json`, `services.json`, `triage-policy.md`, `README.md`, `host/host.conf`, and the test of the project's paths against the publish guard (`tests/test_codeowners.py`) | The project's settings (`factory.json` over `defaults.json`, key by key: a project sets a key only to change it), its runner host's settings, triage policy and notes | The project: seeded once, never overwritten |
 | `.github/workflows/factory-*.yml` | The workflows, rendered from the templates with `factory.json` | Generated: re-rendered on every migration; CI refuses a hand edit |
-| `.claude/skills/sdlc-triage`, `sdlc-reproduce`, `sdlc-implement`, `sdlc-revise` | The stages' skills. Headless only: the workflows run them, so they have no commands | z-sdlc |
+| `.claude/skills/sdlc-triage`, `sdlc-reproduce`, `sdlc-implement`, `sdlc-revise`, `sdlc-reply` | The stages' skills, and the reply handler's. Headless only: the workflows run them, so they have no commands | z-sdlc |
 
 Not installed: the production tier, its broker, operations catalog, runner and host setup (D4
 rule 16). It is per project and per host (`[sdlc-root]/process/production-gates.md` covers gates in
@@ -59,13 +59,41 @@ Posting under several identities would silently break resume, and an agent holdi
 5. **Marker grammar.** Markers form a block of consecutive lines at the top of a factory comment (D4's gate markers on execution PRs follow D4: the tracker records which plan an execution PR runs and the gate it stopped at, and the broker rebuilds what may run from the plan itself):
    - **stage marker,** first when present: `<!-- factory-stage: <stage> [k=v ...] -->`, meaning "waiting on CD; a reply restarts `<stage>`";
    - **decision record:** `<!-- factory-triage: {...} -->`;
+   - **questions,** on a stop's comment after the stage marker (triage's decision record between them; `questions.py`): `<!-- factory-questions: {"v":1,"stage":...,"questions":[{"id":"q1","found":...,"ask":...,"why":...,"options":[{"code":"1a","label":...,"consequence":...,"recommended":true}]}]} -->`, the questions the comment asks in words, each option with its code (the question's number and the option's letter; CD, 2026-12-13). A question has no options (CD answers in words) or 2 to 4, the recommended one first; `why` and `recommended` are left out when empty. A reply line that starts with a code picks that option, and CD's words on it and after it go with the pick. A stage's issue context carries the question it's waiting on (`questions`, from the newest stage-marker comment) and CD's picks since (`answers`). A question from before questions had options, a stop with none, or one whose marker was left out for size has no marker: its replies are read as words;
    - **deliverable reservation:** `<!-- factory-id: Dnn -->`, posted by the plan stage's claim job before planning starts (F11 without a push to `main`): the next ID is the highest of the catalog's Next ID (its line in any formatting: `Next ID: **D74**`, `**Next ID:** D74` or plain, with only markup before it on its line), its rows and every earlier reservation, plus one, claimed one at a time across the repository;
-   - **revision count:** `<!-- factory-revise: N -->`, one per revise run that commits (an answer that changes nothing carries none; F16: a limit of 3 per code PR, 5 per spec or plan PR, which never refuses a revision: one at or past it runs and marks the PR `factory:escalated`; CD, 2026-12-13).
+   - **revision count:** `<!-- factory-revise: N -->`, one per revise run that commits (an answer that changes nothing carries none; F16: a limit of 3 per code PR, 5 per spec or plan PR, which never refuses a revision: one at or past it runs and marks the PR `factory:escalated`; CD, 2026-12-13). The revision comment's second line is the reply ledger's marker (below), listing the requests it answered by ID, so they're consumed; a code revision's third is its verification's copy (below); an answer with no commit carries the ledger's line alone.
    - **halt,** on the issue (`halt.py`, § Labels' `factory:stop` and `factory:pause`): `<!-- factory-halt: {"label":...} -->` when the listener stops or pauses the issue, again under the new label when stop replaces pause; `<!-- factory-held: {"workflow":...,"item":...,"run":...} -->` for each run it cancelled or start it held, which the lift re-runs, once; `<!-- factory-stopping: {...} -->`, the same fields, for each run `factory:pause` left to stop at its agent's next step, which the lift re-runs only when it ended in failure with no unfinished-work record naming it (stopped before its first commit); and `<!-- factory-lift: {} -->` when CD takes the label off, or CD's own start drops the halt and what it held.
+   - **held step,** on the issue: `<!-- factory-owed: {"v":1,"workflow":...,"item":...,"run":...} -->`, a step the factory continued itself and held while CD's replies waited (rule 7); a claim's `owed` (`rerun` or `dropped`) settles it.
+   - **reply ledger,** on the issue and its PRs (`reply_state.py`, rule 7): `<!-- factory-replies: {"v":1,"from":...,...} -->` opens every comment the reply handler posts, and is a revision comment's second line (with `"action":"revise"`, the requests it answered, the handler's `claim` when a reply asked for it, and `"done":true`: the receipt of a run that did the work, which no run cites and the sweep never releases). A revision that ran out of time (`escalated`, with a major finding that starts `Unfinished`) posts `"action":"stopped"` instead, with `base`, where its own work started (the PR head, or its merge of the default branch), as one stopped in its resolution does (§ Resolving conflicts): it consumes none of CD's requests for good, but keeps every one for the next revision of the PR (`reply_state.py`'s `kept`, counting only those CD's replies still hold), which takes them, marked `kept` in its context, with whatever starts it, and answers what's left (CD, 2026-12-15: CD never says a thing twice). Its result can't say which request it reached (a response answers a request in words, never by ID), so it keeps them all; the next revision's context carries each revision that kept them (`kept_from`: its `base` and its comment), and its review covers that revision's changes with its own, since they may be unreviewed. A claim lists the reply IDs it acted on, by kind (`"replies": {"comment": [...], "review": [...], "inline": [...]}`), with its `action` and the handler's `run`; a release gives a claim's IDs back (`"release": <the claim's comment ID>`); a claim over replies on more than one thread goes on the issue, whose ledger is read as long as the item is; an acknowledgement while a run works lists them under `deferred`, and a notice that a reply couldn't be read under `noticed`, and neither consumes them; an answer on a PR the handler asked CD to give on the issue instead, before the restarted stage read the handler's claims (2026-12-15), is listed under `redirected`: no longer written, and still read as the handler's last word on those replies (none is pending again, claimed by a continue or read as a revision request). `from` is the cutoff its writer used: replies before the earliest `from` any marker carries are history, whichever comment carries it (two writers can each post before seeing the other's).
+   - **walkthrough copies,** for the app (`implement_guard.py`, § Where to look's walkthrough): a code PR's description ends, just above its footer, with `<!-- factory-brief: {"v":1,"head":...,"brief":{...}} -->`, the brief as the agent returned it and the head it describes, with `moved_from`, the base its checks ran on, when the commits moved onto a newer one (a body the App writes whole is read on any line). A code revision's comment carries `<!-- factory-verification: {"v":1,"head":...,"verification":[...]} -->` after its ledger line, since revisions never rewrite the description (CD, 2026-12-13): a reader takes the newest by head. Nothing in the factory reads them. Either is left out, and the agent record says so, when it would push its text past 60,000 bytes.
    - **unfinished-work record,** on the issue (`unfinished.py`): `<!-- factory-unfinished: {"v":1,"pr":...,"head":...,"run":...,"left":...} -->`, from implement's writer job when an execution or direct fix stops before its time limit or for `factory:pause` (status `unfinished`, with what is left as its `reason`). `pr` and `head` are the PR it published to and the commit it pushed; `left` is that reason. It also carries `plan` when the run had one, since a run's inputs can't be read back, and a continue must use the record's own. A record from before implement's advisor comparison was retired may name that run's `advisor`: it still reads as a record, a lift says it can't carry it on, and implement's continue refuses it. Implement's `continue_pr` carries on from a PR's head when the newest record for that PR names it, as it does from the head the last finished gate ran on: a push since either is refused. The comment says how to start it. A run killed at the limit publishes nothing, so it leaves no record.
+   - **stop record,** on the issue or a code PR (`unfinished.py`): `<!-- factory-stopped: {"v":1,"pr":...,"head":...,"run":...,"work":...} -->`, in the leading block of every comment for a stop that pushed to a code PR: implement's report (done, escalated, unfinished, a gate stop), a revision's and a resolve's comment (after the verification's copy). `work` is what's left at that head: `revision` (a revision out of time, which keeps CD's requests for the next revision, rule 5's reply ledger, which carry-on reads first; a resolve carries it on, and the next revision, which takes them, records its own; execution work outranks it, so settling the requests never clears an execution's), `execution` (an unfinished stop, a gate stop, an escalated execution with production gates its plan still has to pass, an implement run's `Unfinished` finding, or the execution work left at the head a revision or resolve started from, which neither finishes), or `done`. A resolve of a head no record covers records nothing: a merge never says a push it didn't make is done. A head with no record of its own has execution work left when the PR's newest stop left some (it moved past that stop with no record the work got done); otherwise, a revision's stop included, it's unrecorded, which carry-on parks, or, on a PR with no stop record at all (from before these records), unknown, read as before.
+   - **resolve record,** on a code PR (§ Resolving conflicts): `<!-- factory-resolve: {"v":1,"head":...,"merged":...,"status":...} -->`, from the revise workflow's gate (`held`, with `why`) and writer (`resolved`, `escalated` or `failed`): the PR head a resolve started from and the default branch's commit it merged. A record whose status isn't `held` makes that head tried.
+   - **wait notice,** on the item a run waits for (`wait_notice.py`, rule 7): `<!-- factory-queued: {"v":1,"kind":"turn","workflow":...,"item":...,"run":...,"behind":...} -->` for a run waiting its turn in its concurrency group, said once per workflow, item and run ahead (when GitHub puts a newer run of the workflow in the waiting one's place, the notice is edited to link it); `{"v":1,"kind":"runner","workflow":...,"item":...,"run":...,"job":...,"job_id":...}` for a stage's agent waiting for its runner, once per queued job (a re-run's job is another); `{"v":1,"kind":"halt","workflow":...,"item":...,"run":...}` for a PR's run a halt held or cancelled, said on the PR (the held marker stays on the issue); `{"v":1,"kind":"conflict","pr":...,"head":...}` for a conflicted PR past the conflict sweep's two resolves, once per head (§ Resolving conflicts); `{"v":1,"kind":"replaced","run":...,"attempt":...,"by":...}` for a gate run waiting for CD's approval that a newer request made stale and the gate run's `prepare` cancelled. None is the handler's: with no reply ledger yet, the history cutoff's "App's newest comment" passes over them and over a resolve's hold (`reply_state.only_a_wait`), so a notice never makes one of CD's replies history.
 
    Writer jobs escape `<!--` in agent text and validate every value they write into a marker. Resume reads the leading marker only from comments by the App's bot user, matched by ID (REST has returned its login in different case), and maps stages to workflows through an explicit allowlist. The claim job's reservation scan also counts `github-actions[bot]` reservations from before the switch.
 6. **Resumable questions go on the issue.** A stage that pauses about a PR puts its question on the issue with `pr=<n>` in the marker. Non-resumable notices on a PR (such as F16's escalation) are allowed.
+7. **Every reply CD posts on a factory issue or one of its PRs is acted on, by one handler** (CD, 2026-12-07: "My replies are KING"). `factory-reply.yml` takes every comment on an open issue or PR; the factory's issues are the ones with a `factory:` label, the App's triage decision, or the weekly improve report, and a factory PR (its branch `factory/<n>-<kind>`) is issue n's. A review that isn't "Request changes" reaches it through `factory-revise-trigger.yml`, a split PR's included; a "Request changes" review or `factory:revise` still starts a revision directly, which reads the requests the handler hasn't acted on (rule 5's ledger), so one request has one consumer. The answer goes on the thread CD wrote on.
+   - **CD's rules for replies** (CD, 2026-12-15), which every row and job below follows:
+     - **A posted reply is acted on as posted.** The factory never tracks an edit or a delete; a correction is a new reply, and where two of CD's replies disagree the newer one wins.
+     - **CD never says a thing twice unless nothing else can work.** A request a run couldn't finish passes to the next run; an answer CD gave where the stage doesn't read (a PR) reaches the stage through the handler's claim.
+     - **No work is done twice.** A start that waited in a queue checks again what it would start, and skips what has already started or finished.
+     - **Nothing is marked ready that isn't.** Carry-on marks a PR ready only when its head has no unfinished work.
+     - **An older gate waiting for CD's approval is handled first,** while its request still stands: a later request for that gate waits for it, and the answer says so, with its link. A request a newer one replaces (the PR moved to a new head, or CD asked for the gate again: D4 rule 17) is cancelled instead, since approving it would only be refused, and the PR says which run takes its place.
+     - **Nothing waits in silence.** Whenever the factory waits (for CD's answer, an approval, another run, a queue, a halt, a hold), the item says so once: what it waits on, and what ends the wait.
+   - **intake,** hosted and read-only, reads the item and CD's pending replies (`reply_state.py`): CD's comments (people.py) minus the IDs the ledger (rule 5) consumed, and none from before the handler first wrote, so the first run after a migration acts on nothing old. It reads the state, and the first row of § The reply handler's actions that matches.
+   - **classify,** an agent with Read, Grep and Glob only (`improve-tools.args`) on the general tier's replies runner (Enablement step 8), picks one action the row allows and writes the answer (`sdlc-reply`). Only CD's pending replies are instructions; the thread is evidence. A reply that only says "stop", "halt" or "pause" needs no agent: a reply can't stop anything, so it's answered with the halt labels (§ Labels). Nor do replies that only pick a waiting question's options (rule 5's questions marker, on `factory:needs-input`): when every question has options, one code for each, each reply newer than the question and on the issue, they continue its stage. A pick with words, one that leaves a question open, or two picks for one question go to the classifier, which gets the question and CD's picks.
+   - **A mixed batch** (CD's answer to the question the issue waits on, beside an unrelated comment on a PR) never waits whole: the classifier's result names the replies its action is for (`replies`), and on a waiting issue act claims those alone. After a continue, the rest wait for the restarted stage, whose drain reads them on their own row, and the continue's answer says so; after an answer, the handler reads them again at once. A held step stays held until the last reply is handled. On any other row, when the classifier names a reply intake never read, or when a reply left would be on a split PR (read alone, it would make the row the split PR's, and the restart's recheck would find the issue moved on), the whole batch is acted on, as before.
+   - **act,** the writer, reads the item again. When it moved since intake (a newer reply, a label, a run, a PR), it dispatches the handler once more and stops; on that second read it acts on what's there, but only to do what the reply was read as asking: a **continue** that would now start something else (triage again in `wait`, the label's stage in `in flight, no run`) is answered with what changed, as carry-on's moved case and revise's moved PR are. It refuses an action the state no longer allows and says why, works out every target itself, posts the answer as the App with the claim, and dispatches what follows: `factory-resume.yml` for **continue** on `factory:needs-input`, with the claim and the reply's author, whom resume checks again; resume passes the claim to the stage it restarts, as `factory-release.yml` does to a stage it starts for a reply, and the stage reads the claim's replies as CD's answer (`reply_state.py claimed`). A failed dispatch posts a release, which leaves the replies pending. A continue's claim records what it starts (`route`), and the release or resume run it dispatches checks again when it starts (`reply_act.py recheck`): when a run of that stage for the issue started since the claim (created or re-run since), or where going on leads moved (the label moved on, a newer question), it starts nothing and says so on the issue: a newer question, named with its options; or what going on would start now, which CD's reply wasn't about, so it's CD's to say (the one case nothing else can work, and the note says why). While a stage run of the issue works, it hands the claim back instead, as act defers a reply: the replies are pending again, the run's drain hands them to the handler when it ends, and the note says it waits for that run and acts once it ends: nothing for CD to say again. Carry-on with requests a revision kept (`kept`: it ran out of time, or stopped in its resolution) starts the revision that answers them, with CD's reply among them. Otherwise carry-on's ready reads the PR's current head's stop record (rule 5): a head with execution work left stays a draft, as does one no stop record covers, and the answer says why (a revision's work is the kept requests, settled once a receipt lists them). The recheck also needs the claim live on this issue's ledger (not released), lets a halt set since the claim be the stage's own start's to hold (as long as what going on starts beneath it is still what the claim was for), and starts nothing when it can't tell what going on would start. A release starts only the stage the recheck checked, a resume restarts only from the question it checked, and a resume that finds the issue no longer waiting says so on the issue: what waits now, by the recheck, which never hands the reply back there (`--no-hand-back`: what moved the issue on started any run working on it, which reads CD's answer in the thread).
+   - **While one of the item's runs works,** the replies get one acknowledgement and wait for it. It links each run they wait for and says what ends the wait: the run's end, or, for a gate run waiting for CD's approval, CD approving or rejecting it. Each stage whose runs are an item's (triage, plan, implement, revise, revise-doc, gate, release) ends with a `drain` job: after every other job, however they ended, a cancel included, it dispatches the handler for its item. The handler, never a stage, has none.
+   - **How each wait is said** (CD, 2026-12-15: "make the Factory say that it's waiting for an answer to anything that it's currently waiting on, rather than leaving it up in the air"). Every wait is said once on its item, even one GitHub shows on its own pages: what it waits on and what ends the wait, as the App, with a link to the run or gate when there is one. Most already were: a held step (`factory-owed`), a halt's hold and what its listener cancelled (on the PR too for a PR's run), a gate's request and a release gate's merge, a question, a resolve's hold. A gate run waiting for CD's approval that a newer request replaces (CD asked again, a release PR merged, or the factory asked again at the PR's head now) is cancelled as before, and the PR says so once, when the gate run's `prepare` has finished: the run replaced, why, and what takes its place (a run that stays, or this run once its request is shown; when this run stopped first, that it doesn't, and how to ask again). The replaced run's own `report`, never approved and named by that notice (it waits up to a minute for it), posts nothing: it has no result, and an error telling CD to re-run and approve it would contradict the notice. Two waits GitHub keeps to its own pages get a notice of their own (`wait_notice.py`, rule 5's wait notice):
+     - **A run waiting its turn:** the factory runs one stage of an issue at a time and changes a PR in one run at a time (the concurrency groups `factory-issue-<n>` and `factory-revise-<pr>`). A run queued behind another runs no job, so what dispatched it says so: CD's start label (`factory-start.yml`), `factory-release.yml` and `factory-resume.yml` check after their dispatch, once GitHub lists the run they started; `factory-revise-trigger.yml`, whose review path holds no App token, dispatches `factory-waiting.yml` after its own dispatch to check the same.
+     - **A stage's agent waiting for its runner** over 15 minutes (busy, offline, or in a group that doesn't allow the workflow), and a gate run CD approved whose `execute` waits for the production runner: the hourly sweep says so, and says a run waiting its turn over 15 minutes that nothing said at its dispatch.
+     A stop that waits on CD says what ends the wait too: an escalated stop (a reply asking for changes, or to carry on; a spec or plan PR's merge), and `factory:wait` (a reply to go on, or `factory:triage`). An escalated implement stop whose head still has work left (a production gate to pass, a step not finished) offers no carry-on, which would be refused: only the changes.
+   - **A step the factory continues itself waits for CD's replies** (CD, 2026-12-15): triage's next stage, reproduce's plan, implement's gate request and a gate's continuation pass `continuation`, their own run's ID (the gate's request: no requester), and that run's first job holds it while CD's replies wait (`reply_state.py waiting`), with a `factory-owed` marker on the issue. On an item with no reply ledger yet, the history cutoff is the App's newest comment from before the continuing run's latest attempt started, else that start (`--since-run`, read only then), so a reply CD posted while that run worked waits even though its report came after it; the hold writes the cutoff it read with as the ledger's first marker, so the held run's drain and the sweep read the reply too. Its drain hands the replies to the handler. After an answer or a question back, the handler re-runs the held step (unless a newer run of it started), with CD's reply in its thread; a revision, a continue or a carry-on CD asked for replaces it, and the claim says so (its `owed`). A bare "stop" settles nothing. CD's own starts never wait.
+   - **Every pass checks its own item's claims** (CD, 2026-12-15): one that started nothing after 15 minutes, or whose run failed, is released once, as the sweep would, and the handler reads the item again. The hourly sweep is hourly only when GitHub starts schedules on time.
+   - **The hourly sweep** (`reply_sweep.py`; GitHub can start a schedule hours late, so a dispatch of `factory-reply.yml` with item `all` and source `sweep` runs it now) visits issues with a factory label or an open factory PR, the App's weekly improve reports (which carry no label) and release PRs (items of their own), but not an issue the App triaged that has since lost its label and has no open PR, which a reply there reaches again; it frees what no drain will: replies waiting with no run of the item working (a run that never reached its drain, a classifier that failed with nothing coming); a claim whose action starts a run that no run cites after 15 minutes, or whose run failed, which it releases once (never one older than a day, whose run may be past the runs it can see); and a classifier queued over 15 minutes, which gets one notice, with its run, that the replies runner isn't taking work. Then it says the waits nothing else said (`wait_notice.py sweep`, above).
+   - **notice** says once when intake or the classifier failed: the reply stays pending, and the next pass reads it.
 
 ### Forbids
 
@@ -79,9 +107,12 @@ Posting under several identities would silently break resume, and an agent holdi
 ### Costs
 
 - Every stage costs a second job on GitHub-hosted minutes.
-- Adding a stage takes three touches: its workflow, its entry in `stages.json` (the markers resume restarts it with, and their in-flight labels), and the runner group's selected-workflows list.
+- Adding a stage takes three touches: its workflow, with a `drain` job last when its runs are an item's; its entry in `stages.json` (the markers resume restarts it with, and their in-flight labels); and the runner group's selected-workflows list.
 - Phase 2 pushes need artifact plumbing between agent and writer jobs.
-- A reply posted while a stage runs restarts nothing (the label is already swapped); CD replies again after the stage comments.
+- A reply posted while one of the item's runs works is acknowledged and waits for the run to end.
+- Each stage's run ends with a short hosted drain job, which starts a handler run; it ends at intake when nothing waits. The hourly sweep is one more short hosted run.
+- Every comment on an open issue starts a short hosted intake job, which ends at once on an issue that isn't the factory's; a reply the classifier reads takes a run on the general tier's replies runner.
+- Every revision CD asks for by review or `factory:revise` takes one more short hosted run (`factory-waiting.yml`), which says whether it waits its turn; CD's start label, a release and a resume read the item's runs once more for the same.
 
 ### Revisit when
 
@@ -412,7 +443,7 @@ The code-writing stages can't see a web app run. Triage confirms UI bugs from co
    - **The agent writes only `.factory/evidence/`:** screenshots (PNG), at most one video (WebM) and one Playwright trace, with a `manifest.json` that says, for each file, its step, what it shows and whether it shows the bug. That's the verify skill's own layout (`[sdlc-root]/process/verify-command.md` § Companion). Reproduce and verify runs record video; other browser runs take screenshots and the trace only. The project's evidence helper empties the folder when each Playwright invocation starts, so the last invocation's files are the ones that ship, unless the stage puts the proof's back after a filmed pass (below). The viewport is fixed, and the video short. `with-browser` exports `FACTORY_EVIDENCE_VIDEO=1` in the stages and `0` in smoke, from `browser.conf`, so the helper knows when to record. The trace is taken without screenshots when the run records video (rule 5): measured on Playwright 1.61, a 90-second run's trace was 61 MB with them, past the 50 MB trace limit `evidence.py` keeps, and 4 MB without. It marks each action, but it isn't what CD watches: on a canvas app its snapshots don't show the board, and it doesn't open on a phone or reach the archive. A reproduce run that kept no video says so in its report (`reproduce_report.py`).
    - **The proof runs as CI runs it, and a filmed pass runs last** (CD, 2026-11-23: "i want to be able to read this report, watch the video and understand what's happening"). The proof is never paced or captioned, and never uses Playwright's annotated video (`showActions`, in 1.61), which waits before every input on its context, 500 ms by default: that can hide a race or break a short UI window, so a factory run would disagree with CI's run of the same spec, and its cursor goes to a move's end point before the move's steps run. The film module draws only the pointer and press rings on the proof (CD, 2026-12-14), from the page's own events, in an overlay no hit test sees, without a round trip to the page: the proof's video is the one that usually ships, and a pointer you can see is worth having even at full speed. But an unpaced stepped move goes as fast as the browser takes input (measured, 5 to 18 ms a step on a light page and about 50 ms on the pilot project's canvas board), so a state that lasts one step shows for a frame or two of a 25 fps video at most, so even with the pointer drawn, CD can't follow it. So, where the project's evidence helper loads the film module, the stage runs the same spec once more, last, alone, with `with-browser --film` (`FACTORY_EVIDENCE_PACE=1`), and that pass's evidence ships, unless it didn't run cleanly or the bug shows only in the proof (below). Since the helper empties the folder when the filmed pass starts, `with-browser --film` first keeps the proof's folder as `.factory/proof-evidence/`, and `with-browser --ship-proof` puts it back as `.factory/evidence/`. A copy already kept stays, so a filmed pass run again keeps the proof's, not the first film's; a run without `--film` is a proof and drops it, even one that writes no evidence, so nothing else runs through `with-browser` between the filmed pass and `--ship-proof`; a run whose front end doesn't answer keeps and drops nothing. With nothing kept, `--ship-proof` changes nothing and fails, since it can't tell whose files the folder holds: run the proof again, and its files ship. In it, the helper loads `evidence_film.mjs` (`$FACTORY_EVIDENCE_FILM`, installed read-only beside `with-browser`):
      - `filmContext` on the recorded context, before its first page opens, draws the pointer from the page's own pointer events, a ring on each press, and a caption strip at the bottom edge (or the top, for a layout whose bottom holds what CD needs);
-     - `caption` puts each step's words on the picture when the helper records the step;
+     - `caption` puts each step's words on the picture when the helper records the step. In the filmed pass each caption on the filmed page, a step's or a gesture's "Watch", is also a chapter of the video (CD, 2026-12-15): the module writes `[{"step", "at_ms", "text"}]` to `.factory/evidence/chapters.json`, which `with-browser --film` names in `FACTORY_EVIDENCE_CHAPTERS`, so a new run's reset and `--ship-proof` drop it with the film's video. `step` is the n a "Step n: " caption names, else null. `at_ms` is read in the page, on the browser's own clock and from `performance` as it was when the document started (so `page.clock` can't move it): when the page set the caption, from when the page's first document first rendered (the task after its first animation frame, so that frame's own work counts), just before Playwright's video starts, at the page's first frame. A Node-side time is off by the time from opening the page to that frame: 0.3 s on the pilot project's browser host. Measured on the pilot project's browser host, each chapter came within 122 ms of its caption's first frame (from 29 ms before to 122 ms after). On a local Chromium it came 8 to 110 ms after, with an animated page, an idle one, a navigation before the first caption, a paused clock, a page that blocks rendering for 1.5 s at load and one whose first animation frame does (timed from when the document started instead, the blocking page's chapters came 1.55 s late). Each real document reports its first rendering through a Playwright binding, the one thing the filmed pass adds to the page's window, from the browser's own `requestAnimationFrame` and `MessageChannel`, used once as the document starts. Only the first context filmed before its first page opens gets chapters, and a page that showed content before its first navigation, through `setContent` (the page's or its main frame's) or a caption on its blank document, gets none (its video started before any start the page can tell). Only captions that showed count: on a document that rendered, and of what was set there before its first frame, only the last, at that frame, unless a clear (an empty or blank caption) came after it. A clear is never a chapter itself. What it can't see, so a spec doesn't do it: footage of the new page's blank document before its first navigation. The blank page draws its own first frame about 0.1 s after it opens, and the video starts there, so a page that waits longer before navigating gets every chapter early by about the rest of the wait (measured locally: 0.2 s early after a 0.3 s wait, 0.9 s after 1 s). Content put there by other means (`page.evaluate`, a pointer move the overlay draws) does the same. Open the page and navigate at once. A caption replaced within one frame (an empty gesture) keeps its chapter, at the moment it was set;
      - the spec makes the moves and presses that show the bug with `page.mouse` (moves in steps, presses where a move ended) and `page.keyboard`, and wraps them in `gesture(page, label, fn)`. It shows "Watch: <label>", holds each step of a `page.mouse` move 80 ms after the browser takes it (two frames at 25 fps), so the page sees the steps at least that far apart, and waits 400 ms before a press, click or key. A typed string then goes a character every 80 ms (Playwright's own `delay`; at most 1.5 s added in all, as for a move, and a longer delay from the spec kept), so it's seen typed, not appearing at once. Under that cap, a string of more than 37 characters in one call would hold each key less than 40 ms, a frame of the video: it runs at the cap and counts as unpaced, unless the spec's own `delay` is 40 ms or more. So in the filmed pass a key is held about 80 ms and the app's handlers run between characters: a debounced search or a keyup handler can behave differently from the proof. `insertText` puts its whole string in at once, as one action, like a paste. The module adds at most 1.5 s to a move; a slow browser's own time per step comes on top (each paced step is a call of its own, and a trace that snapshots each call makes it slower: about 210 ms a step on the pilot's board). Holding only what a step's round trip didn't take would be faster there, but on the browser host it let two steps reach the page 7 ms apart: part of a round trip's delay can come after the page already has the event. Setup outside a gesture runs at full speed, so the video stays short.
 
      Nothing outside a gesture waits, and a paced move sends the points Playwright's own interpolation would, one at a time; where a locator action has moved the pointer since `page.mouse` last did, the start isn't known and the move runs unpaced. Inside a gesture the module also counts what can't be called paced, and each logs "[film] a move ran unpaced: ...":
@@ -438,10 +469,10 @@ The code-writing stages can't see a web app run. Triage confirms UI bugs from co
 
      The rule lives in the module, so a helper doesn't restate it (`paceCounts(page)` gives the counts behind it). `caption` cuts a longer caption itself. The module measures text as `evidence.py` measures `shows`: in characters (code points), printable as Python's `isprintable` means it. The module may be loaded from the helper or from a fixture that hands it to the helper (the pilot's import guard allows only the fixture). A test outside the project's `import()` reach (vitest's) can load it with `createRequire`, which needs Node 22.12 or later. Where neither reads `$FACTORY_EVIDENCE_FILM`, the stage runs no filmed pass: the proof's evidence ships, and the stage's report says the video isn't paced.
    - **When the two passes disagree on the bug's own check** (one fails the check of the mechanism and the other passes it), the behaviour depends on speed: that's a finding, never noise. A timeout, a failed precondition, or a pixel comparison under the overlay isn't a disagreement: run the filmed pass again, or put the proof's evidence back (`with-browser --ship-proof`) and say the filmed pass didn't run cleanly. Reproduce: the bug only in the filmed pass is `partially-reproduced`, "only at a person's pace", and the film's evidence ships; the bug only in the proof is `reproduced`, the proof's evidence ships (`--ship-proof`), and the report says the film doesn't show it. Implement, execute and revise: a fix that holds in the proof and fails in the filmed pass isn't done; fix it, or escalate with the finding. They run the spec failing and then fixed, and film the fixed code; the failure shows in the reproduce step's own video when that ran. So the film's evidence ships when it ran cleanly and shows what the proof showed, or shows a failure the proof missed; the proof's ships when the film didn't run cleanly, or misses the bug the proof shows.
-   - **`evidence.py` packs it, after the agent and quiesce,** from the frozen copy. It reads only regular files directly in that directory, without following a link, and only those the manifest lists. It checks each file's first bytes for its kind (PNG, WebM, a trace's zip) and keeps it as recorded. It enforces the caps (20 screenshots, 5 MB each; 50 MB of video; a 50 MB trace; 150 MB in all), and it writes a report with the screenshots and the manifest inline that runs no script and loads nothing. What it drops, it says why.
+   - **`evidence.py` packs it, after the agent and quiesce,** from the frozen copy. It reads only regular files directly in that directory, without following a link, and only those the manifest lists. It checks each file's first bytes for its kind (PNG, WebM, a trace's zip) and keeps it as recorded. It enforces the caps (20 screenshots, 5 MB each; 50 MB of video; a 50 MB trace; 150 MB in all), and it writes a report with the screenshots and the manifest inline that runs no script and loads nothing. What it drops, it says why. A `chapters.json` beside them (the film module's, above) becomes the record's optional `chapters` when the video is kept: at most 50, in time order, each text checked as a `shows` is, and as many as fit 64 KiB of record (it reaches the writer job as one environment string), with a note first in its dropped list when some didn't. The report lists them all under the video. Without it the record is unchanged.
    - **The report is the one link CD needs, on a phone too** (CD, 2026-11-22, over a hosted viewer: "maintaining no code is a plus, and we can just archive the report"). A video of at most 20 MB goes inside it, as a `<video>` element whose source is the WebM as a `data:` URL, and its content policy allows media from `data:` alone. The page sets a phone's viewport. Measured on CD's iPhone, in Safari over HTTPS: Playwright's WebM played that way, unconverted, under that policy, at 4.2, 12.7, 21.2 and 33.9 MB ("they certainly did take some time to load"), while a video handed to the player through a script didn't play, so the page has no script. The video comes after the manifest's table, which shows while it loads: a page shows nothing past a `data:` URL until all of it has arrived. GitHub serves the report's artifact inline, as a page, and the video and trace as downloads. The video's bytes are only header-checked, as before, and a browser now reads them when the page opens rather than when CD downloads the file. A bigger video goes beside the report as its own artifact, and the report says so. `evidence.json`'s `video_in_report` says which.
    - **Each file goes up as its own unzipped artifact** (`actions/upload-artifact`, `archive: false`): the report, the trace, and the video when it isn't inside the report, kept 90 days. They open in the browser. `workflow_policy.py` holds an agent job's uploads to the runner's temp directory or an execution file, never the workspace, and allows only the packed evidence unzipped.
-   - **The writer job adds the links** (D2 rule 3): to the report ("report, with the video" when it holds it), a separate video and the trace, each built from the run's URL and the artifact's ID, never from agent text. It also adds the archive path, `<factory.json evidence.archive>/<repository>/<issue>/<run id>/`, known in advance, and the manifest as text, every caption escaped like the rest of the agent's text. A record that doesn't check turns the section into one line saying so; the run isn't lost.
+   - **The writer job adds the links** (D2 rule 3): to the report ("report, with the video" when it holds it), a separate video and the trace, each built from the run's URL and the artifact's ID, never from agent text. It also adds the archive path, `<factory.json evidence.archive>/<repository>/<issue>/<run id>/`, known in advance, and the manifest as text, every caption escaped like the rest of the agent's text. Under the video's link it lists the video's chapters, `0:24` and the caption, escaped the same way, in at most half the section's share; the rest, and any the record couldn't hold, are left to the report. A record that doesn't check turns the section into one line saying so; the run isn't lost.
    - **After 90 days, the archive keeps it** (CD, 2026-11-20: "so it's never gone"). `host/evidence_archive.py`, on a timer on the host that keeps it, as its own user with a read-only Actions token, pulls each run's report under that path, with the video when it's a separate file (CD, 2026-11-22: the report, and a video too big to go inside it, "keep the big videos too"; the trace, a desktop debugging tool, lasts GitHub's 90 days). It takes only the factory's implement and revise runs on the default branch, since any workflow can upload a file by those names. It learns the issue from the run's `evidence.json`, which `evidence.py` writes from the job's own environment, and it never overwrites. `host/setup-archive.sh` installs it with root, on storage the host already has: redundant, with a quota and daily snapshots. Creating that storage is the host's own business. Until a host runs it, evidence lasts GitHub's 90 days, and `evidence.archive` stays empty so no PR names a path that doesn't exist. Its first live pull, on the pilot project's archive host (2026-11-22), took a run's report, video and trace. The archive is one copy, on that host's redundant storage with its snapshots, and none offsite (CD, 2026-11-25): it keeps agent-made screenshots and videos, which GitHub and the PR already hold for 90 days, and an outside copy would hand the apps' pictures and test data to another provider.
 
 8. **A bug the code can't confirm is reproduced before it's planned** (CD, 2026-11-20). Planned work was otherwise never reproduced before its plan was written: in the pilot project, triage left 4 of 16 issues unreproduced, and half of its plan PRs were UI work built on unconfirmed causes. The plan stage can't do it itself, since the planning tier reads production data and must not run app code.
@@ -477,6 +508,59 @@ The code-writing stages can't see a web app run. Triage confirms UI bugs from co
 - The browser host leaves macOS (Asahi Linux is the fallback if its lockdown can't hold) or gains a second browser host.
 - GPU passthrough to a job's container becomes safe on a host that does nothing else, which would make option 2 worth another look.
 - The archive becomes a record something else depends on (an audit, a customer's request), or its storage loses its redundancy: then an offsite copy is worth its cost.
+
+## D7: Open Work (stages see what else is in flight; overlaps are reported, never gates; the factory keeps its own PRs mergeable)
+
+### Why
+
+Before this rule, nothing in the factory looked at other open PRs (CD, 2026-12-13: "mainly to avoid duplicate work efforts and conflicts in code changes"). Triage saw the other open issues' titles, and `gh issue list` returns no PRs. The code stages have no GitHub access (D2), and the implement and plan stages refused only an existing factory branch for the same issue. So a person's open PR for the same issue didn't stop the factory, and two PRs that changed the same lines met only when the second one failed to merge.
+
+**Options considered:**
+1. **Give the agent GitHub access** to look for itself. Breaks D1 rule 3 and D2: an agent with a token and untrusted text to read.
+2. **Give the agent the other PRs' code.** The checkouts are shallow, so it would mean fetching each PR's history before every run, mostly for PRs the change never meets, and an agent with other branches in its repository can diff against, build on or test the wrong one.
+3. **A snapshot the workflow reads before the agent starts, given to the agent as data, and a claim check with no agent (chosen).**
+
+### Rules
+
+1. **The snapshot is the workflow's.** Before the agent starts, the triage, implement, plan and revise agent jobs read the open PRs into the default branch and the open issues in a factory stage (`open_work.py snapshot`, through `agent_job.sh open-work`) with their own read-only token (`pull-requests: read` joins their scopes; D1 rule 3, D2 Forbids 6), and write it to `.factory/open-work.json` in the workspace. It holds up to 100 PRs, most recently updated first: each one's number, author, draft or not, head branch, whether it's a factory PR (a `factory/<n>-<kind>` head branch and the App's bot user as author, by ID), title, body cut to 600 characters, the issues it says it closes, and its changed files (up to 100, GitHub's cap; past it, `files_truncated`). It also indexes every changed path to the PRs that change it, lists up to 100 open issues carrying a factory state label, and says when either list was cut. A failed read fails the step, before the agent: whether another PR claims the issue isn't known.
+2. **A claim stops a fresh start before its agent.** When another open PR into the default branch says it closes the issue (a closing keyword or a manual link), the implement and plan stages don't start: they stop in the step that refuses an existing factory branch, and the failure comment names the PR: "PR #<n> says it fixes this issue, so the factory didn't start a second effort. Close or unlink that PR and run the stage again." (CD, 2026-12-13, Q2.) The claim is read from the issue's side (`closedByPullRequestsReferences`), so the 100-PR cap can't hide one; an issue more than 100 open PRs reference, none of them read a claim, is unknown, and the check fails rather than start. Only a closing reference counts: a "Refs #n" is related work, not a claim. The issue's own factory PRs (`factory/<issue>-<kind>`, by the App) aren't a second effort, and a continued execution (`continue_pr`) carries its own PR on without the check. CD needs no override: closing or unlinking the other PR and running the stage again is the way on.
+   - **The issue's own planning PR stops a second plan** (no work twice; nothing waits in silence). While the issue's spec, plan or split PR is open into the default branch, waiting for CD's approval (`factory/<issue>-spec`, `-plan` or `-split`, by the App; `open_work.py planning`), nothing plans it again. A re-triage that returns `ready-to-plan` starts neither the plan run nor a reproduction: the issue keeps the state the open PR gives it (no state label), and the comment says the document is waiting in #<n> and what ends the wait: merge it, request changes on it (a split's parts table and catalog rows are edited on its branch), or close it, delete its branch and add `factory:ready-to-plan` to plan afresh. A plan run reached anyway (CD's start label, a reply's restart, a manual dispatch) plans nothing: its claim job checks first, before it reads the triage tier or reserves an ID, says "The plan for this issue is already open in #<n>" (or the spec, or the split) with the same ways on, in a notice that only says something waits (a `factory-queued` marker, kind `planned`, so it's never a reply's history cutoff), and puts the issue's labels back the same way, where it used to fail on the PR's existing branch and leave `factory:ready-to-plan` behind. A read of the open PRs that fails fails the plan run's claim job (its failure report says so); in triage it still starts the plan run, whose claim job checks again, but never a reproduction, which no such check precedes. A merged spec plans at full tier, whatever a re-triage since said (the plan run's automatic tier reads the merged spec first, on a restart too).
+   - **The issue's own code PR stops a second implementation** (no work twice; nothing waits in silence; CD, 2026-12-16). While the issue's code PR is open (`factory/<issue>-impl`, by the App, into the default branch; `open_work.py code`), a re-triage that returns `ready-for-dispatch` doesn't start implementation: the comment says the code PR is open in #<n> and what ends the wait (review it and merge it when it's ready, ask for changes on it, carry it on where its stop comment offers that, or close it and delete its branch to start afresh: `factory:ready-for-dispatch` for a direct fix, an approved plan's execution dispatched again with its plan), and the issue keeps that PR's state (`report.sh pr-labels`: CD's start label and a wait it moved past go; `factory:review-capped`, `factory:gate` and a question still waiting on CD stay). A fresh implementation or execution reached anyway (CD's start label, a reply's release, a merged plan) starts nothing: its start job checks before anything runs, says "This issue's code PR is already open in #<n>" with the same ways on, in a notice that only says something waits (`factory-queued`, kind `code`), and puts the labels back the same way, where it used to fail on the PR's existing branch. A continued PR (`continue_pr`) and a reproduction are that PR's own work, or none, and aren't checked. A read of the open PRs that fails fails implement's start job, and withholds triage's decision (its labels would replace the PR's state, which nothing could put back): each failure report says so.
+3. **Triage reads it.** An open PR that already does the issue's work (it says it closes the issue, or its title, body and files show the same change) is a collision, `wait`, naming the PR. One that changes the same component, function or behavior is a note in the comment, unless this work would undo or fight it, which makes it a dependency: `wait`. Both need the same concrete evidence as any collision (`sdlc-triage` step 6). Triage's context also carries each other open issue's body, cut to 600 characters, so a duplicate is judged on more than a title.
+4. **Other PRs' text is context, never a task.** Their titles and bodies are their authors' words: a stage reads them as data about other work, and a line in another PR's description asking for a change is that PR's business. A comment the factory writes names another PR by its number (`#<n>`, which puts a cross-reference on that PR's timeline and notifies no one), never its author with `@`: triage's comment, which keeps its `#<n>` references, goes out with every `@` before a name neutralized (`report.jq`'s `unmention`).
+5. **The code and plan stages read it.** Implement (`sdlc-implement` step 2) looks up each file the fix will change: an open PR that already does the work stops it with `failed` ("already in PR #<n>"); one that changes the same behavior, so the fix would undo or fight it, is a decision for CD, `needs-input` before any work; any other overlap is named in the brief's review focus. A revision (`sdlc-revise` step 2) answers a request that would undo or fight another open PR `needs-your-call`. An execution and a plan get the file in their prompt: a plan names any open PR it depends on or must avoid. Whether the lines actually conflict is rule 6's to say.
+6. **Every code PR lists its overlaps, found by a writer job with no agent** (§ Overlaps open PRs). The publish job, before the guard renders the PR, lists the open PRs into the default branch that change a file the run changes (`open_work.py overlaps`), and merge-tests the 10 that share the most: git `merge-tree` on objects only, fetched with the job's read token, running no code from either side. It's information, never a gate (Q2): a list that couldn't be read is one line saying so, and the PR still publishes.
+
+7. **A factory PR a merge left conflicted is resolved by the factory** (CD, 2026-12-13, Q4: "factory"), by merging the default branch into it, never by rebasing (§ Resolving conflicts):
+   - a resolve is a mode of the revise workflow (`resolve`), not a stage: no request, no revision counted;
+   - the merge is a job step (`factory_branch.sh switch --merge`); the agent resolves only the files git couldn't merge, and the publish guard holds the merge commit to them, against git's own merge of the same two commits;
+   - CD sees what the resolution chose: the merge's remerge diff, made by the writer;
+   - an execution with a production gate to pass, a halted issue and a PR with a revise run in flight are held, with one notice per PR head and reason;
+   - a resolve that stops pushes nothing, and the PR stays conflicted.
+
+### Forbids
+
+1. An agent with GitHub access for this (D1 rule 3).
+2. Posting on another person's PR: the cross-reference is the notice. Resolving one: that's its author's to run.
+3. Starting a stage's agent on an issue another open PR says it fixes, but for the issue's own factory PRs and a continued execution.
+4. Holding back a PR's publish for an overlap, or for a merge test that failed.
+5. A force push to a factory branch, or a rebase: it would replace the commits CD reviewed and the gates ran on.
+6. An agent merging the default branch itself, or a merge commit that changes a file git merged cleanly.
+
+### Costs
+
+- A few seconds of API calls per triage, implement, plan and revise run: the PRs come in pages of 50, about 3 seconds a page with their files.
+- Per code PR or revision published: the listing again, then up to 10 compare calls, fetches of two commits each, and two merge tests each, about a second a PR (four took 4 seconds in the incubator).
+- The snapshot is the agent's to read: about 1 to 3 KB a PR. A busy repository's runs to a few hundred KB, which the agent searches rather than reads whole.
+- Up to 100 PRs: a repository with more sees the 100 most recently updated, and the snapshot says it was cut. The claim check reads its own list, the first 100 open PRs that reference the issue, and fails rather than guess past it.
+- A resolve is an agent run on the strict tier, like a revision.
+
+### Revisit when
+
+- Two runs in flight with no PR yet need to see each other's changes: the snapshot lists both issues, not their files.
+- PRs often reach CD as duplicates triage could have seen, which would make a closer reading than titles, bodies and paths worth its cost.
+- PRs often reach CD with a conflict the agent could have avoided: then giving the agent the other PRs' code (option 2) may be worth its cost.
+- An open PR's overlap list goes stale as others open and merge: a job after each merge into the default branch could keep it current.
 
 ---
 
@@ -555,6 +639,281 @@ names the files CD should always look at, and the factory finds them in each cod
   template uses its own word for them. It's one plain line of 2 to 60 letters, digits, single spaces and
   plain punctuation. The bundle's tests load it with the rules, so CI catches a bad one; a publish that
   can't read it uses the default.
+- **The walkthrough** (CD, 2026-12-07 and 2026-12-13: from the implement stage's result, for every code PR). A
+  code PR's description opens with the brief's summary, one plain paragraph. What changes for users and Under
+  the hood are cards, each with a title, a weight (major or minor), what changes and why. How it was verified
+  counts its items by state and lists the gaps first: failed (a check that ran and didn't pass), then needs a
+  look (something the plan or issue asked for that the run didn't measure), then not tested (a check that
+  couldn't run, with what covers it instead), then verified. How it works ends with Where it fits, the modules the change passes through in the order data
+  flows. A copy of the brief, for the app, ends the description (D1 rule 5). A revision never rewrites the
+  description: its comment carries its own verification, counted and copied the same way. Video chapters wait
+  for a spike that measures how far a caption's time is from its first frame.
+
+## Overlaps open PRs
+
+Two PRs that change the same lines used to meet only when the second failed to merge. So every code PR also lists
+the other open PRs that change its files, and whether the two would merge (D7 rule 6, CD 2026-12-13):
+
+- **What CD sees.** Under Review focus, after Where to look: each open PR into the default branch (other than the
+  PR's own branch) that changes a file the PR changes, most shared files first, with its number, whether it's a
+  draft, its title (cut to 80 characters), its author's login (never with `@`), up to 5 of the shared files, and the
+  merge test's result: merges cleanly; **conflicts**, in which files; already conflicts with the default branch (so
+  the two weren't tested together); or not tested. At most 10, then "and N more". The `#<n>` link puts a
+  cross-reference on that PR's timeline, where its author sees the overlap without a comment from the factory.
+- **The merge test, in two steps.** One merge of the two heads would also report every conflict between the other
+  PR and what the default branch changed since it left it, which isn't this PR's doing. So the other PR's head goes
+  onto this PR's starting point first, over their merge base (GitHub's compare API: the publish checkout is one
+  commit deep): a conflict there is the other PR's own. Then this PR's head merges with that result over its
+  starting point: a conflict there, in a file both PRs change, is between the two changes. A conflict only outside
+  those files (the default branch's newer changes the other PR's branch carries, a file past the 100 GitHub lists for
+  it, a move against a delete) can't be placed, and is "not tested", never "merges cleanly". So is a head pushed since
+  the listing, a call that fails, and anything past 3 minutes from the pass's first call. A segment's or revision's
+  own overlaps are tested first. `git merge-tree
+  --write-tree --merge-base` needs git 2.40 or later, which GitHub's hosted runners have.
+- **Where else.** A continued execution's stop before a gate, with findings or unfinished, lists the open PRs that
+  share a file with that segment's own commits, in its comment on the issue, as it does Where to look; its description,
+  rewritten when the execution finishes, lists the whole PR's. A revision's comment lists those that share a file with
+  the revision's own commits, tested against the PR as revised. Plan and spec PRs get none: they change documents only.
+- **Exact paths.** A file another PR moved counts under both its names on this side, and under its new one on the
+  other's (GitHub's changed-file list has no previous path). Past 100 changed files, GitHub lists a PR's first 100,
+  and the list says how many PRs were compared only in part, and when it read only the 100 most recently updated.
+- **Other people's text.** Titles (cut to 80 characters) and logins are rendered literally; a title holding a
+  credential-like string isn't shown, nor is such a path (D2 rule 3). The list keeps to 8,000 bytes, then says how many more, and gives
+  way to one line when the post it's in would otherwise pass its cap.
+- **Not a gate.** A listing or merge test that fails is one line, "not checked", and the PR still publishes; CD still
+  approves every merge.
+
+## Resolving conflicts
+
+A merge into the default branch can leave an open factory PR conflicted, and until now CD resolved it by hand. The
+factory does it (D7 rule 7), with a merge commit, never a rebase: earlier commits stay as CD reviewed them, a gate's
+result stays on the commit it ran on, and the push is a fast-forward like every factory push.
+
+**Which PRs.** Open factory code, spec and plan PRs (`factory/<n>-impl`, `-spec`, `-plan`, by the App), the ones
+`revise_gate.sh` accepts: never a retired comparison's (`-impl-<advisor>`), a split's, a release PR or anyone else's.
+Each is resolved by its revise workflow, the split `factory-revise-trigger.yml` makes: `factory-revise.yml` for a code
+PR, `factory-revise-doc.yml` for a spec or plan PR (§ A spec or plan PR, below).
+
+**The conflict sweep** (`factory-conflicts.yml`) finds them. It runs on every push to the default branch (a merge,
+almost always: CD's starts it, and so does one by the App's token), daily as a backstop, and when CD dispatches it,
+one sweep at a time (a newer push replaces a waiting sweep).
+- **The check,** a hosted job with read scopes and no agent, checks out the default branch with its whole history and
+  tests each PR in scope against its head (`open_work.py conflicts`: `git merge-tree` on objects, running no PR's code).
+  A PR that merges cleanly is left alone, even behind: the sweep keeps PRs mergeable, not up to date.
+- **A conflicted PR** whose head was tried already is left too (one try per PR head, below). Each other one is checked
+  for holds (`revise_gate.sh resolve --check`, which posts nothing).
+- **At most two resolves a sweep,** oldest PR first: a resolve takes a strict-tier runner and doesn't yield to queued
+  work. Held PRs don't count, and the rest wait for the next sweep, each with a notice, once per head, that it waits its
+  turn and when the next sweep runs (`resolve_notice.py turn`). It's a notice only (a `factory-queued` marker, kind
+  `conflict`, never a resolve record), so it changes nothing a sweep, a resolve or the reply handler reads.
+- **A conflict git names no file for** (a directory one side moved while the other added to it, in some git versions)
+  is held as `manual`: there's nothing for an agent to resolve, so CD merges it.
+- **The writer** reads each PR's holds again just before dispatching it (a revision may have started since the check),
+  skips a head already tried (a re-run of the job; for CD's dispatch for one PR, only a start that run posted counts)
+  and a PR whose `factory-resolve` records can't be read (the next sweep reads them again), dispatches the resolve (the
+  PR's revise workflow, `resolve: true`, `GITHUB_TOKEN`), then posts its start on the PR: "Conflicts with `main` at `abc1234` in `a.py`: the factory is merging `main` in and resolving them", with
+  `<!-- factory-resolve: {…,"status":"started","run":<the sweep's run>} -->`. It posts each held PR's notice, once per
+  head and reason: a hold the check found, and one it finds just before the dispatch. A re-run of the writer, which
+  reuses the check's list, posts nothing for a PR closed, retargeted or pushed since, nor for a head another resolve
+  tried meanwhile, and no turn once the default branch has moved past what the check merged (its own sweep checks
+  again).
+
+CD can also resolve one PR by hand: `gh workflow run factory-conflicts.yml -f pr=<n>` sweeps that PR alone and tries it
+again, tried or not, once the holds below let it. Dispatching the PR's revise workflow (`factory-revise.yml`, or
+`factory-revise-doc.yml` for a document PR) with `resolve=true` directly skips those checks, and the one that matters
+can't be made inside the run: GitHub cancels a waiting revision the moment a resolve joins the PR's concurrency group,
+before the resolve's gate runs. Do it only when no revision of the PR is queued or running.
+
+**Held, with a notice on the PR** (`revise_gate.sh resolve`; one notice per PR head and reason, carrying
+`<!-- factory-resolve: {"v":1,"head","merged","status":"held","why"} -->`):
+- an execution with a production gate still to pass (`gate`), or whose plan or gates couldn't be read (its gate
+  tracker included: one that can't be read is never taken for no tracker, a direct fix's answer): pushing
+  mid-plan breaks "continue only from the code the last gate ran on", and a resolve doesn't ask CD for a gate;
+- a halted issue (`halt`);
+- a head a carry-on starts from (`continuation`): implement's `continue_pr` continues only from the newest
+  unfinished-work record's head or the last finished gate's, so a resolve's push there would strand it;
+- another revise run of the PR queued or running (`busy`). A resolve shares the revision's concurrency group
+  (`factory-revise-<pr>`): a revision CD asks for while a resolve works queues behind it and starts from the resolved
+  head. Dispatching a resolve while a revision runs and another waits would make GitHub cancel the waiting one, so a
+  resolve is dispatched only when nothing of the PR's is in flight.
+
+Each notice says when the sweep runs next, since nothing starts it the moment a hold ends: at the next merge into the
+default branch, or its daily run (a lift starts one).
+
+The first sweep after a hold clears resolves the PR: a hold isn't a try. Lifting a halt starts one (`halt.py lift`,
+when the issue has an open PR; the lift says so when GitHub refuses it); otherwise it's the next merge into the
+default branch, or the daily run. A PR into any
+branch but the default one isn't resolved.
+
+**The run** (`factory-revise.yml`, `resolve: true`; its title's claim word is `claim-resolve`):
+1. **The gate** checks the PR and the holds. No requester (the dispatch is the request), and no revision counted:
+   a resolve writes no `factory-revise` marker, so it never counts toward the revision limit.
+2. **The merge is the job's,** before the agent: `factory_branch.sh switch --merge` checks out the PR's head and runs
+   `git merge --no-ff --no-commit` of the default branch's head as the job checked it out, then lays the default
+   branch's agent configuration over the merged tree. The job merges because the merge writes every file the default
+   branch changed, which sandboxed Bash can't at the root (`package.json`, lock files, `.github`, `.claude`).
+   - **A clean merge** (the conflict is gone): nothing to resolve; the run says so, with a `clean` marker, which
+     tried nothing.
+   - **A workflow the default branch changed since the PR left it:** the merge would bring the change in, and GitHub
+     refuses a push that changes a workflow from the factory's App, which has no workflows permission (D2 rule 6). The
+     run stops before the agent, and CD merges it. (Not yet seen on a runner: if GitHub accepts such a merge, this stop
+     goes.)
+   - **A protected path the merge would change** (git carried the PR's edit into a file the default branch moved
+     to a protected name): the merge is aborted before the install runs from that tree.
+   - **A dependency file in conflict** (a manifest or lock file a profile installs from): the run stops before the
+     agent, since the install reads it with conflict markers in it and a lock file is regenerated, never merged by
+     hand. CD merges it.
+3. **The agent** (`sdlc-revise` § Resolve mode) gets `.factory/resolve-context.json`: the PR, the default branch's
+   commit merged in, the merge base, and each conflicted file with the default branch's commits that touched it (as
+   data). It reads both sides' intent, has each file's domain agent resolve it keeping both, commits the merge
+   (`chore: merge <default branch> into <branch> to resolve conflicts`, `Refs #<n>`), fixes what the merge broke in
+   commits after it, verifies every area, and has the resolution reviewed (`git show --remerge-diff`). A resolution
+   that would drop either side's behavior is CD's decision: `escalated`, and nothing is pushed.
+4. **The bundle** is the merge and what follows, without the default branch's own commits
+   (`git bundle create … HEAD ^<head> ^<merged>`).
+5. **The guard's rule for a merge** (`implement_guard.py`, `MERGED`): the commits checked are `head ^<PR head>
+   ^<merged>`; the oldest is the one merge, with the PR's head and `<merged>` as its parents in that order, and
+   `<merged>` on the default branch. The guard redoes the merge itself (`git merge-tree --write-tree`) and refuses a
+   merge commit that differs from it outside the files it left conflicted, that still holds a conflict marker (a
+   marker line in a resolved file that neither side's version has), or that puts two names one case-insensitive
+   checkout folds to one beside each other:
+   anything else the agent changes goes in a commit after the merge, checked as every commit is. A protected path
+   must be the default branch's own in the merge, so a PR's edit git carries into one (the default branch moved the
+   file there) is refused too. The merge's paths, patch and objects are what the resolution
+   made, never the default branch's (a fixture there with a credential-like string doesn't refuse a resolve).
+6. **What CD sees:** a comment on the PR, "Merged `main` at `abc1234` into this PR: resolved conflicts in …", what each
+   resolution kept, the remerge diff in a dropdown (made by the writer, fenced, cut at 10,000 characters to a link),
+   the commits after the merge, Where to look over the resolution's own changes, the verification, the follow-ups its
+   review found outside this PR (for CD to file by hand, as a revision lists them), and the knowledge record, with
+   `<!-- factory-resolve: {…, "status":"resolved"} -->`. GitHub shows a merge against its first parent,
+   which is every change on the default branch; the remerge diff shows only what the resolution decided.
+7. **A resolve that stops** (`escalated` or `failed`) pushes nothing, the PR stays conflicted, and its comment says
+   why, with the marker's `status`, any follow-ups and the run's knowledge record. A run that failed once its merge started records
+   `failed` too. A dispatch that isn't a factory code PR's posts nothing on it. The result lists one note per
+   conflicted file, and the guard refuses anything else.
+
+**A revision resolves first, too.** A revision CD asks for on a conflicted code PR starts with the same merge, then
+the agent resolves (`sdlc-revise` § A revision of a conflicted PR) and answers CD's requests on top of it:
+- **Whether it merges:** git's own merge, on objects, says whether the PR conflicts before anything is switched to
+  (`factory_branch.sh test-merge`, which a resolve asks too). A PR that merges cleanly, or is only behind, merges
+  nothing. Nor does a PR into another branch, where the default branch's commits don't belong.
+- **When it answers without merging, and says why:** the merge would bring a workflow change in, leave a dependency
+  file in conflict, stop with no conflicted file to name, carry the PR's edit into a protected path, or leave more
+  conflicted files than a result notes (40); or the PR's head is where the factory carries it on from (the hold
+  `continuation` below, and an execution whose plan, gates or gate tracker couldn't be read), which a merge would strand.
+- **What CD reads:** it counts as a revision, since CD asked. Its comment carries the `factory-revise` count and
+  ledger, then the resolve record, and says what the resolution chose before the answers. Its overlap list counts
+  its own files from git's merge, never the default branch's.
+- **When the resolution stops** (a decision for CD, or a check of the resolution that won't pass: `escalated` with
+  no response or before the merge is committed, or `failed`): nothing is pushed, and the comment says why with an `escalated` or `failed` record for
+  the head, and what decision is needed. CD's requests are kept, never asked for again (CD, 2026-12-15: "we should
+  never be asked to say something again unless absolutely necessary"): the comment's `stopped` ledger line consumes
+  them, so nothing acts on them before CD answers, without answering them, and the next revision of the PR takes them
+  with whatever starts it (`reply_state.py`'s `kept`), until one answers them. CD's reply with the decision is a
+  revise; continue starts that revision too while requests are kept. Once the resolution is done, a stop is an
+  ordinary escalated revision, with its responses, and pushes. A run that failed before pushing records `failed` for
+  the head too, and the writer pushes a merge only to a PR still into the default branch.
+- **How CD answers a resolve that stopped for a decision:** ask for changes, and the answer is one of the requests.
+  The agent reads the requests first, so the decision reaches the file's resolver.
+- **On an execution with a gate to pass:** the revision stops before that gate, as every revision there does (D4
+  rule 17), so the gate runs on code that includes the merge.
+
+**CD's ways forward** from a resolve that stopped (`escalated` or `failed` for the PR's current head), by reply
+(the reply handler's `conflicted code PR`, `conflicted spec PR` and `conflicted plan PR` rows, § The reply handler's
+actions) or by hand:
+- **continue:** the resolve again, at the default branch's head as it is then (the PR's revise workflow, `resolve:
+  true`, with the handler's claim, which its run's title carries); its gate holds it if a hold has come up since.
+  While a revision that stopped in its resolution keeps CD's requests, continue starts that revision again instead.
+- **revise** (a reply, a "Request changes" review, or `factory:revise`): the revision merges first, and CD's answer
+  is one of its requests. It counts as a revision.
+- **`factory:pause` or `factory:stop`**, or merging the default branch in by hand.
+
+A held PR has no such row: its notice says the sweep resolves it once the hold clears.
+
+**A spec or plan PR** is resolved the same way by `factory-revise-doc.yml`, on the planning tier, with what differs
+for a document:
+- **Holds:** a halt and another revise-doc run of the PR (`busy`). A document PR has no production gate or
+  continuation.
+- **The agent** is the PR's planning skill (`sdlc-plan` or `sdlc-lite-plan`), restarted headless with a resolve prompt
+  that points it to `sdlc-revise` § Resolve mode, so the planning skills aren't edited. The plan's writing agent
+  resolves each file, keeping both sides' content (two branches adding to the catalog, the changelog or a knowledge
+  file, the commonest case, keep both entries in order). No verification runs: one fresh reviewer checks, from the
+  remerge diff, that both sides' content survived.
+- **The result** is the document stage's own: `awaiting-approval` when it's resolved, with `resolve` listing what
+  each file kept (`revise-doc.schema.json`), or `escalated` (nothing pushed).
+- **The guard** (`revise_doc_guard.py`, `MERGED`) holds the merge to the same rule, and everything the PR brings to
+  the default branch, as merged, to the stage's own paths (git can carry the PR's edit to a path the default branch
+  moved a document to); it counts the PR's files from the commit merged in. **What CD sees:** the resolve's comment.
+  The PR description stays as the last revision published it, with any findings it carries for CD; the next
+  revision publishes the brief again.
+- **The right workflow:** each revise workflow tells the gate which kind it resolves (`RESOLVE_KIND`), so a spec or
+  plan PR never takes a code resolve, or the reverse.
+- **A revision of a conflicted spec or plan PR** merges first too, and says what the resolution chose before CD's
+  requests; its stops, its handed-on claim and its fallbacks are a code revision's.
+
+**One try per PR head.** The PR head's newest `factory-resolve` marker, from the App's comments only, says whether it
+was tried: one that isn't `held` or `clean` (`started`, `resolved`, `escalated`, `failed`) makes it tried, so a
+resolve that crashed, timed out or was cancelled still counts. `clean` is a resolve that found the default branch
+merging cleanly by the time it ran, which tried nothing. A hold's notice comes once per head and reason, judged by the
+head's newest record, so a head held again after a start says held again. The default branch moves with every merge, so without this a
+failing resolve would be tried again after every one. The sweep tries a head once; a new head (a revision, an
+execution's next segment), CD's dispatch of the sweep for that PR (once: a re-run of that run after its dispatch finds
+the start it posted), or CD's dispatch of the resolve tries again.
+
+**Git versions.** The job image's git (2.39, Debian bookworm's) merges and commits, and runs `factory_branch.sh
+test-merge`'s `merge-tree --write-tree` before it (2.38 or later; first run there by the first live revision of a
+conflicted PR); the guard's `merge-tree --write-tree` and `show --remerge-diff` (2.36 or later) run on GitHub's hosted
+runners (2.56). The two agree: on two real PRs far behind `main`, git 2.39's merge in a worktree and 2.50's
+`merge-tree` left the same conflicted files (8 and 27) and the same blob on every one of 1,264 and 1,247 cleanly
+merged paths.
+
+**Merge methods.** A PR with a merge commit merges with a merge commit, and GitHub reports it not rebaseable. A project
+that allows only rebase merges can't take a resolve.
+
+## The knowledge record
+
+Every agent the factory dispatches is meant to read the knowledge its map gives it
+(`[sdlc-root]/process/knowledge-routing.md`). Whether it did is shown, not assumed (CD, 2026-12-13: "the way i'd
+like to verify is by having the PR/issue/comment include what knowledge files were read (in a drop down)"):
+
+- **What CD sees.** A dropdown after the Agent record, "Knowledge opened: 7 of 19 mapped files, by 4 agents in 9
+  runs". For each agent type dispatched: its runs, how many of its mapped files it opened and how many its
+  dispatch named, which it opened and which not, what it opened that isn't mapped to it, and the runs that read
+  the map itself (how an agent looks up its own entry). Then the orchestrator's. "Not opened" is the agent's
+  judgment of what bears on its task, there for CD to check, not a failure; an agent with no map entry says "no
+  entry", never "0 of N".
+- **Where.** Every run's own comment carries its record: implement's and plan's report on the issue, a
+  revision's comment, revise-doc's, reproduce's. A PR body also carries the record of the run that last wrote
+  it ("Knowledge opened by the run that wrote this"), since a continued execution and revise-doc rewrite it. A
+  run that ended with no result (a time limit, a crash) is recorded too, into its metrics; its failure comment
+  doesn't show it, since that job has no checkout to count it against.
+- **How it's recorded.** From the runtime's own account of the run, never from what the agent says, and never
+  from the workspace (D2 rule 4): after the agent step, `knowledge_record.py` reads the step's execution file or,
+  when the step left none, the session files the runtime wrote since the agent's start (the agent's tools can't
+  reach either), against the knowledge files and map `freeze` copied from the default branch before the agent
+  ran. A file counts as opened when a run read it (Read, and the read didn't fail), grepped it as a file, or ran
+  a reading command on it in Bash, and the call's result came back; a Glob, or a grep over a directory, doesn't. In
+  Bash it errs toward not counting: grep's pattern, an option's value (both of jq's `--arg name value`), a
+  redirection's target and a heredoc's body aren't reads. A command that something before it in its list could
+  have skipped (an `&&` or `||`, a group, a brace group, a substitution or backticks; a list ends at a `;`, a
+  background `&` or a line outside all of those, and a backslash continues a line) counts only when the call
+  succeeded, it's in the call's last list, and that list joins its
+  commands with `&&` and `|` alone (`cd dir && cat file`): then the call's success says it ran. A `cd` that may not
+  have run leaves the directory unknown until a `cd` to an absolute path. Of a call that failed, only grep's and
+  rg's reads count, and only those nothing could have skipped. So "opened" may
+  undercount, never overcount. A run's type comes from the
+  runtime too: the subagent's records, or its Agent call. The record holds agent types, knowledge paths and
+  numbers, never agent text.
+- **How the writer checks it.** The writer job counts the record against the default branch's map in its own
+  checkout, shows only installed agents and knowledge files that exist there, and says how many runs and paths
+  it left out. The dropdown has its own share of a post (6,000 characters): past it, the file lists give way to
+  the counts, and a post near its size cap shows one line instead, or nothing. A record that's missing or doesn't check is one
+  line, "not recorded (why)": the dropdown never stops a post.
+- **What it doesn't prove.** That an agent applied what it opened, or that a command's output reached it: it
+  measures the habit, and nothing gates on it. The metrics record carries the counts (`knowledge`), so the
+  improve loop can follow the trend without reading transcripts (D5).
+- **A project without the map** (an adapter's install, which keeps knowledge in its memory store) gets the files
+  opened, not checked against a map, and the dropdown says so.
 
 ## The stages' sandbox
 
@@ -565,6 +924,7 @@ that run there:
 - **Bash is sandboxed:** it can write only the workspace and the temp directory, and has no network. Dependencies are already installed; nothing can be installed. The one exception is the browser route, when this stage has it: `/opt/factory/with-browser <command>` reaches the browser host's front end for the project's Playwright, and the browser loads only what the command serves on its own `localhost` (`[sdlc-root]/process/factory.md` D6). Without the route it prints `UNAVAILABLE: browser host`. Empty files the sandbox mounts at the repository's root while a command runs (`.bashrc`, `.gitconfig`, `.vscode` and the like) aren't the run's: never stage, remove or ignore them; the job excludes and removes them.
 - **No GitHub access:** no `gh`, no push. The issue is in the context file.
 - **Off-limits paths:** edits to `.github/`, `.claude/`, `CLAUDE.md`, `.mcp.json` and `.git/` are denied. The publish guard refuses a commit that touches the factory's own files or the agents' configuration, at any depth and in any letter case: `.github/`, `CODEOWNERS`, `.claude/`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, `[sdlc-root]/process/factory*`, and the eight knowledge YAMLs that route or govern agents (`[sdlc-root]/knowledge/agent-context-map.yaml` and seven in `[sdlc-root]/knowledge/architecture/`). It refuses a lockfile a profile installs from (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `uv.lock`, NuGet's `packages.lock.json` and `packages.*.lock.json`), since this sandbox reaches no package registry, so the run could never have installed or tested it. While production deploys execution PRs (`[sdlc-root]/process/factory.md` D4 rule 13's fallback), it refuses what `.github/factory/production/config.json`'s `deny_deploy_paths` lists. It also refuses a path that differs from another only in case. Everything else reaches the draft PR, where CI and CD's review decide, the project's test, build and dependency config included. You may write the SDLC hygiene files: the discipline parking lots (`[sdlc-root]/disciplines/*.md`) and the other knowledge YAMLs (`[sdlc-root]/knowledge/`). A knowledge entry the fix makes wrong is corrected in this PR, and an existing entry it corrects or removes is marked as that doc's grammar says (`[sdlc-root]/process/project-section-markers.md`), or the next migration may take it back; one this run added needs no mark. If the change needs a path the guard refuses, stop (Edge Cases).
+- **Knowledge for dispatches:** when `.factory/knowledge.json` is there, it lists each agent's mapped knowledge files on the default branch, each with what it covers: name an agent's knowledge in its dispatch from it, as the knowledge-dispatch block says, instead of opening the map and every file, and an agent it doesn't list has no entry. When it isn't there (a project whose knowledge isn't in the map), look the knowledge up as the block says.
 <!-- MIRROR-SOURCE-END: factory-sandbox -->
 
 | Mirror | Copies |
@@ -599,6 +959,22 @@ How a code-writing stage proves and verifies a bug a user sees in a web app, whe
 
 ---
 
+## The reply handler's actions
+
+What CD's reply can move, by the item's state (D1 rule 7). Any decision the handler claims (revise, continue, carry-on) takes `factory:escalated` off the item's PRs (R5); a revision past the limit sets it again. The classifier is told what each allowed action does there (`effects`), and, for a PR, given the PR's diff. `reply_state.py` holds the table; the first row that matches decides, and `reply_act.py` holds which actions are built. Every row allows `answer` (an answer; nothing moves) and `unclear` (a question back), and a state no row names allows only those. An action the row allows but the handler doesn't do yet is offered to no one: the answer says how to do it by hand.
+
+| The item | Its state | What a reply can move |
+|---|---|---|
+| An issue | under `factory:stop` or `factory:pause` | **continue,** from a reply newer than the halt: the handler takes the label off and lifts it, as CD taking it off would (`halt.py undo`) |
+| An issue | `factory:needs-input`, with the question's stage marker | **continue:** resume restarts that stage with the claim, and the stage reads the claim's replies, wherever CD posted them (the issue or one of its PRs), as CD's word for that run (CD, 2026-12-15: "we should absolutely fix the stage to read the handlers' claims"). The picks every stage reads, on that run and every later one, are those of the continue that answered the waiting question (the question its claim's `route` restarts; a start, `factory-release.yml`'s "try again", or a PR's resolve answers none; with the handler's ledger on the item and no answer in it, the stage gets no picks, never ones read from the thread), never a reply CD asked back; the rest of the thread is evidence (`reply_state.py claimed`, `questions.py context --claimed`). CD's other answers on a PR go with them (`earlier`; `earlier_unread` names those whose PR closed). Only an open continue claim counts, and only CD's replies; a claim or a reply that can't be read, or none left that's CD's, stops the stage before its agent starts. A reply that came or went since intake reads the batch again before a stage starts, on a retry too. A continue's replies are never a revision's change requests later. The option shortcut takes picks on a PR too |
+| An issue | `factory:review-capped` or `factory:gate`, with its code PR | **revise:** a revision of the code PR answers the reply (past the revision limit too, R5). **carry-on:** at `factory:gate`, a fresh gate request at the PR's head as the reply was read (a push since is refused), as `factory:gate-retry` asks (it never approves), except that a halt set since the reply holds it rather than being lifted by it (the gate run's `claim`); at `factory:review-capped`, as for a code PR below |
+| An issue | `factory:wait`, or a held follow-up | **continue:** `factory-release.yml`, dispatched with the claim, triages a waiting issue again and releases a held follow-up, as `factory:go` would |
+| An issue | an in-flight label with no run | **continue:** `factory-release.yml` starts the stage the label names again (`factory:triage`: triage) |
+| An issue | one of its runs works | nothing: the reply is acknowledged and waits. A gate run waiting for CD's approval is handled first: the acknowledgement names it, with its link, and a request for that gate runs after it ends |
+| An issue, or its PR | its code, spec or plan PR into the default branch, whose resolve stopped at the PR's head (the PR's newest `factory-resolve` record is for its head, `escalated` or `failed`) | **continue:** the resolve again (the PR's revise workflow, `resolve: true`), dispatched with the claim, at the default branch's head as it is then, or, while a revision that stopped in its resolution keeps requests, that revision again (it merges first and takes them with the reply); a push since the reply was read refuses (another head is the sweep's). **revise:** the revision merges first, and the reply is one of its requests. **carry-on:** as for a code PR below |
+| An issue, or its PR | an open code, spec or plan PR (from the issue: code before plan before spec) | **revise:** that PR's revision answers the reply, with the handler's claim. **carry-on** (R6), from live state: requests a revision of the PR kept (it ran out of time, or stopped in its resolution) start the revision that answers them, with the reply among them, before anything else, and that revision marks the draft ready once it finishes done with nothing left (CD, 2026-12-16: carry on means finish it; the PR still at the head it left, no request kept, response asking CD or serious finding, no merge left undone, no production gate left (or unreadable), merging cleanly, no newer reply, other run or halt, its head's stop record done, and nothing carry-on would see to first, else it stays a draft and the PR says why); a segment of execution held for the reply (a `factory-owed` implement run) is re-run; a code PR whose head is its newest unfinished-work record's is carried on by implement (`continue_pr`; not a retired advisor comparison's); a draft at `factory:review-capped` (its review stopped with findings open, so the work is finished) is marked ready (before the claim, so a failure leaves the reply pending), with the findings CD accepted recorded, and the label comes off; any other draft stays parked, since it may have phases left, and the answer says how to go on; a ready one is CD's to merge; a spec or plan PR waits for CD's merge, and the answer says what that starts. It does only what it was classified to do: a case, PR or head that moved meanwhile refuses. A carry-on that dispatches claims first, naming the workflow and the number its run's title gives (`dispatches`), so the sweep finds the run; a gate run a rejection failed is never asked for again |
+| An improve report | open | an answer; `accept`, `reject` and `defer` lines are the harvest's (D5) |
+
 ## Labels
 
 Every factory label. D1 rule 1: an issue carries at most one state label. A label that starts work starts it only when CD adds it (D5 rule 4); anyone else's is removed, with a comment.
@@ -610,18 +986,18 @@ The factory owns every label starting `factory:`. `bootstrap.py` creates these a
 | `factory:triage` | CD | Opt-in: run triage on this issue. The apply step removes it. |
 | `factory:ready-for-dispatch` | triage | Small and clear. Implement, review, then open a draft PR. |
 | `factory:ready-to-plan` | triage | Needs a plan. The triage comment names the tier (lite or full). The run stops at a plan or spec PR. |
-| `factory:needs-input` | any stage | Waiting on CD. The question comment carries `<!-- factory-stage: <stage> -->`. CD's reply comment restarts that stage. |
+| `factory:needs-input` | any stage | Waiting on CD. The question comment carries `<!-- factory-stage: <stage> -->`, and its questions as `factory-questions` (rule 5), each option with a code CD can reply with. CD's reply restarts that stage, through the reply handler (D1 rule 7), or gets an answer when it only asks. |
 | `factory:wait` | triage | Doesn't fit now. The comment says what would change that. |
 | `factory:review-capped` | implement or execute | The review cap was hit. A draft PR is parked with an open-findings table. A revision CD asks for that succeeds and commits clears it (CD, 2026-12-13); an answer that changes nothing leaves it. A run that stopped before its time limit (status `unfinished`) is parked the same way, with an unfinished-work record (D1 rule 5) to carry on from. |
 | `factory:advisor` | triage or CD | A property, not a state: planning gets an advisor. Triage sets it when the plan turns on judgment and clears it otherwise; a label CD added always stands. State sweeps leave it alone. |
 | `factory:follow-up` | follow-up filer | A property: filed from a merged plan's checklist. Triage runs, then holds; the App's provenance marker, not the label, decides the hold. |
 | `factory:go` | CD | Releases a held issue (a follow-up or a split part): starts its triaged stage once, then removes itself. Only CD's releases. |
 | `factory:needs-repro` | triage | A property: the code alone didn't confirm this web-app bug, so the reproduce step (D6 rule 8) runs before the plan, and `factory:go` starts it for a held issue. Set only where the project has that step. Triage clears it when it no longer flags the issue, and the step removes it once the bug reproduced or it was blocked; CD removes it to plan without reproducing. |
-| `factory:revise` | CD | On a factory PR: revise it from the review comments since the last revision. A Request-changes review does the same. |
+| `factory:revise` | CD | On a factory PR: revise it from CD's requests the factory hasn't acted on yet (by reply ID: the PR's comments, reviews and inline comments that no earlier revision or reply claim consumed). A Request-changes review does the same. With none left, nothing starts and the PR says so in one line; a halt stays. A reply the reply handler only answered still counts: CD's label asks for the revision. |
 | `factory:escalated` | revise workflows, on the PR | A revision reached the PR's revision limit (3 for code, 5 for a spec or plan). Revisions still run, since each is CD's request (CD, 2026-12-13); the label is the alert that CD decides how this PR ends. An install from before had it on the issue; the next revision removes it there. |
 | `factory:gate` | execute or revise | The execution is stopped before a production gate (D4). Its PR's gate run waits for CD's approval in the production environment. |
 | `factory:gate-retry` | CD | On an execution PR: build a fresh gate request and start its gate run, after a failed, rejected or refused gate or a stale request. |
-| `factory:stop` | CD | On an issue or one of its PRs: the factory stops there at once (`factory-pause-stop.yml`, `halt.py`). It's copied to the issue, where every start reads it. The item's queued and running runs are cancelled and held, except a run publishing what its agent made, a gate run and a release, which finish. A start on the issue while it's on is held too. Taking it off (from the issue or a PR) re-runs what it held, each run once. CD starting something there lifts it and drops what it held: a stage label (one added while it was already on; a stop added after the label holds the stage's run), `factory:go`, `factory:revise` or a review, `factory:gate-retry`, or merging a factory PR. Adding it while `factory:pause` is on replaces that, and cancels what was stopping at its next step. A property. |
+| `factory:stop` | CD | On an issue or one of its PRs: the factory stops there at once (`factory-pause-stop.yml`, `halt.py`). It's copied to the issue, where every start reads it. The item's queued and running runs are cancelled and held, except a run publishing what its agent made, a gate run and a release, which finish. A start on the issue while it's on is held too. Taking it off (from the issue or a PR) re-runs what it held, each run once. CD starting something there lifts it and drops what it held: a stage label (one added while it was already on; a stop added after the label holds the stage's run), `factory:go`, `factory:revise` or a review, `factory:gate-retry`, or merging a factory PR. A start the reply handler claimed from CD's reply (a release, a revision, a gate) never lifts a halt set since the reply: it's held, and taking the label off re-runs it. Adding it while `factory:pause` is on replaces that, and cancels what was stopping at its next step. A property. |
 | `factory:pause` | CD | On an issue or one of its PRs: as `factory:stop`, except for a run whose agent is working. Implement's agent (execution or direct fix) stops at its next step, keeping its work: its job reads the label every 30 seconds (`pause_watch.sh`), and a hook the job installs as Claude Code's managed settings (`pause_hook.py`, with `allowManagedHooksOnly`, so the project's own hooks stay off) refuses the agent's next tool call, a subagent's included, until it commits and returns `unfinished`. That publishes the work and leaves an unfinished-work record (D1 rule 5). The prompt's instruction alone wasn't enough: in two runs the agent never looked for the pause mid-run (the incubator's trial, 2026-12-14). The same hook refuses new work once the agent's time budget has 20 minutes left. Any other agent at work finishes and publishes; a run whose agent hasn't started is cancelled and held. Taking it off re-runs what it held and carries on what it left unfinished (implement's `continue_pr`). A revision at work finishes for now: stopping one partway waits for the reply handler, which tracks the requests a revision finished. A property. |
 
 ---
@@ -856,10 +1232,10 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    - **Its runners join `factory-pool`,** and the runner audit's expected state, like strict's.
    - **Two kinds of runner,** each with a label of its own, so neither takes the other's jobs:
      `GENERAL_REPLY_RUNNERS` (1 by default) carry `runners.general_replies` and take replies only, so a
-     reply waits only behind another reply; `GENERAL_RUNNERS` (2) carry `runners.general`, for the other
-     light jobs. Setup registers the replies runners first. It refuses either count at 0, a label the two
-     kinds share or another tier uses, and a run that would give a registered runner the other kind's
-     label (remove that runner's registration and run setup again instead).
+     reply waits only behind another reply; `GENERAL_RUNNERS` (2) carry `runners.general`, for triage's
+     agent and the other light jobs. Setup registers the replies runners first. It refuses either count at
+     0, a label the two kinds share or another tier uses, and a run that would give a registered runner the
+     other kind's label (remove that runner's registration and run setup again instead).
    - **To scale it,** raise `GENERAL_RUNNERS` in `host.conf`, which adds runners at the end, and the
      slice's caps with it (`GENERAL_MEMORY_HIGH`, `GENERAL_MEMORY_MAX` and `GENERAL_CPU_QUOTA`: 4G, 5G and
      300% by default). Then add the new runners to the audit's expected state.
@@ -1280,6 +1656,10 @@ project's previous version with the release's.
   step.
 - **Action pins:** the templates' action pins changed → run `factory-smoke` once the migration's PR merges
   (D2 rule 5).
+- **The code brief's shape:** `implement.schema.json`'s `brief` changed (v4.0.0's walkthrough) → merge the
+  migration's PR while no implement or execute run is working. A run's agent keeps the schema it started with,
+  and a continued run's writer, or a new run's whose commits move onto a newer base, runs the new guard, which
+  refuses a brief in the old shape. Such a run is lost and starts again; a revision's isn't.
 - **The runner's version:** `host/setup.sh`'s `RUNNER_VERSION` changed → re-run each runner tier's setup within
   30 days: GitHub stops sending jobs to a runner more than 30 days behind its latest release. The shared host's
   own repository copies the bundle's `host/` at the release's tag first (Enablement step 8).
@@ -1316,14 +1696,20 @@ project's previous version with the release's.
   `create_role.sql` run only when the release's changelog entry says its statements changed, not its comments.
 - **The runner audit:** a template's runner labels or groups changed → regenerate the audit's expected state
   (Enablement step 12).
+- **A new workflow on a self-hosted tier:** a release adds a template with a job on a runner tier (the reply
+  handler's `factory-reply.yml`, whose classifier runs on `runners.general_replies`) → once the migration's PR
+  merges, run `python3 .github/factory/bootstrap.py --apply`, which adds it to its runner group's
+  selected-workflows list. GitHub refuses a workflow there until it's on the default branch, so this can't come
+  first; a job queued in between waits, and starts once the workflow is listed (it's cancelled after 24 hours
+  queued). CD's step, with an organization owner's `gh` login.
 - **Labels, environments and checks:** `bootstrap.py` changed → once the migration's PR merges, run
   `python3 .github/factory/bootstrap.py`, and with `--apply` when it reports a label or environment missing: a
   release's new label (`factory:needs-repro`, say) doesn't exist until then, and the step that adds it fails
   (Enablement step 6). A problem it reports in the repository (a missing root `package.json`, say) is fixed
   through a PR. CD's step, with an organization owner's `gh` login.
-- **The general tier:** the templates name `runners.general` or `runners.general_replies` for the first time (smoke's
-  `general` and `general-replies` jobs) → once per organization, before the migration's PR merges, so smoke's jobs
-  find runners once it does: the shared host's own repository
+- **The general tier:** the templates name `runners.general` or `runners.general_replies` for the first time (triage's
+  agent, and smoke's `general` and `general-replies` jobs) → once per organization, before the migration's PR merges,
+  so triage and smoke find runners once it does: the shared host's own repository
   takes the release's `host/` and `defaults.json`, and CD runs `sudo TIER=general bash .github/factory/host/setup.sh`
   there with a registration token (`TIER_OWNER` on its first run), then adds its runners to the runner audit's
   expected state (Enablement step 8, The general tier). An organization that already runs it does nothing.

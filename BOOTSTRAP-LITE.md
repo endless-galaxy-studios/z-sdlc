@@ -199,6 +199,7 @@ cp -r /tmp/z-sdlc-lite-bootstrap/skills/sdlc-lite-execute .claude/skills/
    - The `Infrastructure domain trigger conditions` paragraph referencing `[sdlc-root]/process/agent-selection.yaml`
    - The `CHRONICLE-CONTEXT scan` paragraph and the corresponding verbose `CHRONICLE-CONTEXT` block
    - Any reference to `[sdlc-root]/process/knowledge-routing.md` or the phrasing contract (lite has no adapters)
+   - The `<!-- MIRROR-START: knowledge-routing.md#knowledge-dispatch -->` and `<!-- MIRROR-END: knowledge-routing.md#knowledge-dispatch -->` lines: keep the paragraph between them, whose map path item 3 rewrites
 
 2. **Simplify in place** — replace the reference with a one-line inline equivalent:
    - `[sdlc-root]/process/deliverable_lifecycle.md` → "update the deliverable's Status in `docs/_index.md` (`In Progress` at start, `Complete` at final commit)"
