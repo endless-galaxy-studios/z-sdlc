@@ -37,6 +37,20 @@ Each entry contains:
 
 ---
 
+## 2026-12-16: `process/factory.md` describes the writer's replay onto a newer default branch
+
+**Origin:** v4.0.0's follow-ups: the writer's replay (incubator #215, #220) was built and imported, but the process doc never said it happens.
+
+**What happened:** an implement or plan run whose new branch can't be pushed, because a workflow changed on the default branch during the run, has its commits replayed onto the default branch's tip and checked again there. Only the code's comments (`factory_branch.sh onto`, the writer steps of `factory-implement.yml` and `factory-plan.yml`) described it.
+
+**Changes made:**
+
+1. **`process/factory.md` § Publishing on a newer default branch** (new, before § Resolving conflicts): when the replay happens and why, that it keeps each commit's author, committer and message (so a re-run finds its own branch), that the guard checks the commits again, that both sides adding a changelog entry or a catalog row at the same place is kept, and what stops it: a line both changed (the catalog's `Next ID`, when both added a plan) or a commit the default branch already made.
+
+**Rationale:** a project's reader of `process/factory.md` couldn't tell why a run's commits were published on a newer base than the one it started from, or why a run failed with "the default branch changed what this run touched".
+
+---
+
 ## 2026-12-16: A replaced gate run says so, a re-triage never starts a second implementation, and the last live trials (the factory imported from the incubator, b3bdd41..9bbaac9)
 
 **Origin:** The last of CD's "nothing waits in silence" (the incubator's #316), the implement twin of #308 found

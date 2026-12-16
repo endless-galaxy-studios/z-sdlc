@@ -683,6 +683,21 @@ the other open PRs that change its files, and whether the two would merge (D7 ru
 - **Not a gate.** A listing or merge test that fails is one line, "not checked", and the PR still publishes; CD still
   approves every merge.
 
+## Publishing on a newer default branch
+
+An implement or plan run's new branch starts from the commit the run started on. GitHub judges a new branch's workflow files against the
+default branch's, so when a workflow changed there during the run, the branch reads as undoing that change, and the
+App (no workflows permission) can't push it. The writer job then publishes the run's commits on the default branch's
+tip instead (`factory_branch.sh onto`). It replays them one at a time, each keeping its author, committer and message,
+so a re-run after the push replays them to the same commits and finds its own branch. The guard then checks them
+again there, before the push.
+- **Both sides adding at the same place is no conflict.** The run's changelog entry goes above the default branch's
+  new one, and its catalog row after the default branch's new row.
+- **Anything else that doesn't replay cleanly stops the publish:** a line both sides changed (the catalog's
+  `Next ID`, when both added a plan), or a commit the default branch already made. The failure comment says the
+  default branch changed what the run touched, the commits are in the run's bundle artifact (`implement-bundle` or
+  `plan-bundle`), and a re-run starts the agent again from the default branch.
+
 ## Resolving conflicts
 
 A merge into the default branch can leave an open factory PR conflicted, and until now CD resolved it by hand. The
