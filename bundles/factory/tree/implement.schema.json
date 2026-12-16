@@ -44,12 +44,14 @@
       "maxLength": 72
     },
     "brief": {
-      "description": "The PR description, one field per section of ops/sdlc/templates/pr_description_template.md (code variant). Plain sentences, no markdown except backticks around a path or code name; about 500 words in all. Empty fields when stopping without a PR",
+      "description": "The PR description, one field per section of ops/sdlc/templates/pr_description_template.md (code variant). Plain sentences, no markdown except backticks around a path or code name; about 650 words of prose in all. Empty fields when stopping without a PR",
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "summary",
         "problem",
         "user_changes",
+        "under_the_hood",
         "decisions",
         "deviations",
         "scope",
@@ -58,23 +60,104 @@
         "review_focus",
         "verification",
         "how_it_works",
+        "where_it_fits",
         "files",
         "concepts"
       ],
       "properties": {
+        "summary": {
+          "description": "The whole change in one plain paragraph, for someone who hasn't read the issue: what was wrong, what this does about it, and what it means for people. It opens the PR",
+          "type": "string",
+          "maxLength": 600
+        },
         "problem": {
           "description": "The problem: what prompted this and the symptom a user sees, in 2-3 plain sentences",
           "type": "string",
           "maxLength": 400
         },
         "user_changes": {
-          "description": "Each change a user will see, in their terms; empty when nothing is visible",
+          "description": "Each change the people the product serves will see, in their terms, most important first; empty when nothing is visible",
           "type": "array",
+          "maxItems": 4,
           "items": {
-            "type": "string",
-            "maxLength": 160
-          },
-          "maxItems": 4
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "what",
+              "why",
+              "weight"
+            ],
+            "properties": {
+              "title": {
+                "description": "A few words naming the change",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "what": {
+                "description": "What changes, as they see it, in one sentence",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "why": {
+                "description": "Why it changes, in one sentence; empty only when the problem already says it",
+                "type": "string",
+                "maxLength": 200
+              },
+              "weight": {
+                "description": "major for a change the reader must know about to approve, minor otherwise",
+                "type": "string",
+                "enum": [
+                  "major",
+                  "minor"
+                ]
+              }
+            }
+          }
+        },
+        "under_the_hood": {
+          "description": "Each change people don't see that a reviewer should know about (a new table, a changed contract, a moved boundary), most important first; empty when there is none beyond what user_changes says",
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "what",
+              "why",
+              "weight"
+            ],
+            "properties": {
+              "title": {
+                "description": "A few words naming the change",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "what": {
+                "description": "What changes, inside the system, in one sentence",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "why": {
+                "description": "Why it changes, in one sentence; empty only when the problem already says it",
+                "type": "string",
+                "maxLength": 200
+              },
+              "weight": {
+                "description": "major for a change the reader must know about to approve, minor otherwise",
+                "type": "string",
+                "enum": [
+                  "major",
+                  "minor"
+                ]
+              }
+            }
+          }
         },
         "decisions": {
           "description": "What CD approves by merging: the behavior being merged; a rejected alternative only where one was weighed",
@@ -199,18 +282,75 @@
           "maxItems": 4
         },
         "verification": {
-          "description": "How it was verified: commands and outcomes, test counts, and any check that could not run",
+          "description": "How it was verified, one item per check, from what ran in this run, never from memory: commands and their outcome, test counts, a browser check, and any check that could not run. For a bug fix, the new test or check failing before the fix and passing after, or why none could fail first",
           "type": "array",
+          "maxItems": 12,
           "items": {
-            "type": "string",
-            "maxLength": 240
-          },
-          "maxItems": 5
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "what",
+              "state",
+              "note"
+            ],
+            "properties": {
+              "what": {
+                "description": "The check: a command in backticks, or what was looked at",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "state": {
+                "description": "verified: it ran and passed (a test that failed before the fix and passes after is verified); failed: it ran and still does not pass, only on an escalated or unfinished stop; needs-a-look: something the plan or issue asked for that this run did not measure; not-tested: a check that could not run",
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "failed",
+                  "needs-a-look",
+                  "not-tested"
+                ]
+              },
+              "note": {
+                "description": "verified: the outcome, with counts; failed: what failed and what it means for the change; needs-a-look: what was not measured and what CD should check; not-tested: why it could not run and what covers it instead. Required for every state but verified",
+                "type": "string",
+                "maxLength": 240
+              }
+            }
+          }
         },
         "how_it_works": {
           "description": "The approach at a high level, how the pieces fit, and why it is shaped this way when not obvious",
           "type": "string",
           "maxLength": 500
+        },
+        "where_it_fits": {
+          "description": "The modules the change passes through, in the order data flows, each marked new, changed or same; empty when the change sits in one place",
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "module",
+              "change"
+            ],
+            "properties": {
+              "module": {
+                "description": "A module, file or directory path, without backticks",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "changed",
+                  "same"
+                ]
+              }
+            }
+          }
         },
         "files": {
           "description": "Key files in reading order, each with its role in this change",
@@ -264,11 +404,66 @@
       }
     },
     "questions": {
-      "description": "1-3 entries when status is needs-input, empty otherwise. A question is the decision, why it matters, and each option with its consequence in one line, recommended first. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
+      "description": "1-3 entries when status is needs-input, empty otherwise. Posted on the issue with a code per option. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
       "type": "array",
       "items": {
-        "type": "string",
-        "maxLength": 2400
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "found",
+          "ask",
+          "why",
+          "options"
+        ],
+        "properties": {
+          "found": {
+            "description": "What the run found that leads to the question, in a few sentences; empty when the question says it all",
+            "type": "string",
+            "maxLength": 800
+          },
+          "ask": {
+            "description": "The question, one sentence ending in a question mark",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "why": {
+            "description": "Why the answer matters, in a sentence; empty when the question makes it plain",
+            "type": "string",
+            "maxLength": 200
+          },
+          "options": {
+            "description": "Empty when CD answers in words; otherwise 2-4 real alternatives, each with its cost, never a strawman beside the one you recommend, and the recommended one first. CD replies with an option code (1a, 1b, ...) and may add words, so never list a something-else option",
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "consequence",
+                "recommended"
+              ],
+              "properties": {
+                "label": {
+                  "description": "The option in a few words",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                },
+                "consequence": {
+                  "description": "What choosing it means, in one sentence",
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "recommended": {
+                  "description": "True only on the first option, when you recommend it",
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
       },
       "maxItems": 3
     },

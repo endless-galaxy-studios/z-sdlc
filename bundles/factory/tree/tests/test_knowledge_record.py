@@ -1,0 +1,803 @@
+"""Tests for knowledge_record.py: the record of which knowledge files a run's agents opened, from the runtime's own
+records (the execution file, or the session files), and the dropdown the writer renders from it. The fixtures are
+hand-written in the shapes Claude Code 2.1.316 (the pinned action's) writes: never trimmed from a real transcript."""
+
+import datetime
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+FACTORY = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FACTORY))
+
+import implement_guard as guard  # noqa: E402
+import knowledge_record as kr  # noqa: E402
+import run_metrics  # noqa: E402
+
+WS = "/__w/repo/repo"
+K = f"{WS}/ops/sdlc/knowledge"
+FILES = ["agent-context-map.yaml", "README.md", "coding/a.yaml", "coding/b.yaml", "coding/deep/c.yaml", "testing/t.yaml"]
+
+
+def use(uid, tool, **inp):
+    return {"type": "tool_use", "id": uid, "name": tool, "input": inp}
+
+
+def res(uid, error=None):
+    block = {"type": "tool_result", "tool_use_id": uid, "content": "text"}
+    if error is not None:
+        block["is_error"] = error
+    return block
+
+
+def assistant(*blocks, parent=None, **extra):
+    return {"type": "assistant", "parent_tool_use_id": parent, "message": {"role": "assistant", "content": list(blocks)},
+            **extra}
+
+
+def user(*blocks, parent=None, **extra):
+    return {"type": "user", "parent_tool_use_id": parent, "message": {"role": "user", "content": list(blocks)}, **extra}
+
+
+def knowledge():
+    return kr.Knowledge(FILES, WS)
+
+
+class Opened(unittest.TestCase):
+    """What counts as opening a knowledge file."""
+
+    def run_of(self, *calls, errors=(), unanswered=()):
+        run = kr.Run("subagent")
+        for i, (name, inp) in enumerate(calls):
+            run.uses[f"t{i}"] = (name, inp)
+        run.results = {f"t{i}" for i in range(len(calls)) if i not in unanswered}
+        run.errors = {f"t{i}" for i in errors}
+        return kr.opened(run, knowledge(), WS)
+
+    def test_a_call_cut_off_before_its_result_opened_nothing(self):
+        self.assertEqual(self.run_of(("Read", {"file_path": f"{K}/coding/a.yaml"}), unanswered=(0,)), set())
+        self.assertEqual(self.run_of(("Bash", {"command": "cat ops/sdlc/knowledge/coding/a.yaml"}), unanswered=(0,)), set())
+        # Nor does its cd move the next call.
+        self.assertEqual(self.run_of(("Bash", {"command": "cd ops/sdlc/knowledge"}), ("Bash", {"command": "cat coding/a.yaml"}),
+                                     unanswered=(0,)), set())
+        # A Bash command that failed: grep finding nothing exits 1 having read the file; anything else may have been
+        # refused or found nothing to open.
+        self.assertEqual(self.run_of(("Bash", {"command": "grep -n x ops/sdlc/knowledge/coding/a.yaml"}), errors=(0,)),
+                         {"coding/a.yaml"})
+        self.assertEqual(self.run_of(("Bash", {"command": "cat ops/sdlc/knowledge/coding/a.yaml"}), errors=(0,)), set())
+        # A grep after && in a command that failed may never have run: what came before it may be what failed.
+        self.assertEqual(self.run_of(("Bash", {"command": "test -e x && grep -n y ops/sdlc/knowledge/coding/a.yaml"}),
+                                     errors=(0,)), set())
+        # Nor may one on the line after a line that ends in &&.
+        self.assertEqual(self.run_of(("Bash", {"command": "false &&\ngrep -n y ops/sdlc/knowledge/coding/a.yaml"}),
+                                     errors=(0,)), set())
+        # A cd that may not have run leaves the next call's directory unknown too.
+        self.assertEqual(self.run_of(("Bash", {"command": "false && cd ops/sdlc/knowledge; true"}),
+                                     ("Bash", {"command": "cat coding/a.yaml"})), set())
+
+    def test_read_counts_unless_it_failed(self):
+        self.assertEqual(self.run_of(("Read", {"file_path": f"{K}/coding/a.yaml"})), {"coding/a.yaml"})
+        self.assertEqual(self.run_of(("Read", {"file_path": f"{K}/coding/a.yaml"}), errors=(0,)), set())
+        # Relative to the workspace, and normalized as text.
+        self.assertEqual(self.run_of(("Read", {"file_path": "ops/sdlc/knowledge/coding/../testing/t.yaml"})), {"testing/t.yaml"})
+
+    def test_paths_outside_the_knowledge_directory_never_count(self):
+        for path in (f"{K}/../knowledge/coding/a.yaml/../../../../etc/passwd", f"{K}/../../../../other/ops/sdlc/knowledge/coding/a.yaml",
+                     "/elsewhere/ops/sdlc/knowledge/coding/a.yaml", f"{K}/coding/missing.yaml", "~/ops/sdlc/knowledge/coding/a.yaml",
+                     "$HOME/coding/a.yaml", f"{K}/coding"):
+            with self.subTest(path=path):
+                self.assertEqual(self.run_of(("Read", {"file_path": path})), set())
+
+    def test_bash_reading_commands(self):
+        for command, found in [
+                ("sed -n '1,80p' ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                (f"cat {K}/coding/a.yaml {K}/testing/t.yaml | head -5", {"coding/a.yaml", "testing/t.yaml"}),
+                ("LC_ALL=C grep -n x ops/sdlc/knowledge/testing/t.yaml", {"testing/t.yaml"}),
+                ("/usr/bin/nl ops/sdlc/knowledge/coding/b.yaml", {"coding/b.yaml"}),
+                # A glob, as the shell expands it: * doesn't cross a /.
+                ("cat ops/sdlc/knowledge/coding/*.yaml", {"coding/a.yaml", "coding/b.yaml"}),
+                ("cd ops/sdlc/knowledge && cat coding/b.yaml", {"coding/b.yaml"}),
+                ("echo x; tail -3 ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                ("echo ops/sdlc/knowledge/coding/a.yaml", set()),
+                ("ls ops/sdlc/knowledge/coding/a.yaml", set()),
+                ("git show HEAD:ops/sdlc/knowledge/coding/a.yaml", set()),
+                ("grep -rn x ops/sdlc/knowledge/", set()),
+                ('cat "ops/sdlc/knowledge/coding/a.yaml"', {"coding/a.yaml"}),
+                ("python3 -c 'open(\"ops/sdlc/knowledge/coding/a.yaml\")'", set()),
+                # grep's first operand is its pattern, and a redirection's target is written.
+                ("rg -F ops/sdlc/knowledge/agent-context-map.yaml .claude/agents", set()),
+                ("grep -rn ops/sdlc/knowledge/coding/a.yaml ops/sdlc/knowledge/coding/b.yaml", {"coding/b.yaml"}),
+                ("grep -e x ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                ("grep --regexp=x ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                ("cat ops/sdlc/knowledge/coding/a.yaml > ops/sdlc/knowledge/coding/b.yaml", {"coding/a.yaml"}),
+                ("head -5 ops/sdlc/knowledge/coding/a.yaml 2>/dev/null", {"coding/a.yaml"}),
+                # An option's value isn't a file it reads, and grep's pattern given by -e leaves every operand a file.
+                ("rg -e ops/sdlc/knowledge/agent-context-map.yaml .claude/agents", set()),
+                ("grep -C 2 x ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                ("sed -e 1p ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                # What runs only when the command before it failed may never have run; a subshell's cd stays in it.
+                ("test -f README.md || cat ops/sdlc/knowledge/coding/a.yaml", set()),
+                ("cat ops/sdlc/knowledge/coding/a.yaml || echo missing", {"coding/a.yaml"}),
+                # After &&, a command ran only if what came before it succeeded: the whole command's success says so
+                # unless a later ; & || or line could have let it succeed anyway.
+                ("test -e x && cat ops/sdlc/knowledge/coding/a.yaml; true", set()),
+                ("test -e x && cat ops/sdlc/knowledge/coding/a.yaml || true", set()),
+                ("test -e x && cat ops/sdlc/knowledge/coding/a.yaml &\nwait", set()),
+                ("test -e x && cat ops/sdlc/knowledge/coding/a.yaml\necho done", set()),
+                ("test -e x && cat ops/sdlc/knowledge/coding/a.yaml | head -3", {"coding/a.yaml"}),
+                ("test -e x && cat ops/sdlc/knowledge/coding/a.yaml && echo ok", {"coding/a.yaml"}),
+                ("true; test -e x && cat ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                ("cat ops/sdlc/knowledge/coding/a.yaml && echo ok; true", {"coding/a.yaml"}),
+                # A group, a background list, a fallback after a group, and a pipe after one all hide whether what was
+                # skippable ran.
+                ("false && (echo start; cat ops/sdlc/knowledge/coding/a.yaml); true", set()),
+                ("false && cat ops/sdlc/knowledge/coding/a.yaml &", set()),
+                ("false && (cat ops/sdlc/knowledge/coding/a.yaml) || true", set()),
+                ("(false && cat ops/sdlc/knowledge/coding/a.yaml) | head", set()),
+                # A group's reads that something in it could have skipped never count: the rule stays simple, and
+                # the record may undercount.
+                ("(cd ops/sdlc/knowledge && cat coding/a.yaml)", set()),
+                ("echo hi; cd ops/sdlc/knowledge && cat coding/a.yaml", {"coding/a.yaml"}),
+                ("test -e x && cat ops/sdlc/knowledge/coding/a.yaml;", {"coding/a.yaml"}),
+                # || skips a whole pipeline after it, and a cd after it may not have run.
+                ("true || printf x | cat ops/sdlc/knowledge/coding/a.yaml", set()),
+                ("true || cd ops/sdlc/knowledge\ncat coding/a.yaml", set()),
+                ("(false && cat ops/sdlc/knowledge/coding/a.yaml)|head", set()),
+                ("echo $(false && cat ops/sdlc/knowledge/coding/a.yaml)", set()),
+                # A file descriptor attached to a redirection is the redirection's; one apart from it is an argument.
+                ("jq --arg name 2>/dev/null value '$name' ops/sdlc/knowledge/coding/b.yaml", {"coding/b.yaml"}),
+                ("grep -e 2 >/dev/null --exclude ops/sdlc/knowledge/coding/a.yaml README.md", set()),
+                # jq -n reads no input files.
+                ("jq -n '$x' ops/sdlc/knowledge/coding/a.yaml", set()),
+                ("jq -nr --rawfile d ops/sdlc/knowledge/coding/b.yaml '$d'", {"coding/b.yaml"}),
+                # A backslash continues a line; a brace group's and backticks' separators stay inside them.
+                ("false && \\\ncat ops/sdlc/knowledge/coding/a.yaml; true", set()),
+                ("true || { :; cat ops/sdlc/knowledge/coding/a.yaml; }", set()),
+                ("true || echo `:; cat ops/sdlc/knowledge/coding/a.yaml; :`", set()),
+                # A continued line joins with nothing between: one word, not two.
+                ("cat ops/sdlc/knowledge/coding/a.yaml\\\n.bak", set()),
+                # A descriptor duplication is a redirection; a brace that's an argument is no group.
+                ("jq --rawfile doc 2>&1 ops/sdlc/knowledge/coding/b.yaml '$doc'", {"coding/b.yaml"}),
+                ("rg -F '{' ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                ("jq -Rn 'inputs' ops/sdlc/knowledge/coding/b.yaml", {"coding/b.yaml"}),
+                # A compound command's body may run never, or many times: its reads never count, and the command
+                # after its closer reads as before.
+                ("if false; then\n  cat ops/sdlc/knowledge/coding/a.yaml\nfi", set()),
+                ("if test -f x; then cat ops/sdlc/knowledge/coding/a.yaml; fi", set()),
+                ("for f in a; do\n cat ops/sdlc/knowledge/coding/a.yaml\ndone\ncat ops/sdlc/knowledge/coding/b.yaml",
+                 {"coding/b.yaml"}),
+                ("case x in y) cat ops/sdlc/knowledge/coding/a.yaml ;; esac", set()),
+                # A nested opener after then is still an opener: the inner fi leaves the outer if open.
+                ("if false; then if true; then :; fi; cat ops/sdlc/knowledge/coding/a.yaml; fi", set()),
+                # A line that ends with a group ends its list: the next line's read is certain.
+                ("(echo ok)\ncat ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                # A cd that may not have run leaves the directory unknown.
+                ("false && cd ops/sdlc/knowledge; cat coding/a.yaml", set()),
+                (f"false && cd ops/sdlc/knowledge; cat {WS}/ops/sdlc/knowledge/coding/b.yaml", {"coding/b.yaml"}),
+                # jq's --arg takes a name and a value, neither a file; --rawfile's second word is a file it reads.
+                ("jq -n --arg path ops/sdlc/knowledge/coding/a.yaml '$path'", set()),
+                ("jq -n --argjson n 1 --rawfile doc ops/sdlc/knowledge/coding/b.yaml '$doc'", {"coding/b.yaml"}),
+                # A redirection between an option and its value is the shell's: its target is written, never read.
+                ("jq -n --arg name >ops/sdlc/knowledge/coding/a.yaml value '$name'", set()),
+                ("(cd api && pwd); cat ops/sdlc/knowledge/coding/a.yaml", {"coding/a.yaml"}),
+                ("x=$(cd ops/sdlc/knowledge && ls); cat ops/sdlc/knowledge/coding/b.yaml", {"coding/b.yaml"}),
+                # A heredoc's body is data; the command after its delimiter isn't.
+                ("cat > notes.md <<'EOF'\ncat ops/sdlc/knowledge/coding/a.yaml\nEOF\ncat ops/sdlc/knowledge/coding/b.yaml",
+                 {"coding/b.yaml"}),
+                ("cat <<< ops/sdlc/knowledge/coding/a.yaml; cat ops/sdlc/knowledge/coding/b.yaml", {"coding/b.yaml"})]:
+            with self.subTest(command=command):
+                self.assertEqual(self.run_of(("Bash", {"command": command})), found)
+
+    def test_a_cd_carries_to_the_next_call(self):
+        self.assertEqual(self.run_of(("Bash", {"command": "cd ops/sdlc/knowledge"}), ("Bash", {"command": "cat coding/a.yaml"})),
+                         {"coding/a.yaml"})
+
+    def test_grep_on_a_file_counts_and_on_a_directory_doesnt(self):
+        self.assertEqual(self.run_of(("Grep", {"pattern": "x", "path": f"{K}/testing/t.yaml"})), {"testing/t.yaml"})
+        self.assertEqual(self.run_of(("Grep", {"pattern": "x", "path": f"{K}/testing"})), set())
+        self.assertEqual(self.run_of(("Glob", {"pattern": "**/*.yaml", "path": K})), set())
+
+    def test_the_map_is_seen_apart(self):
+        self.assertEqual(self.run_of(("Read", {"file_path": f"{K}/agent-context-map.yaml"})), {kr.MAP})
+        self.assertNotIn(kr.MAP, knowledge().files)
+
+    def test_named(self):
+        k = knowledge()
+        self.assertEqual(k.named("Read [sdlc-root]/knowledge/coding/a.yaml and ops/sdlc/knowledge/testing/t.yaml first."),
+                         {"coding/a.yaml", "testing/t.yaml"})
+        # Only by its path under the knowledge directory: a bare name could be anything. The whole path: a backup
+        # beside it isn't it, and sentence punctuation after it doesn't hide it.
+        self.assertEqual(k.named("coding/a.yaml, and agent-context-map.yaml"), set())
+        self.assertEqual(k.named("ops/sdlc/knowledge/coding/a.yaml.bak and ops/sdlc/knowledge/coding/a.yaml-old"), set())
+        self.assertEqual(k.named("Read `ops/sdlc/knowledge/coding/a.yaml`. Then ops/sdlc/knowledge/testing/t.yaml."),
+                         {"coding/a.yaml", "testing/t.yaml"})
+
+
+def execution_events():
+    """An orchestrator that read one file and dispatched three runs: one typed on its records, one typed only by its
+    Agent call, and one no record types."""
+    prompt = "Knowledge for this task: read what bears on it before you start.\n- ops/sdlc/knowledge/coding/a.yaml: quality"
+    return [
+        {"type": "system", "subtype": "init", "claude_code_version": "2.1.316"},
+        assistant(use("toolu_A1", "Agent", subagent_type="code-reviewer", description="review", prompt=prompt),
+                  use("toolu_A2", "Agent", subagent_type="sdet", description="tests", prompt="Write the tests."),
+                  use("toolu_O1", "Read", file_path=f"{K}/testing/t.yaml")),
+        {"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "toolu_A1",
+         "subagent_type": "code-reviewer", "prompt": prompt, "task_type": "local_agent"},
+        assistant(use("s1", "Read", file_path=f"{K}/coding/a.yaml"), use("s2", "Read", file_path=f"{K}/coding/b.yaml"),
+                  use("s3", "Read", file_path=f"{K}/agent-context-map.yaml"), use("s4", "Grep", pattern="x", path=f"{K}/README.md"),
+                  use("s5", "Bash", command="echo ops/sdlc/knowledge/testing/t.yaml"),
+                  parent="toolu_A1", agent_id="a1", subagent_type="code-reviewer"),
+        user(res("s1"), res("s2", error=True), res("s3", error=False), res("s4"), res("s5"),
+             parent="toolu_A1", agent_id="a1", subagent_type="code-reviewer"),
+        {"type": "tool_progress", "parent_tool_use_id": "toolu_A1"},
+        assistant(use("s6", "Bash", command="cd ops/sdlc/knowledge && cat coding/*.yaml"), parent="toolu_A2"),
+        user(res("s6"), parent="toolu_A2"),
+        assistant(use("s7", "Read", file_path=f"{K}/testing/t.yaml"), parent="toolu_X9"),
+        user(res("s7"), parent="toolu_X9"),
+        user(res("toolu_O1")),
+        {"type": "result", "subtype": "success"},
+    ]
+
+
+class FromExecution(unittest.TestCase):
+    def test_the_record(self):
+        rec = kr.build(kr.from_execution(execution_events()), knowledge(), WS, "execution")
+        self.assertEqual(rec, {
+            "v": 1, "source": "execution",
+            "agents": [{"type": "code-reviewer", "runs": 1, "map": 1, "named": ["coding/a.yaml"],
+                        "opened": {"README.md": 1, "coding/a.yaml": 1}},
+                       {"type": "sdet", "runs": 1, "map": 0, "named": [], "opened": {"coding/a.yaml": 1, "coding/b.yaml": 1}}],
+            "orchestrator": {"opened": {"testing/t.yaml": 1}},
+            "unidentified": {"runs": 1, "opened": {"testing/t.yaml": 1}},
+            "truncated": False})
+        self.assertEqual(kr.checked(kr.compact(rec)), rec)
+
+    def test_an_array_with_no_runtime_event_isnt_the_record(self):
+        root, stamp, _ = stamp_and_tree(self)
+        (root / "exec.json").write_text("[]")
+        (root / "snap").mkdir()
+        (root / "snap/files").write_text("coding/a.yaml\n")
+        self.assertEqual(kr.record_run(root / "snap", stamp, WS, [str(root / "none")], str(root / "exec.json"))["source"],
+                         "none")
+
+    def test_runs_of_one_type_add_up(self):
+        events = []
+        for i in range(3):
+            events += [assistant(use(f"A{i}", "Agent", subagent_type="code-reviewer", prompt="p")),
+                       assistant(use(f"r{i}", "Read", file_path=f"{K}/coding/a.yaml"), parent=f"A{i}"),
+                       user(res(f"r{i}"), parent=f"A{i}")]
+        rec = kr.build(kr.from_execution(events), knowledge(), WS, "execution")
+        self.assertEqual(rec["agents"], [{"type": "code-reviewer", "runs": 3, "map": 0, "named": [],
+                                          "opened": {"coding/a.yaml": 3}}])
+
+    def test_a_run_the_runtime_started_counts_with_no_record_of_its_own(self):
+        events = [assistant(use("A1", "Agent", subagent_type="sdet", prompt="see ops/sdlc/knowledge/coding/a.yaml")),
+                  {"type": "system", "subtype": "task_started", "tool_use_id": "A1", "task_id": "a1",
+                   "subagent_type": "sdet", "prompt": "see ops/sdlc/knowledge/coding/a.yaml", "task_type": "local_agent"},
+                  {"type": "system", "subtype": "task_started", "tool_use_id": "B1", "task_type": "local_bash"}]
+        rec = kr.build(kr.from_execution(events), knowledge(), WS, "execution")
+        self.assertEqual(rec["agents"], [{"type": "sdet", "runs": 1, "map": 0, "named": ["coding/a.yaml"], "opened": {}}])
+        self.assertEqual(rec["unidentified"]["runs"], 0)
+
+    def test_a_type_the_runtime_wouldnt_write_is_unidentified(self):
+        events = [assistant(use("A1", "Agent", subagent_type="x y\n<b>", prompt="p")),
+                  assistant(use("r", "Read", file_path=f"{K}/coding/a.yaml"), parent="A1"),
+                  user(res("r"), parent="A1")]
+        rec = kr.build(kr.from_execution(events), knowledge(), WS, "execution")
+        self.assertEqual((rec["agents"], rec["unidentified"]["runs"]), ([], 1))
+
+
+def stamp_and_tree(test):
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    root = pathlib.Path(tmp.name)
+    stamp = root / "agent-start"
+    stamp.write_text("")
+    past = stamp.stat().st_mtime - 3600
+    os.utime(stamp, (past + 1800, past + 1800))
+    return root, stamp, past
+
+
+def iso(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def write_jsonl(path, records):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+
+class FromSessions(unittest.TestCase):
+    """The session files, for a step that left no execution file."""
+
+    def setUp(self):
+        self.root, self.stamp, past = stamp_and_tree(self)
+        self.projects, self.checks = self.root / "projects", self.root / "checks"
+        now = iso(self.stamp.stat().st_mtime + 60)
+        session = self.projects / "-w-repo" / "S1"
+        main = [
+            assistant(use("T1", "Agent", subagent_type="code-reviewer", prompt="see ops/sdlc/knowledge/coding/b.yaml"),
+                      use("T2", "Agent", subagent_type="sdet", name="rev-2", prompt="p"),
+                      use("T3", "Agent", subagent_type="general-purpose", name="other", prompt="p")),
+            # The named dispatch's result names the agent it started: the link its meta file lacks.
+            {**user(res("T2")), "toolUseResult": {"agentId": "a2", "status": "async_launched"}},
+            user(res("T1"), res("T3")),
+            # A sidechain record in the main file (an older layout) is a subagent's, never the orchestrator's.
+            {**assistant(use("X1", "Read", file_path=f"{K}/coding/deep/c.yaml")), "isSidechain": True},
+        ]
+        write_jsonl(self.projects / "-w-repo" / "S1.jsonl", [{**r, "timestamp": now, "cwd": WS} for r in main])
+        subs = session / "subagents"
+        agents = {
+            "a1": ({"agentType": "code-reviewer", "toolUseId": "T1"},
+                   [user({"type": "text", "text": "see ops/sdlc/knowledge/coding/b.yaml"}),
+                    assistant(use("r1", "Read", file_path=f"{K}/coding/a.yaml"),
+                              use("T6", "Agent", subagent_type="sdet", prompt="nested")), user(res("r1"), res("T6"))]),
+            "a2": ({"agentType": "rev-2", "name": "rev-2"},
+                   [assistant(use("r2", "Bash", command=f"head {K}/testing/t.yaml")), user(res("r2"))]),
+            "a3": ({"agentType": "mate", "name": "mate", "spawnedAgentType": "infra-engineer", "taskKind": "in_process_teammate"},
+                   [assistant(use("r3", "Read", file_path=f"{K}/README.md")), user(res("r3"))]),
+            "a4": ({"agentType": "lonely", "name": "lonely"},
+                   [assistant(use("r4", "Read", file_path=f"{K}/coding/a.yaml")), user(res("r4"))]),
+            "a5": (None, [assistant(use("r5", "Read", file_path=f"{K}/coding/a.yaml")), user(res("r5"))]),
+            "a6": ({"agentType": "sdet", "toolUseId": "T6", "parentAgentId": "a1"},
+                   [assistant(use("r6", "Read", file_path=f"{K}/coding/b.yaml")), user(res("r6"))]),
+        }
+        for agent_id, (meta, records) in agents.items():
+            write_jsonl(subs / f"agent-{agent_id}.jsonl", [{**r, "timestamp": now, "isSidechain": True} for r in records])
+            if meta is not None:
+                (subs / f"agent-{agent_id}.meta.json").write_text(json.dumps(meta))
+        # A session from before this step: ignored.
+        old = self.projects / "-w-repo" / "S0.jsonl"
+        write_jsonl(old, [assistant(use("o", "Read", file_path=f"{K}/coding/deep/c.yaml"))])
+        os.utime(old, (past, past))
+        # A resumed session continues beside the file it resumed from: only its records since the step began count.
+        write_jsonl(self.checks / "session.jsonl", [
+            {**assistant(use("c1", "Read", file_path=f"{K}/coding/b.yaml")), "timestamp": iso(past)},
+            {**user(res("c1")), "timestamp": iso(past)},
+            {**assistant(use("c2", "Read", file_path=f"{K}/testing/t.yaml")), "timestamp": now},
+            {**user(res("c2")), "timestamp": now}])
+
+    def record(self, exec_path=""):
+        snap = self.root / "snapshot"
+        snap.mkdir(exist_ok=True)
+        (snap / "files").write_text("\n".join(FILES) + "\n")
+        return kr.record_run(snap, self.stamp, WS, [str(self.projects), str(self.checks)], exec_path)
+
+    def test_each_run_typed_from_its_link(self):
+        rec = self.record()
+        self.assertEqual(rec["source"], "sessions")
+        self.assertEqual({a["type"]: (a["runs"], a["named"], a["opened"]) for a in rec["agents"]}, {
+            # meta toolUseId
+            "code-reviewer": (1, ["coding/b.yaml"], {"coding/a.yaml": 1}),
+            # the named dispatch, by the agentId its call's result names; and the nested one, by its parent's call
+            "sdet": (2, [], {"testing/t.yaml": 1, "coding/b.yaml": 1}),
+            # a teammate: spawnedAgentType
+            "infra-engineer": (1, [], {"README.md": 1}),
+        })
+        # A name with no link, and no meta file at all.
+        self.assertEqual(rec["unidentified"], {"runs": 2, "opened": {"coding/a.yaml": 2}})
+        self.assertEqual(rec["orchestrator"], {"opened": {"testing/t.yaml": 1}})
+
+    def test_the_execution_file_comes_first(self):
+        exec_file = self.root / "exec.json"
+        exec_file.write_text(json.dumps(execution_events()))
+        self.assertEqual(self.record(str(exec_file))["source"], "execution")
+        # One that isn't the action's record: the session files.
+        exec_file.write_text("{not json")
+        self.assertEqual(self.record(str(exec_file))["source"], "sessions")
+
+    def test_a_missing_snapshot_is_no_record(self):
+        rec = kr.record_run(self.root / "no-snapshot", self.stamp, WS, [str(self.projects)])
+        self.assertEqual((rec["source"], rec["agents"]), ("no-snapshot", []))
+        self.assertEqual(kr.dropdown(kr.compact(rec), kr.View(self.root)),
+                         ["**Knowledge opened:** not recorded (the agent job had no copy of the default branch's knowledge "
+                          "files)."])
+
+    def test_no_stamp_reads_no_sessions(self):
+        self.stamp.unlink()
+        self.assertEqual(self.record()["source"], "none")
+
+    def test_nothing_written_since_the_stamp(self):
+        os.utime(self.stamp, None)
+        future = self.stamp.stat().st_mtime + 10
+        os.utime(self.stamp, (future, future))
+        self.assertEqual(self.record()["source"], "none")
+
+
+class Snapshot(unittest.TestCase):
+    def test_files_and_map(self):
+        root, _, _ = stamp_and_tree(self)
+        base = root / "repo" / "ops/sdlc/knowledge"
+        (base / "coding").mkdir(parents=True)
+        (base / "coding/a.yaml").write_text("a")
+        (base / "agent-context-map.yaml").write_text("mappings:\n")
+        (base / "coding/link.yaml").symlink_to(base / "coding/a.yaml")
+        self.assertEqual(kr.snapshot(root / "repo", root / "out"), 2)
+        self.assertEqual((root / "out/files").read_text(), "agent-context-map.yaml\ncoding/a.yaml\n")
+        self.assertEqual((root / "out" / kr.MAP).read_text(), "mappings:\n")
+        # A project with no knowledge directory: an empty list, and no map.
+        self.assertEqual(kr.snapshot(root / "empty", root / "out2"), 0)
+        self.assertEqual((root / "out2/files").read_text(), "")
+        self.assertFalse((root / "out2" / kr.MAP).exists())
+
+
+class DispatchMap(unittest.TestCase):
+    """The orchestrator's shortcut: each agent's mapped files with what each covers (agent_job.sh knowledge-map)."""
+
+    def test_what_each_file_covers(self):
+        root, _, _ = stamp_and_tree(self)
+        base = root / "repo" / "ops/sdlc/knowledge"
+        (base / "coding").mkdir(parents=True)
+        (base / "testing").mkdir()
+        (base / "coding/a.yaml").write_text("# A title\ndescription: >\n  Rules for code\n  that reviewers apply.\n"
+                                            "spec_relevant: true\nentries:\n  - x\n")
+        (base / "coding/b.yaml").write_text('# B\ndescription: "One line."\nspec_relevant: false  # code detail\n')
+        (base / "testing/t.yaml").write_text("# Testing gotchas\n# what breaks\nentries: []\n")
+        (base / "README.md").write_text("x" * 10 + "\ndescription: " + "word " * 100 + "\n")
+        (base / kr.MAP).write_text(MAP_TEXT)
+        kr.snapshot(root / "repo", root / "out")
+        self.assertEqual(json.loads((root / "out/dispatch.json").read_text()), {"spec_filter": True, "agents": {
+            "code-reviewer": [
+                {"path": "ops/sdlc/knowledge/coding/a.yaml", "covers": "Rules for code that reviewers apply.",
+                 "spec_relevant": True},
+                {"path": "ops/sdlc/knowledge/coding/b.yaml", "covers": "One line.", "spec_relevant": False},
+                {"path": "ops/sdlc/knowledge/testing/t.yaml", "covers": "Testing gotchas", "spec_relevant": None}],
+            "infra-engineer": [{"path": "ops/sdlc/knowledge/README.md", "covers": ("word " * 40).strip()[:197] + "...",
+                                "spec_relevant": None}],
+            "sdet": []}})
+        self.assertLessEqual(len(json.loads((root / "out/dispatch.json").read_text())["agents"]["infra-engineer"][0]["covers"]),
+                             kr.MAX_COVERS)
+
+    def test_the_spec_filter_and_the_workspaces_files(self):
+        root, _, _ = stamp_and_tree(self)
+        base = root / "repo/ops/sdlc/knowledge"
+        (base / "coding").mkdir(parents=True)
+        (base / "coding/a.yaml").write_text("spec_relevant: false\n")
+        (base / "coding/b.yaml").write_text("x: 1\n")
+        (base / kr.MAP).write_text('mappings:\n  sdet:\n    - "ops/sdlc/knowledge/coding/a.yaml"\n'
+                                   '    - "ops/sdlc/knowledge/coding/b.yaml"\n')
+        kr.snapshot(root / "repo", root / "out")
+        self.assertFalse(json.loads((root / "out/dispatch.json").read_text())["spec_filter"])
+        # Any file tagged true turns the filter on, mapped or not, in any YAML spelling of true.
+        (base / "unmapped.yaml").write_text("spec_relevant: True\n")
+        kr.snapshot(root / "repo", root / "out")
+        self.assertTrue(json.loads((root / "out/dispatch.json").read_text())["spec_filter"])
+        # The workspace's copy leaves out what the checkout doesn't have (an older tree after a switch).
+        (base / "coding/b.yaml").unlink()
+        self.assertTrue(kr.shortcut(root / "out", root / "repo", root / "ws/.factory/knowledge.json"))
+        self.assertEqual([e["path"] for e in json.loads((root / "ws/.factory/knowledge.json").read_text())["agents"]["sdet"]],
+                         ["ops/sdlc/knowledge/coding/a.yaml"])
+        self.assertFalse(kr.shortcut(root / "nothing", root / "repo", root / "ws2/knowledge.json"))
+        self.assertFalse((root / "ws2").exists())
+
+    def test_the_workspace_copy_follows_the_checkout(self):
+        root, _, _ = stamp_and_tree(self)
+        main = root / "main/ops/sdlc/knowledge"
+        main.mkdir(parents=True)
+        (main / "a.yaml").write_text("spec_relevant: false\n")
+        (main / "t.yaml").write_text("spec_relevant: true\n")
+        (main / kr.MAP).write_text('mappings:\n  sdet:\n    - "ops/sdlc/knowledge/a.yaml"\n')
+        kr.snapshot(root / "main", root / "snap")
+        self.assertTrue(json.loads((root / "snap/dispatch.json").read_text())["spec_filter"])
+        # An older checkout without the one file tagged true: its own tags decide the filter.
+        old = root / "old/ops/sdlc/knowledge"
+        old.mkdir(parents=True)
+        (old / "a.yaml").write_text("description: older\nspec_relevant: false\n")
+        out = root / "old/.factory/knowledge.json"
+        self.assertTrue(kr.shortcut(root / "snap", root / "old", out))
+        installed = json.loads(out.read_text())
+        self.assertFalse(installed["spec_filter"])
+        self.assertEqual(installed["agents"]["sdet"], [{"path": "ops/sdlc/knowledge/a.yaml", "covers": "older",
+                                                       "spec_relevant": False}])
+        # A symlink at the path is replaced, never written through.
+        target = root / "elsewhere.json"
+        target.write_text("keep")
+        out.unlink()
+        out.symlink_to(target)
+        self.assertTrue(kr.shortcut(root / "snap", root / "old", out))
+        self.assertFalse(out.is_symlink())
+        self.assertEqual(target.read_text(), "keep")
+        # No map now: the stale copy goes too.
+        self.assertFalse(kr.shortcut(root / "nothing", root / "old", out))
+        self.assertFalse(out.exists())
+        # A map whose files aren't in the checkout (an adapter's store keeps them) is no shortcut either.
+        self.assertFalse(kr.shortcut(root / "snap", root / "bare", root / "bare/.factory/knowledge.json"))
+        self.assertFalse((root / "bare/.factory/knowledge.json").exists())
+        # A .factory that is a symlink stops the step rather than write or delete through it.
+        (root / "linked").mkdir()
+        (root / "linked/.factory").symlink_to(root / "elsewhere-dir", target_is_directory=True)
+        with self.assertRaises(ValueError):
+            kr.shortcut(root / "snap", root / "old", root / "linked/.factory/knowledge.json")
+
+    def test_a_block_header_with_a_comment(self):
+        root, _, _ = stamp_and_tree(self)
+        (root / "k.yaml").write_text("# Title\ndescription: >- # short summary\n  The real scope.\nentries: []\n")
+        self.assertEqual(kr.covers(root / "k.yaml"), "The real scope.")
+
+    def test_a_map_gone_since_takes_its_shortcut_with_it(self):
+        root, _, _ = stamp_and_tree(self)
+        base = root / "repo/ops/sdlc/knowledge"
+        base.mkdir(parents=True)
+        (base / "a.yaml").write_text("x: 1\n")
+        (base / kr.MAP).write_text('mappings:\n  sdet:\n    - "ops/sdlc/knowledge/a.yaml"\n')
+        kr.snapshot(root / "repo", root / "out")
+        self.assertTrue((root / "out/dispatch.json").exists())
+        (base / kr.MAP).unlink()
+        kr.snapshot(root / "repo", root / "out")
+        self.assertFalse((root / "out/dispatch.json").exists())
+        self.assertFalse((root / "out" / kr.MAP).exists())
+
+    def test_no_map_no_shortcut(self):
+        root, _, _ = stamp_and_tree(self)
+        (root / "repo/ops/sdlc/knowledge").mkdir(parents=True)
+        (root / "repo/ops/sdlc/knowledge/a.yaml").write_text("x")
+        kr.snapshot(root / "repo", root / "out")
+        self.assertFalse((root / "out/dispatch.json").exists())
+        (root / "repo/ops/sdlc/knowledge" / kr.MAP).write_text("agents:\n  x: y\n")
+        kr.snapshot(root / "repo", root / "out2")
+        self.assertFalse((root / "out2/dispatch.json").exists())
+
+
+class Size(unittest.TestCase):
+    def test_past_16_kb_the_file_lists_go(self):
+        files = [f"area-{i:02d}/a-rather-long-knowledge-file-name-{j:02d}.yaml" for i in range(10) for j in range(10)]
+        k = kr.Knowledge(files, WS)
+        events = []
+        for t in range(8):
+            events.append(assistant(use(f"A{t}", "Agent", subagent_type=f"type-{t}", prompt=" ".join(
+                f"ops/sdlc/knowledge/{f}" for f in files))))
+            events.append(assistant(*[use(f"r{t}-{n}", "Read", file_path=f"{K}/{f}") for n, f in enumerate(files)],
+                                    parent=f"A{t}"))
+        rec = kr.build(kr.from_execution(events), k, WS, "execution")
+        self.assertTrue(rec["truncated"])
+        self.assertLessEqual(len(kr.compact(rec)), kr.MAX_RECORD)
+        self.assertEqual(rec["agents"][0], {"type": "type-0", "runs": 1})
+        self.assertEqual(kr.checked(kr.compact(rec)), rec)
+
+
+MAP_TEXT = """# a comment
+mappings:
+  # ── Review ──
+  code-reviewer:
+    - "ops/sdlc/knowledge/coding/a.yaml"
+    - "[sdlc-root]/knowledge/coding/b.yaml"   # trailing comment
+    - ops/sdlc/knowledge/testing/t.yaml
+    - "ops/sdlc/knowledge/coding/gone.yaml"
+
+  sdet: []
+  infra-engineer:
+    - 'ops/sdlc/knowledge/README.md'
+
+# Personal agents (not mapped)
+notes:
+  - "ignored"
+"""
+
+
+class Map(unittest.TestCase):
+    def test_both_prefixes_quoted_or_not(self):
+        self.assertEqual(kr.parse_map(MAP_TEXT), {
+            "code-reviewer": ["coding/a.yaml", "coding/b.yaml", "testing/t.yaml", "coding/gone.yaml"],
+            "sdet": [], "infra-engineer": ["README.md"]})
+
+    def test_what_it_wont_read(self):
+        for text in ("agents:\n  x:\n    - a\n", "mappings:\n  x:\n    files:\n      - a\n", "mappings:\n    - a\n"):
+            with self.subTest(text=text), self.assertRaises(kr.Unreadable):
+                kr.parse_map(text)
+
+    def test_the_projects_own_map_parses(self):
+        path = FACTORY.parents[1] / "ops/sdlc/knowledge/agent-context-map.yaml"
+        if not path.is_file():
+            self.skipTest("no map in this project")
+        mapping = kr.parse_map(path.read_text())
+        self.assertTrue(mapping)
+        self.assertTrue(all(kr.REL.fullmatch(p) for paths in mapping.values() for p in paths))
+
+
+def view(test, map_text=MAP_TEXT, agents=("code-reviewer", "sdet", "infra-engineer")):
+    root, _, _ = stamp_and_tree(test)
+    base = root / "ops/sdlc/knowledge"
+    for f in ("README.md", "coding/a.yaml", "coding/b.yaml", "testing/t.yaml"):
+        (base / f).parent.mkdir(parents=True, exist_ok=True)
+        (base / f).write_text("x")
+    if map_text is not None:
+        (base / kr.MAP).write_text(map_text)
+    (root / ".claude/agents").mkdir(parents=True)
+    for a in agents:
+        (root / f".claude/agents/{a}.md").write_text("---\n")
+    return kr.View(root)
+
+
+def record(**kw):
+    rec = {"v": 1, "source": "execution",
+           "agents": [{"type": "code-reviewer", "runs": 3, "map": 1, "named": ["coding/a.yaml", "coding/b.yaml"],
+                       "opened": {"coding/a.yaml": 3, "README.md": 1}},
+                      {"type": "sdet", "runs": 1, "map": 0, "named": [], "opened": {}},
+                      {"type": "general-purpose", "runs": 2, "map": 0, "named": [], "opened": {"testing/t.yaml": 1}}],
+           "orchestrator": {"opened": {"coding/b.yaml": 1}},
+           "unidentified": {"runs": 0, "opened": {}}, "truncated": False}
+    rec.update(kw)
+    return json.dumps(rec)
+
+
+class Dropdown(unittest.TestCase):
+    def test_the_dropdown(self):
+        lines = kr.dropdown(record(), view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 1 of 3 mapped files, by 3 agents in 6 runs</summary>")
+        self.assertEqual(lines[-1], "</details>")
+        body = lines[4:-2]
+        self.assertEqual(body, [
+            "- **code-reviewer** (3 runs): opened 1 of 3 mapped files; its dispatch named 2; read the map in 1 run",
+            "  - Opened: `coding/a.yaml` (3 runs)",
+            "  - Not opened: `coding/b.yaml`, `testing/t.yaml`",
+            "  - Also opened, not mapped to it: `README.md` (1 run)",
+            "- **sdet** (1 run): opened 0 of 0 mapped files; its dispatch named 0",
+            "- **general-purpose** (2 runs): no entry in the map; opened 1",
+            "  - Opened: `testing/t.yaml` (1 run)",
+            "- **The orchestrator:** opened `coding/b.yaml`"])
+        text = "\n".join(lines)
+        # Nothing another reader matches: no marker, no footer, no Models and cost line.
+        for s in ("<!--", "<sub>", "**Models and cost:**", "factory-", "@"):
+            self.assertNotIn(s, text)
+
+    def test_what_it_leaves_out(self):
+        rec = json.loads(record())
+        rec["agents"].append({"type": "not-installed", "runs": 2, "map": 0, "named": [], "opened": {}})
+        rec["agents"].append({"type": "Bad Type`", "runs": 1, "map": 0, "named": [], "opened": {}})
+        rec["agents"][0]["opened"]["coding/`evil`.yaml"] = 1
+        rec["orchestrator"]["opened"]["../../etc/passwd"] = 1
+        text = "\n".join(kr.dropdown(json.dumps(rec), view(self)))
+        self.assertIn("- Left out: 3 runs of agent types not installed on the default branch and 2 paths not in its "
+                      "knowledge directory.", text)
+        for s in ("not-installed", "Bad Type", "evil", "passwd"):
+            self.assertNotIn(s, text)
+
+    def test_runs_it_couldnt_type_are_still_dispatches(self):
+        rec = record(agents=[{"type": "not-installed", "runs": 2, "map": 0, "named": [], "opened": {}}],
+                     unidentified={"runs": 1, "opened": {}})
+        lines = kr.dropdown(rec, view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 0 of 0 mapped files, by 0 agents in 0 runs; 3 more "
+                                   "runs it couldn't type</summary>")
+        self.assertEqual(kr.dropdown(record(agents=[], unidentified={"runs": 0, "opened": {}}), view(self))[0],
+                         "<details><summary>Knowledge opened: no agent was dispatched</summary>")
+
+    def test_unidentified_runs(self):
+        text = "\n".join(kr.dropdown(record(unidentified={"runs": 2, "opened": {"coding/a.yaml": 1}}), view(self)))
+        self.assertIn("- **Unidentified agents** (2 runs): opened `coding/a.yaml` (1 run)", text)
+
+    def test_without_a_map(self):
+        for map_text, why in ((None, "there is no agent-context-map.yaml"), ("mappings:\n  x:\n    y: z\n",
+                                                                             "agent-context-map.yaml doesn't parse")):
+            with self.subTest(why=why):
+                lines = kr.dropdown(record(), view(self, map_text))
+                self.assertEqual(lines[0], f"<details><summary>Knowledge opened: 3 agents in 6 runs; not checked against "
+                                           f"a map ({why})</summary>")
+                self.assertIn("- **code-reviewer** (3 runs): opened 2 knowledge files; its dispatch named 2; read the map "
+                              "in 1 run", lines)
+
+    def test_not_recorded(self):
+        v = view(self)
+        for text, why in (("", "the agent job recorded nothing"), ("{nope", "the record isn't knowledge_record.py's"),
+                          (json.dumps({"v": 2}), "the record isn't knowledge_record.py's"),
+                          (record(agents=[{"type": "sdet", "runs": 0, "map": 0, "named": [], "opened": {}}]),
+                           "the record isn't knowledge_record.py's"),
+                          (record(agents=[{"type": "sdet", "runs": 1, "map": 2, "named": [], "opened": {}}]),
+                           "the record isn't knowledge_record.py's"),
+                          (record(orchestrator={"opened": {"a": True}}), "the record isn't knowledge_record.py's"),
+                          (record(source="none"), "the runtime left no record of the run")):
+            with self.subTest(text=text):
+                self.assertEqual(kr.dropdown(text, v), [f"**Knowledge opened:** not recorded ({why})."])
+
+    def test_truncated(self):
+        rec = record(agents=[{"type": "sdet", "runs": 4}], orchestrator={}, unidentified={"runs": 0}, truncated=True)
+        lines = kr.dropdown(rec, view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 1 agent in 4 runs (file lists left out)</summary>")
+        self.assertIn("- **sdet** (4 runs)", lines)
+        rec = record(agents=[{"type": "sdet", "runs": 4}], orchestrator={}, unidentified={"runs": 2}, truncated=True)
+        lines = kr.dropdown(rec, view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 1 agent in 4 runs; 2 more runs it couldn't type "
+                                   "(file lists left out)</summary>")
+        self.assertIn("- **Unidentified agents** (2 runs)", lines)
+
+    def test_past_its_share_the_file_lists_go(self):
+        files = [f"coding/f{i:03d}-a-long-name-for-a-knowledge-file.yaml" for i in range(150)]
+        map_text = "mappings:\n  code-reviewer:\n" + "".join(f'    - "ops/sdlc/knowledge/{f}"\n' for f in files)
+        v = view(self, map_text)
+        for f in files:
+            (pathlib.Path(v_root(v)) / "ops/sdlc/knowledge" / f).write_text("x")
+        v = kr.View(v_root(v))
+        lines = kr.dropdown(record(), v)
+        self.assertLessEqual(len("\n".join(lines)), kr.MAX_KNOWLEDGE)
+        self.assertIn("- File lists left out for length.", lines)
+        self.assertIn("- **code-reviewer** (3 runs): opened 0 of 150 mapped files; its dispatch named 0; read the map in "
+                      "1 run", lines)
+
+    def test_render_fits_the_room_left(self):
+        import subprocess
+        v = view(self)
+        def render(room):
+            r = subprocess.run([sys.executable, "-I", str(FACTORY / "knowledge_record.py"), "render", "--room", str(room)],
+                               cwd=v.root, env={**os.environ, "KNOWLEDGE": record()}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        full = render(0)
+        self.assertTrue(full.startswith("\n<details><summary>Knowledge opened: "), full)
+        self.assertEqual(render(kr.MAX_POST - kr.FOOTER_ROOM - 200),
+                         "\n**Knowledge opened:** not recorded (left out: this post is at its size cap).\n")
+        self.assertEqual(render(kr.MAX_POST), "")
+        self.assertEqual(kr.MAX_POST, guard.MAX_POST)
+
+    def test_the_label(self):
+        self.assertTrue(kr.dropdown(record(), view(self), "Knowledge opened by the run that wrote this")[0]
+                        .startswith("<details><summary>Knowledge opened by the run that wrote this: "))
+
+
+def v_root(v):
+    return v.root
+
+
+class Guard(unittest.TestCase):
+    """Where the dropdown goes in the posts the guards write."""
+
+    def setUp(self):
+        import test_implement_guard as tig
+        self.tig = tig
+        self.knowledge = ["<details><summary>Knowledge opened: 0 of 0 mapped files</summary>", "", "x", "", "</details>"]
+
+    def test_after_the_agent_record_and_before_the_footer(self):
+        result = self.tig.Result().ok()
+        body = guard.pr_body(result, "7", "https://r", ["a"], "implement", None, lambda p: True, knowledge=self.knowledge)
+        self.assertLess(body.index("<details><summary>Agent record</summary>"), body.index("Knowledge opened"))
+        self.assertLess(body.index("Knowledge opened"), body.index("<sub>Opened by the factory"))
+        self.assertNotIn("Knowledge opened", guard.pr_body(result, "7", "https://r", ["a"], "implement", None, lambda p: True))
+        comment = guard.revise_comment(self.tig.Revise().ok(), 1, 3, "https://r", ["a"], knowledge=self.knowledge)
+        self.assertLess(comment.index("<details><summary>Agent record</summary>"), comment.index("Knowledge opened"))
+        self.assertLess(comment.index("Knowledge opened"), comment.index("<sub>factory revise"))
+
+    def test_it_never_costs_the_post(self):
+        big = ["<details><summary>Knowledge opened</summary>", "x" * guard.MAX_POST, "</details>"]
+        text = guard.fit_knowledge(lambda k: "head\n" + "\n".join(k) + "\nfoot\n", big)
+        self.assertEqual(text, "head\n**Knowledge opened:** not recorded (left out: this post is at its size cap).\nfoot\n")
+        # A post already at its cap gets neither.
+        full = "y" * (guard.MAX_POST - 20)
+        self.assertEqual(guard.fit_knowledge(lambda k: full + "\n".join(k), big), full)
+        self.assertEqual(guard.fit_knowledge(lambda k: "\n".join(k), []), "")
+
+    def test_knowledge_lines_reads_the_workflows_record(self):
+        old = os.environ.pop("KNOWLEDGE", None)
+        try:
+            self.assertEqual(guard.knowledge_lines(), [])
+            os.environ["KNOWLEDGE"] = ""
+            self.assertEqual(guard.knowledge_lines(), ["**Knowledge opened:** not recorded (the agent job recorded nothing)."])
+        finally:
+            os.environ.pop("KNOWLEDGE", None)
+            if old is not None:
+                os.environ["KNOWLEDGE"] = old
+
+
+class Metrics(unittest.TestCase):
+    def test_numbers_against_the_frozen_map(self):
+        root, _, _ = stamp_and_tree(self)
+        snap = root / "snap"
+        snap.mkdir()
+        (snap / "files").write_text("\n".join(FILES) + "\n")
+        (snap / kr.MAP).write_text(MAP_TEXT)
+        (root / "k.json").write_text(record())
+        self.assertEqual(run_metrics.knowledge(str(root / "k.json"), str(snap)),
+                         {"agents": 3, "runs": 6, "mapped": 3, "named": 2, "opened": 1})
+        # Without the map: the counts it can still give.
+        (snap / kr.MAP).unlink()
+        self.assertEqual(run_metrics.knowledge(str(root / "k.json"), str(snap)),
+                         {"agents": 3, "runs": 6, "mapped": None, "named": None, "opened": None})
+        self.assertIsNone(run_metrics.knowledge(str(root / "missing.json"), str(snap)))
+        self.assertIsNone(run_metrics.knowledge("", str(snap)))
+        (root / "none.json").write_text(record(source="none"))
+        self.assertIsNone(run_metrics.knowledge(str(root / "none.json"), str(snap)))
+
+
+if __name__ == "__main__":
+    unittest.main()

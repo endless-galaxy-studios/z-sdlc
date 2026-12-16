@@ -2,6 +2,7 @@
 rule 8). Runs on a GitHub-hosted runner, from the default branch's checkout, so nothing the agent touched runs here.
 
 Usage: python3 -I reproduce_report.py <result.json> <issue> <run-url> <out-dir>
+       (KNOWLEDGE, the agent job's knowledge record, for the comment's dropdown)
 
 The result is the agent's (reproduce.schema.json): every text field is checked like any agent text (no
 credential-like string) and posted as literal text, and the spec is posted in a fenced block
@@ -13,6 +14,10 @@ Writes <out-dir>/comment.md and <out-dir>/next: `plan` when the run reproduced t
 blocked (planning goes on; a blocked run says the cause is unconfirmed), `needs-input` when it didn't reproduce
 it (CD answers before any plan is written, and the reply restarts the reproduce step). Exits 1 on a result it
 won't post, saying why.
+
+A run that didn't reproduce the bug asks CD what would let it, and the writer builds that question, not the agent:
+its comment carries the factory-questions marker (questions.py) after the stage marker, with the summary as what was
+found and no options. A comment too long for GitHub drops the spec's text first, then the marker.
 """
 
 import json
@@ -23,6 +28,8 @@ import sys
 # The shared renderer and checks sit beside this script, in the default branch's checkout.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import implement_guard as guard  # noqa: E402
+import markers  # noqa: E402
+import questions  # noqa: E402
 
 INVISIBLE = re.compile("[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 # A kept spec: repro-<issue>-<slug>.spec.<ext> at a plain relative path (process/factory.md § Reproducing in a
@@ -35,6 +42,10 @@ HEADLINE = {
     "not-reproduced": "**Not reproduced.** The steps and variations below all behaved, so nothing is planned yet.",
     "blocked": "**Not confirmed: the reproduce step was blocked.** Planning goes on, with the cause unconfirmed.",
 }
+
+
+# The question a run that didn't reproduce the bug asks CD (questions.py's shape, built here: the agent asks none).
+ASK = "What would let me reproduce it?"
 
 
 class Refused(Exception):
@@ -60,7 +71,8 @@ def check(result):
         raise Refused("a not-reproduced result lists what was tried")
     texts = [result["summary"], result["reason"], spec["path"], *result["tried"], *result["failed_requests"]]
     for t in texts + [spec["content"]]:
-        if guard.TOKEN.search(t):
+        # As written, and as the question's marker carries it (questions.py drops invisible characters).
+        if guard.TOKEN.search(t) or guard.TOKEN.search(INVISIBLE.sub("", t)):
             raise Refused("the result contains a credential-like string")
         try:
             t.encode("utf-8")
@@ -79,12 +91,19 @@ def fenced(content):
     return [fence + "ts", content.rstrip("\n"), fence]
 
 
-def comment(result, issue, run_url, evidence=(), spec_text=True):
+def question(result):
+    """The factory-questions marker line for a run that didn't reproduce the bug: its summary, and what would let it."""
+    asks = [{"found": result["summary"], "ask": ASK, "why": "", "options": []}]
+    return markers.marker(questions.NAME, questions.payload("reproduce", asks))
+
+
+def comment(result, issue, run_url, evidence=(), spec_text=True, knowledge=(), marker=True):
     status = result["status"]
     lines = []
     if status == "not-reproduced":
-        # Stage marker first (D1 rule 5): CD's reply restarts the reproduce step.
-        lines += ["<!-- factory-stage: reproduce -->", ""]
+        # Stage marker first (D1 rule 5): CD's reply restarts the reproduce step. The question's marker next, in the
+        # same leading block, unless the comment is too long for it.
+        lines += ["<!-- factory-stage: reproduce -->"] + ([question(result)] if marker else []) + [""]
     lines += [HEADLINE[status], "", guard.literal(result["summary"])]
     if result["reason"].strip():
         label = "What blocked it" if status == "blocked" else "What would change it" \
@@ -108,6 +127,10 @@ def comment(result, issue, run_url, evidence=(), spec_text=True):
     if status == "not-reproduced":
         lines += ["", "_Reply on this issue with what the steps above are missing (data, an account, a setting, other "
                       "steps) to run the reproduce step again, or move the issue on yourself._"]
+        if not marker:
+            lines += ["", markers.LEFT_OUT]
+    if knowledge:
+        lines += [""] + list(knowledge)
     lines += ["", f"<sub>factory reproduce · issue #{issue} · [run]({run_url})</sub>"]
     return "\n".join(lines) + "\n"
 
@@ -141,11 +164,16 @@ def main():
                                         {k: os.environ.get(f"EVIDENCE_{k.upper()}", "") for k in ("report", "video", "trace")},
                                         run_url, issue, guard.evidence_archive())
         evidence = video_flag(record, result["status"]) + list(evidence)
-        body = comment(result, issue, run_url, evidence)
-        if len(body.encode()) > guard.MAX_POST:
-            # The spec is the one part that can be long: post the rest rather than lose the run.
-            body = comment(result, issue, run_url, evidence, spec_text=False)
-        if len(body.encode()) > guard.MAX_POST:
+        knowledge = guard.knowledge_lines()
+        # The spec is the one part that can be long: post the rest rather than lose the run, and the question's
+        # marker only if it must (markers.fit's rule: a marker never costs a post). The knowledge record fits into
+        # whatever is left, or stands aside (guard.fit_knowledge).
+        for spec_text, marker in ((True, True), (False, True), (False, False)):
+            body = guard.fit_knowledge(lambda k: comment(result, issue, run_url, evidence, spec_text, k, marker),
+                                       knowledge)
+            if len(body.encode()) <= guard.MAX_POST:
+                break
+        else:
             raise Refused(f"the comment would be {len(body.encode())} bytes (cap {guard.MAX_POST})")
     except (Refused, ValueError, OSError, KeyError, TypeError, AttributeError) as e:
         print(f"::error::reproduce output refused: {e}")

@@ -17,9 +17,12 @@ Usage: python3 -I halt.py <command> <issue> [args]
                            published, record each as held work, and say what it did and what it let finish. HALT_AT,
                            when the label was added (ISO 8601), tells CD's release (factory:go) from the halt's own
                            run of factory-release
+  undo <issue>             the reply handler, when CD's reply said to go on under a halt: take the halt off the issue and
+                           its PRs (the listener ignores the App's label changes), then lift it as below
   lift <issue>             the listener, once CD took the halt off: take it off the PRs too, re-run the held work
                            recorded since it was set (the newest run for each workflow and item), carry on each PR's
-                           newest unfinished-work record since then (implement's continue_pr), and say so
+                           newest unfinished-work record since then (implement's continue_pr), start the conflict
+                           sweep when the issue has an open PR (a resolve the halt held), and say so
 Exit 2 when GitHub can't be read or written: never read as "not halted".
 Environment: GH_TOKEN (the App's issues and pull-requests token, for labels and comments), ACTIONS_TOKEN (set and
 lift: the job's token with actions: write, which lists, cancels and re-runs runs; the App has no actions permission),
@@ -42,6 +45,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import settings as factory_settings  # noqa: E402
+import json_lines  # noqa: E402
 import stages  # noqa: E402
 import unfinished  # noqa: E402
 
@@ -76,7 +80,7 @@ def gh(*args, actions=False):
 
 
 def gh_json_lines(*args, actions=False):
-    return [json.loads(line) for line in gh(*args, actions=actions).splitlines() if line.strip()]
+    return json_lines.parse(gh(*args, actions=actions))
 
 
 class Halt:
@@ -158,8 +162,37 @@ class Halt:
 
     def hold(self, workflow, item, run):
         held = {"workflow": workflow, "item": int(item), "run": int(run)}
-        self.say([("held", held)], f"Held: `{workflow}` didn't start, since this issue is under `{self.halted() or HALTS[0]}`. "
-                                   "Taking the label off re-runs it.")
+        label = self.halted()
+        if label is None:
+            # Lifted between the caller's check and this hold: holding now would leave the run where no lift comes.
+            raise Failed("the issue isn't halted any more: nothing to hold the run under")
+        # A start can see the label before the listener opens the halt (its own marker): then this opens it, so the
+        # lift reads the hold (opened() reads only what follows an open halt), and the listener's set, under the same
+        # label, keeps it.
+        opening = [] if self.opened() is not None else [("halt", {"label": label})]
+        self.say([*opening, ("held", held)],
+                 f"Held: `{workflow}` didn't start, since this issue is under `{label}`. Taking the label off re-runs it.")
+        self.say_on_pr(held, f"Held: `{workflow}` for this PR didn't start, since #{self.issue} is under `{label}`. "
+                             f"Taking the label off re-runs it.")
+
+    def say_on_pr(self, held, text):
+        """A PR's run held or cancelled under the halt (a revision, a gate request): said on the PR too, where CD's
+        reply and the factory's answer to it are (nothing waits in silence, CD, 2026-12-15). The held marker stays on
+        the issue, where the lift reads it; this one's factory-queued marker (kind halt) keeps it out of the reply
+        ledger's history cutoff (reply_state.py). The hold is recorded already: a notice GitHub refuses is a warning,
+        never a failed hold."""
+        if held["item"] == self.issue:
+            return
+        lead = "<!-- factory-queued: " + json.dumps({"v": 1, "kind": "halt", **held}, separators=(",", ":")) + " -->\n"
+        # The run itself, linked: the footer is this job's run (the listener's, for a cancel).
+        url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{self.repo}/actions/runs/{held['run']}"
+        sub = f" <sub>factory halt · [run]({self.run_url})</sub>" if self.run_url else ""
+        try:
+            gh("api", f"repos/{self.repo}/issues/{held['item']}/comments", "-f",
+               f"body={lead}{text} [The run]({url}).{sub}")
+        except Failed as e:
+            print(f"::warning::the hold is on #{self.issue}, but saying it on #{held['item']} failed: {e}",
+                  file=sys.stderr)
 
     def drop(self, why):
         label = self.halted()
@@ -280,6 +313,14 @@ class Halt:
         halt = [] if already else [("halt", {"label": label})]
         self.say([*halt, *(("held", h) for h, _ in cancelled), *(("stopping", s) for s, _ in stopping)],
                  "\n\n".join(lines))
+        # The run the lift re-runs: the newest for each workflow and item (lift()), so a PR hears of that one.
+        newest = {}
+        for h, _ in cancelled:
+            key = (h["workflow"], h["item"])
+            newest[key] = max(newest.get(key, h), h, key=lambda x: x["run"])
+        for h in newest.values():
+            self.say_on_pr(h, f"Cancelled: `{h['workflow']}` for this PR stopped before it published, since "
+                              f"#{self.issue} is under `{label}`. Taking the label off re-runs it.")
         return {"cancelled": [h for h, _ in cancelled], "finishing": finishing, "stopping": [s for s, _ in stopping],
                 "waiting": waiting}
 
@@ -305,6 +346,8 @@ class Halt:
         """Re-run the held work of the open halt (opened(), read once by the caller), newest run for each workflow and
         item, and carry on each PR's newest unfinished-work record since the halt was set. Returns what it did."""
         label, since = opened
+        # Read before anything is started again: a failed read here leaves nothing half done.
+        prs = self.prs()
         for halt in HALTS:
             self.take_off(halt)
         newest = {}
@@ -342,6 +385,16 @@ class Halt:
             r = subprocess.run(["gh", "workflow", "run", "factory-implement.yml", "--ref", self.default_branch, *args],
                                capture_output=True, text=True, env=actions_env())
             (carried if r.returncode == 0 else not_carried).append(f"#{rec['pr']}")
+        # A conflicted PR the halt held from its resolve is resolved by the first conflict sweep after the lift (process/
+        # factory.md § Resolving conflicts): one starts now rather than at the next push or the daily run. It tries
+        # nothing it tried already, and a PR that isn't conflicted it leaves alone.
+        swept = None
+        if prs:
+            r = subprocess.run(["gh", "workflow", "run", "factory-conflicts.yml", "--ref", self.default_branch],
+                               capture_output=True, text=True, env=actions_env())
+            swept = r.returncode == 0
+            if not swept:
+                print(f"::warning::couldn't start the conflict sweep: {r.stderr.strip()[:200]}", file=sys.stderr)
         text = f"Lifted `{label}`."
         text += (" Re-ran " + ", ".join(rerun) + ".") if rerun else ""
         text += (" Carrying on " + ", ".join(carried) + " from where it stopped.") if carried else ""
@@ -355,12 +408,16 @@ class Halt:
         if retired:
             text += (" Not carrying on " + ", ".join(retired)
                      + ": an advisor comparison's PR, which the factory no longer runs. Review it as it is, or close it.")
+        if swept is False:
+            text += (" Couldn't start the conflict sweep: a conflicted PR here is resolved at the next merge into the "
+                     "default branch or the daily sweep, or dispatch `factory-conflicts.yml` yourself.")
         self.say([("lift", {})], text)
-        return {"rerun": rerun, "failed": failed, "carried": carried, "not_carried": not_carried, "retired": retired}
+        return {"rerun": rerun, "failed": failed, "carried": carried, "not_carried": not_carried, "retired": retired,
+                "swept": swept}
 
 def main(argv):
     repo = os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
-    counts = {"halted": 1, "hold": 4, "drop": 2, "set": 1, "lift": 1}
+    counts = {"halted": 1, "hold": 4, "drop": 2, "set": 1, "lift": 1, "undo": 1}
     if not argv or argv[0] not in counts or len(argv) - 1 != counts[argv[0]] or not argv[1].isdigit() or "/" not in repo:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
@@ -384,7 +441,10 @@ def main(argv):
         elif cmd == "set":
             label = h.halted()
             print(json.dumps(h.set(label, halt_at=os.environ.get("HALT_AT", "")) if label else None))
-        elif cmd == "lift":
+        elif cmd in ("lift", "undo"):
+            if cmd == "undo":
+                for label in HALTS:
+                    h.take_off(label)
             if h.halted():
                 print("still halted")
                 return 0

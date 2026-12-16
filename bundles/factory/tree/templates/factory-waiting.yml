@@ -1,0 +1,73 @@
+# Factory waiting (CD, 2026-12-15: nothing waits in silence). A run that waits its turn in its concurrency group (a
+# revision or resolve of a PR behind another, one stage of an issue behind another) runs no job, so it can't say so
+# itself. A dispatcher that holds no App token dispatches this after its own dispatch: factory-revise-trigger.yml,
+# whose review path runs from the PR's merge ref, which the %{environments.writer} environment refuses. It reads the
+# item's runs once the dispatched one is listed and says each turn once, on the item, as the factory App
+# (wait_notice.py check); with nothing ahead, it posts nothing. Dispatchers with the App token run the same check
+# themselves; the hourly sweep says what they didn't. Stage contract: .github/factory/README.md.
+name: factory-waiting
+run-name: "factory-waiting: ${{ inputs.item }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      item:
+        description: The item whose run waits its turn (an issue number, or pr-<n> for a PR)
+        type: string
+        required: true
+      expect:
+        description: The workflow just dispatched for it, which this waits to see listed
+        type: choice
+        options: [factory-revise.yml, factory-revise-doc.yml, factory-triage.yml, factory-plan.yml, factory-implement.yml]
+      since:
+        description: The dispatcher's clock just before it dispatched (ISO 8601), which tells its run from an earlier one
+        type: string
+        required: true
+
+permissions: {}
+
+# One check per item at a time: two at once could each find no notice and both post one.
+concurrency:
+  group: factory-waiting-${{ inputs.item }}
+
+jobs:
+  say:
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      # The item's runs.
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      # wait_notice.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # Issues and pull requests, scoped to this repository: the notice shows as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Say what waits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          ITEM: ${{ inputs.item }}
+          EXPECT: ${{ inputs.expect }}
+          SINCE: ${{ inputs.since }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ $ITEM =~ ^(pr-)?[1-9][0-9]*$ ]] || { echo "::error::not an item: $ITEM"; exit 1; }
+          python3 -I .github/factory/wait_notice.py check "$ITEM" --expect "$EXPECT" --since "$SINCE" | tee -a "$GITHUB_STEP_SUMMARY"

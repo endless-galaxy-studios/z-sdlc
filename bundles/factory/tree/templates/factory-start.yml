@@ -30,10 +30,10 @@ jobs:
     environment: %{environments.writer}
     timeout-minutes: 5
     permissions:
-      # Dispatches the stage (the App has no actions permission).
+      # Dispatches the stage (the App has no actions permission), and reads the issue's runs.
       actions: write
       contents: read
-      # Only the fallback, if the App token can't be made.
+      # The fallback, if the App token can't be made; and the issue's comments (wait_notice.py).
       issues: write
     steps:
       # people.py and halt.py, from the default branch.
@@ -120,6 +120,7 @@ jobs:
 
       # With the job's token: a dispatch starts a run, which a label set by the token wouldn't.
       - name: Start the stage
+        id: stage
         if: steps.cd.outputs.cd == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -134,8 +135,24 @@ jobs:
             factory:ready-to-plan) workflow=factory-plan.yml ;;
             factory:ready-for-dispatch) workflow=factory-implement.yml ;;
           esac
+          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER"
+          echo "workflow=$workflow" >> "$GITHUB_OUTPUT"
           echo "Started $workflow for #$ISSUE_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+
+      # Nothing waits in silence (CD, 2026-12-15): a stage of this issue already queued or running holds the new run in
+      # the issue's concurrency group, where it runs no job and can't say so. Said once on the issue, as the App
+      # (wait_notice.py). The stage has started either way: a failure here is the hourly sweep's to make up.
+      - name: Say if it waits its turn
+        if: steps.stage.outputs.workflow != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW: ${{ steps.stage.outputs.workflow }}
+          SINCE: ${{ steps.stage.outputs.since }}
+        run: python3 -I .github/factory/wait_notice.py check "$ISSUE_NUMBER" --expect "$WORKFLOW" --since "$SINCE"
 
       - name: Stop on a check that failed
         if: steps.cd.outputs.cd == 'unknown'

@@ -6,8 +6,11 @@
 # Agent text can't add markers (D1 rule 5).
 def unmark: gsub("<!--"; "&lt;!--");
 
-# Nor mention anyone or link an issue, which would notify or cross-reference. Triage's comment is only
-# unmarked: it names related issues on purpose.
+# Nor mention anyone, which would notify them: triage's comment, which names related issues and PRs on purpose, so
+# keeps its #refs (process/factory.md D7 rule 4).
+def unmention: gsub("@(?=[A-Za-z0-9])"; "@​");
+
+# Nor link an issue, which would cross-reference it: every other stage's agent text.
 def clean: unmark | gsub("@(?=[A-Za-z0-9])"; "@​") | gsub("(?i)\\bGH-(?=[0-9])"; "GH​-")
   | gsub("/issues/(?=[0-9])"; "/issues/​") | gsub("#(?=[0-9])"; "#​");
 

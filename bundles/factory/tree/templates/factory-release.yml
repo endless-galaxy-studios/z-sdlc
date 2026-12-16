@@ -1,33 +1,55 @@
 # Factory release (CD, 2026-10-09). A follow-up the factory filed is triaged, then held. CD adding
 # factory:go releases it: this checks the triage decision, starts the matching stage once, and removes
 # the label. Removing a label starts nothing on GitHub, so release is an add, not a removal.
+# The reply handler dispatches it too, for CD's reply that says to go on (continue, z-sdlc's design for v4.0.0,
+# Part 1): a held follow-up is released the same way, an issue whose start label has no run starts that stage
+# again, and one waiting (factory:wait) or whose triage never ran is triaged again. The claim is in its title. A run
+# for a claim checks again, when it starts, what it would start (reply_act.py recheck): no work is done twice.
 name: factory-release
-run-name: "factory-release #${{ github.event.issue.number }}"
+run-name: "factory-release #${{ github.event.issue.number || inputs.issue_number }} claim-${{ inputs.claim || 'none' }}"
 
 on:
   issues:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: The issue CD's reply said to go on with (the reply handler dispatches this)
+        type: number
+        required: true
+      requester:
+        description: Who wrote the claimed reply (the handler checked it's CD; checked again here)
+        type: string
+        required: true
+      claim:
+        description: The reply handler's claim comment, whose reply this acts on
+        type: string
+        required: true
 
 permissions: {}
 
 concurrency:
   group: >-
-    ${{ (github.event.label.name == 'factory:go' && github.event.sender.type != 'Bot')
+    ${{ github.event_name == 'workflow_dispatch' && format('factory-release-{0}', inputs.issue_number) ||
+        (github.event.label.name == 'factory:go' && github.event.sender.type != 'Bot')
         && format('factory-release-{0}', github.event.issue.number) || github.run_id }}
 
 jobs:
   release:
-    # A person, never a bot (the App's own label changes start workflows too).
+    # A person, never a bot (the App's own label changes start workflows too); or the reply handler's dispatch.
     if: >-
-      github.event.label.name == 'factory:go' && github.event.sender.type != 'Bot' &&
-      github.event.issue.state == 'open'
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'factory:go' && github.event.sender.type != 'Bot' &&
+       github.event.issue.state == 'open')
     runs-on: ubuntu-latest
     environment: %{environments.writer}
     timeout-minutes: 5
     permissions:
       contents: read
       issues: read
-      # Starts the released stage (D1 rule 2: dispatch advances).
+      # The item's PRs and their comments, which the recheck reads as the reply handler does (reply_state.py).
+      pull-requests: read
+      # Starts the released stage (D1 rule 2: dispatch advances), and reads the issue's runs.
       actions: write
     steps:
       # people.py, from the default branch.
@@ -50,27 +72,58 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          ISSUE: ${{ github.event.issue.number }}
-          SENDER: ${{ github.event.sender.login }}
-          SENDER_TYPE: ${{ github.event.sender.type }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue_number }}
+          # The label's sender, or the requester of the reply the handler claimed (a login alone: its type is looked up).
+          SENDER: ${{ inputs.requester || github.event.sender.login }}
+          SENDER_TYPE: ${{ github.event_name == 'issues' && github.event.sender.type || '' }}
+          CLAIM: ${{ inputs.claim }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           say() { GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "$1 <sub>factory release · [run]($RUN_URL)</sub>"; }
           done_() { GH_TOKEN="$APP_TOKEN" gh issue edit "$ISSUE" --remove-label factory:go > /dev/null || true; }
           # Only CD releases the factory's runs (R3, people.py). A failed check fails the step: it's no answer.
+          [ -z "$CLAIM" ] || [[ $CLAIM =~ ^[1-9][0-9]*$ ]] || { echo "::error::not a claim: $CLAIM"; exit 1; }
+          if [ -n "$CLAIM" ]; then why="your reply said to go on"; else why="you added \`factory:go\`"; fi
           code=0
-          python3 -I .github/factory/people.py is-cd --login "$SENDER" --type "$SENDER_TYPE" || code=$?
+          python3 -I .github/factory/people.py is-cd --login "$SENDER" ${SENDER_TYPE:+--type "$SENDER_TYPE"} || code=$?
           case $code in
             0) ;;
-            1) done_; say "Not released: only CD's \`factory:go\` releases an issue."; exit 0 ;;
+            1) done_; say "Not released: only CD's \`factory:go\` or reply releases an issue."; exit 0 ;;
             *) echo "::error::whether @$SENDER is CD isn't known (people.py)"; exit 1 ;;
           esac
-          # Releasing is CD starting something: it lifts a halt on the issue, and drops what it held (halt.py).
-          GH_TOKEN="$APP_TOKEN" python3 -I .github/factory/halt.py drop "$ISSUE" "you added \`factory:go\`" > /dev/null
+          if [ -n "$CLAIM" ]; then
+            # CD's reply said to go on (the reply handler's claim): a halt set since holds it, since an older reply
+            # never lifts a newer halt. Lifting the halt re-runs it.
+            code=0
+            label=$(python3 -I .github/factory/halt.py halted "$ISSUE") || code=$?
+            case $code in
+              0) GH_TOKEN="$APP_TOKEN" python3 -I .github/factory/halt.py hold "$ISSUE" factory-release.yml "$ISSUE" "$RUN_ID"
+                 echo "Held: #$ISSUE is under $label." >> "$GITHUB_STEP_SUMMARY"
+                 exit 0 ;;
+              1) ;;
+              *) exit 1 ;;
+            esac
+            # No work is done twice (CD, 2026-12-15): this run may have waited in a queue, so what the claim's continue
+            # starts is checked again: a run of that stage since the claim, or the issue moved on, and nothing starts.
+            # A stage run working hands the claim back instead (as the App: APP_TOKEN), and the note is empty.
+            check=$(python3 -I .github/factory/reply_act.py recheck "$ISSUE" "$CLAIM")
+            if [ "$(head -n 1 <<< "$check")" != go ]; then
+              note=$(tail -n +2 <<< "$check")
+              if [ -n "$note" ]; then say "$note"; fi
+              echo "Skipped: ${note:-a stage run is working, so the reply was handed back}" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # What the recheck checked, which the start below must be: never another stage the labels read again say.
+            checked=$(sed -n 2p <<< "$check")
+          else
+            # CD's factory:go is CD starting something: it lifts a halt on the issue, and drops what it held (halt.py).
+            GH_TOKEN="$APP_TOKEN" python3 -I .github/factory/halt.py drop "$ISSUE" "$why" > /dev/null
+          fi
           labels=$(gh api "repos/$GH_REPO/issues/$ISSUE" --jq '[.labels[].name]')
-          state=$(jq -r 'map(select(IN("factory:ready-for-dispatch", "factory:ready-to-plan", "factory:needs-input", "factory:wait"))) | first // "none"' <<< "$labels")
+          state=$(jq -r 'map(select(IN("factory:ready-for-dispatch", "factory:ready-to-plan", "factory:needs-input", "factory:wait", "factory:triage"))) | first // "none"' <<< "$labels")
           # The tier from the latest triage decision the App posted: only planning needs it.
           tier=""
           if [ "$state" = factory:ready-to-plan ]; then
@@ -80,6 +133,10 @@ jobs:
           fi
           extra=()
           case "$state:$tier" in
+            # CD's reply said to go on with an issue that's waiting, or whose triage never ran: triage it again.
+            factory:wait:*|factory:triage:*)
+              [ -n "$CLAIM" ] || { done_; say "Not started: there's no triaged stage to start (state ${state#factory:}). Re-triage with \`factory:triage\` first."; exit 0; }
+              workflow=factory-triage.yml ;;
             factory:ready-for-dispatch:*) workflow=factory-implement.yml ;;
             factory:ready-to-plan:lite|factory:ready-to-plan:full)
               # Triage flagged it for the reproduce step (D6 rule 8), which starts the plan when it's done.
@@ -90,6 +147,45 @@ jobs:
               fi ;;
             *) done_; say "Not started: there's no triaged stage to start (state ${state#factory:}). Re-triage with \`factory:triage\` first."; exit 0 ;;
           esac
-          gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE" "${extra[@]}"
+          if [ -n "$CLAIM" ] && [ "$workflow${extra[0]:+ reproduce=true}" != "$checked" ]; then
+            # Implementation and reproduction share factory-implement.yml: each is named by its stage.
+            named() { case "$1" in "factory-implement.yml reproduce=true") echo "reproduction (\`factory-implement.yml\`)" ;; *) echo "\`$1\`" ;; esac; }
+            say "Not started: this issue moved on while your reply waited to start: going on now would start $(named "$workflow${extra[0]:+ reproduce=true}"), not the $(named "$checked") your reply was for, so the factory doesn't start it on your reply: say so if you want it."
+            echo "Skipped: the stage moved since the recheck" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # CD's reply that said to go on (the handler's claim) goes with it: the stage reads its replies as CD's.
+          if [ -n "$CLAIM" ]; then extra+=(-f claim="$CLAIM"); fi
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE" ${extra[@]+"${extra[@]}"}
           done_
-          say "Released by @$SENDER: started \`$workflow\`."
+          if [ -n "$CLAIM" ]; then say "Started \`$workflow\` for your reply."; else say "Released by @$SENDER: started \`$workflow\`."; fi
+          # Nothing waits in silence (CD, 2026-12-15): a stage of this issue already queued or running holds the new
+          # run in the issue's concurrency group, where it can't say so. Said once on the issue (wait_notice.py); a
+          # failure here is the hourly sweep's to make up.
+          python3 -I .github/factory/wait_notice.py check "$ISSUE" --expect "$workflow" --since "$since" \
+            || echo "::warning::couldn't check whether $workflow waits its turn"
+
+  drain:
+    # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
+    # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
+    # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
+    needs: [release]
+    if: always() && needs.release.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A failed dispatch never fails the stage's run (a lift re-runs a paused run that failed): the hourly sweep
+      # hands the replies over instead.
+      - name: Hand CD's waiting replies to the reply handler
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ITEM: ${{ github.event.issue.number || inputs.issue_number }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          gh workflow run factory-reply.yml --ref "$DEFAULT_BRANCH" -f item="$ITEM" -f source=drain -f finished_run="$RUN_ID"

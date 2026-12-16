@@ -189,6 +189,26 @@ class Signals(unittest.TestCase):
         self.assertTrue(q["text"].startswith("**Stopped.**"))
         self.assertFalse(digest["empty"])
 
+    def test_a_question_round_counts_its_markers_questions(self):
+        import markers
+        import questions
+        result = {"status": "needs-input", "questions": [
+            {"found": "1. a finding\n2. another", "ask": f"Q{i}?", "why": "", "options": [
+                {"label": "A", "consequence": "", "recommended": True}, {"label": "B", "consequence": "", "recommended": False}]}
+            for i in (1, 2)]}
+        notes = "1. a note\n2. another\n3. a third"
+        body = questions.render("plan", result, "**Planning stopped for your input.**", ["<!-- factory-stage: plan -->"],
+                                notes, "https://run")
+        # Without its marker (left out for size), the words: `**1.` lines, never the discovery notes' list.
+        bare = "\n".join(line for line in body.splitlines() if not line.startswith("<!-- factory-questions"))
+        self.assertIsNone(markers.find(bare, "questions"))
+        data = {f"repos/{REPO}/issues": [issue(5)],
+                f"repos/{REPO}/issues/5/comments": [comment(11, APP, IN, body), comment(12, APP, IN, bare)],
+                f"repos/{REPO}/issues/5/events": []}
+        digest, _, _ = harvest(data)
+        self.assertEqual([q["questions"] for q in kinds(digest, "question")], [2, 2])
+        self.assertFalse(any("factory-questions" in q["text"] for q in kinds(digest, "question")))
+
     def test_first_triage_label_is_the_opt_in(self):
         data = {f"repos/{REPO}/issues": [issue(6)],
                 f"repos/{REPO}/issues/6/events": [{"id": 1, "event": "labeled", "created_at": IN, "actor": CD,

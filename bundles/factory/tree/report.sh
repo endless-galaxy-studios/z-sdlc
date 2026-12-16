@@ -11,6 +11,10 @@
 #   labels <new> [fable|none]
 #                  make <new> (a factory:* state label, or empty for none) the issue's only state label;
 #                  the properties (below) stay. fable adds factory:advisor, none removes it.
+#   pr-labels      the issue's own code PR is open, so its state is the PR's: drop a start's in-flight label and a
+#                  wait it moved past, as a start that found it open starts nothing. The PR's own state
+#                  (factory:review-capped, factory:gate) stays, and so does a question (factory:needs-input): a
+#                  continued execution's question on the PR still waits for CD's answer.
 #   properties     print the property labels, one a line: the labels that aren't states, which every state
 #                  change keeps (split_parts.py reads them here)
 # Environment: ISSUE_NUMBER; GH_TOKEN and GH_REPO for labels.
@@ -55,6 +59,13 @@ case "$cmd" in
     if [ -n "$add$old" ]; then
       gh issue edit "$ISSUE_NUMBER" ${add:+--add-label "$add"} ${old:+--remove-label "$old"}
     fi
+    ;;
+
+  pr-labels)
+    # The states that aren't the open code PR's: a start's in-flight label, and a wait it moved past.
+    old=$(gh issue view "$ISSUE_NUMBER" --json labels -q '[.labels[].name | select(startswith("factory:")
+          and IN("factory:triage", "factory:ready-for-dispatch", "factory:ready-to-plan", "factory:wait"))] | join(",")')
+    if [ -n "$old" ]; then gh issue edit "$ISSUE_NUMBER" --remove-label "$old"; fi
     ;;
 
   properties)

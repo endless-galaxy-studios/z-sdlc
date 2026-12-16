@@ -383,18 +383,23 @@ class WrapperRoute(unittest.TestCase):
 
     def test_film_paces_only_a_stage_that_records_video(self):
         # The filmed pass (D6 rule 7): --film sets FACTORY_EVIDENCE_PACE where the stage records video, never in smoke,
-        # and never without the flag; the module the helper loads is the one beside the wrapper.
+        # and never without the flag; the module the helper loads is the one beside the wrapper. The video's chapters
+        # go in the evidence folder, and only the filmed pass is told where.
         self.fake = FakeFrontEnd()
         base = f"host=127.0.0.1\nport={self.fake.front_port}\nversion=1.61.1\nclient=/w\nallow=\n"
+        chapters = str(pathlib.Path(self.tmp.name).resolve() / ".factory" / "evidence" / "chapters.json")
         for conf, flags, want in ((base + "video=1\n", ["--film"], "1"), (base + "video=1\n", [], "0"),
                                   (base + "video=0\n", ["--film"], "0"), (base, ["--film"], "0")):
             with self.subTest(conf=conf.splitlines()[-1], flags=flags):
-                r = self.run_wrapper(conf, show='echo "$FACTORY_EVIDENCE_PACE|$FACTORY_EVIDENCE_FILM"', flags=flags)
+                r = self.run_wrapper(conf, show='echo "$FACTORY_EVIDENCE_PACE|$FACTORY_EVIDENCE_FILM|'
+                                     '${FACTORY_EVIDENCE_CHAPTERS-unset}"', flags=flags)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                pace, module = r.stdout.strip().split("|")
+                pace, module, where = r.stdout.strip().split("|")
                 self.assertEqual(pace, want)
                 self.assertEqual(module, str((FACTORY / "evidence_film.mjs").resolve()))
                 self.assertTrue(pathlib.Path(module).is_file())
+                self.assertEqual(pathlib.Path(where).resolve() if where != "unset" else where,
+                                 pathlib.Path(chapters) if want == "1" else "unset")
 
     def test_film_alone_is_a_usage_error(self):
         for args in (["--film"], ["--ship-proof", "true"]):
@@ -806,6 +811,108 @@ class Evidence(unittest.TestCase):
         self.assertEqual(r["files"], [])
         self.assertEqual(r["dropped"][0]["file"], "manifest.json")
 
+    def chapters(self, chapters):
+        (self.dir / "chapters.json").write_text(json.dumps(chapters))
+
+    def test_the_videos_chapters_go_with_it(self):
+        # The filmed pass's film module writes chapters.json beside the manifest: kept as the record's chapters, never
+        # listed as a file the manifest left out, and shown under the video in the report.
+        self.write([self.entry("a.png"), self.entry("run.webm", 2, "the whole run")], a__png=png(), run__webm=WEBM)
+        self.chapters([{"step": 1, "at_ms": 4920, "text": "Step 1: the  board"},
+                       {"step": None, "at_ms": 61999, "text": "Watch: drag <the> card"},
+                       {"step": 2, "at_ms": 3723000, "text": "Step 2: the card moved"}])
+        r = self.pack()
+        self.assertEqual(r["chapters"], [{"step": 1, "at_ms": 4920, "text": "Step 1: the board"},
+                                         {"step": None, "at_ms": 61999, "text": "Watch: drag <the> card"},
+                                         {"step": 2, "at_ms": 3723000, "text": "Step 2: the card moved"}])
+        self.assertEqual(r["dropped"], [])
+        page = (self.out / "evidence-report.html").read_text()
+        self.assertIn("<li><code>0:04</code> Step 1: the board</li><li><code>1:01</code> Watch: drag &lt;the&gt; card"
+                      "</li><li><code>1:02:03</code> Step 2: the card moved</li>", page)
+        self.assertLess(page.index("<video"), page.index("<code>0:04</code>"))
+        self.assertEqual([evidence.clock(ms) for ms in (0, 999, 60000, 3599999)], ["0:00", "0:00", "1:00", "59:59"])
+        # Without chapters.json the record is as it was: no chapters key.
+        (self.dir / "chapters.json").unlink()
+        self.assertNotIn("chapters", self.pack())
+
+    def test_chapters_without_a_video_or_that_dont_check_are_dropped(self):
+        self.write([self.entry("a.png")], a__png=png())
+        self.chapters([{"step": 1, "at_ms": 0, "text": "Step 1: the board"}])
+        r = self.pack()
+        self.assertNotIn("chapters", r)
+        self.assertEqual(r["dropped"], [{"file": "chapters.json", "why": "no video was kept, so its chapters weren't"}])
+        good = {"step": 1, "at_ms": 10, "text": "Step 1: the board"}
+        self.write([self.entry("run.webm")], run__webm=WEBM)
+        for bad, why in (([], "a list of 1 to 50"), ([good] * 51, "a list of 1 to 50"), ({"a": 1}, "a list of 1 to 50"),
+                         ([dict(good, extra=1)], "exactly"), ([dict(good, step=0)], "step must be"),
+                         ([dict(good, step=True)], "step must be"), ([dict(good, at_ms=-1)], "in time order"),
+                         ([good, dict(good, at_ms=9)], "in time order"), ([dict(good, at_ms=1.5)], "in time order"),
+                         ([dict(good, text="a\u202eb")], "printable"), ([dict(good, text=" ")], "printable"),
+                         ([dict(good, text="x" * 301)], "printable")):
+            with self.subTest(bad=json.dumps(bad)[:60]):
+                self.chapters(bad)
+                r = self.pack()
+                self.assertNotIn("chapters", r)
+                self.assertTrue(evidence.kept(r)["video"])
+                self.assertEqual(r["dropped"][0]["file"], "chapters.json")
+                self.assertIn(why, r["dropped"][0]["why"])
+        (self.dir / "chapters.json").write_text("{")
+        self.assertIn("isn't JSON", self.pack()["dropped"][0]["why"])
+        # A chapters.json that can't be read costs only itself.
+        self.chapters([good])
+        real = evidence.read_file
+        def failing(fd, name, cap):
+            if name == "chapters.json":
+                raise OSError(5, "Input/output error")
+            return real(fd, name, cap)
+        with mock.patch.object(evidence, "read_file", failing):
+            r = self.pack()
+        self.assertTrue(evidence.kept(r)["video"])
+        self.assertEqual(r["dropped"][0], {"file": "chapters.json", "why": "couldn't be read: OSError"})
+        # The chapters are the first listed video's: when it wasn't kept, another video kept in its place has none.
+        self.write([self.entry("first.webm"), self.entry("second.webm", 2)], second__webm=WEBM)
+        r = self.pack()
+        self.assertNotIn("chapters", r)
+        self.assertEqual([f["file"] for f in r["files"]], ["second.webm"])
+        self.assertIn({"file": "chapters.json", "why": "they belong to the manifest's first video, which wasn't kept"},
+                      r["dropped"])
+
+    def test_chapters_take_only_the_records_room(self):
+        # The record goes to the writer job as one environment string: the chapters take what's left of its room, and
+        # the report lists them all.
+        self.write([self.entry("run.webm", 1, "the whole run")], run__webm=WEBM)
+        plain_ = [{"step": i + 1, "at_ms": i * 1000, "text": f"Step {i + 1}: " + "x" * 280} for i in range(50)]
+        self.chapters(plain_)
+        self.assertEqual(self.pack()["chapters"], plain_)
+        # Each of these is six characters escaped: 50 of them don't fit 64 KiB.
+        chapters = [{"step": i + 1, "at_ms": i * 1000, "text": f"Step {i + 1}: " + "\u00e9" * 280} for i in range(50)]
+        self.chapters(chapters)
+        r = self.pack()
+        # Measured whole, with the issue and run main() adds.
+        self.assertLessEqual(len(json.dumps(dict(r, issue=10 ** 9, run=10 ** 19), separators=(",", ":"))),
+                             evidence.RECORD_ROOM)
+        self.assertEqual(r["chapters"], chapters[:len(r["chapters"])])
+        self.assertGreater(len(r["chapters"]), 30)
+        self.assertEqual(r["dropped"], [{"file": "chapters.json", "why": f"{50 - len(r['chapters'])} of its chapters "
+                                         "didn't fit the record: the report lists them all"}])
+        self.assertIn("<code>0:49</code> Step 50:", (self.out / "evidence-report.html").read_text())
+        # Files dropped for other reasons are measured as the record keeps them (cut at 20): they don't push out
+        # chapters that fit.
+        self.chapters([{"step": 1, "at_ms": 0, "text": "Step 1: the board"}])
+        for i in range(600):
+            (self.dir / f"stray{i}.png").write_bytes(b"")
+        r = self.pack()
+        self.assertEqual(r["chapters"], [{"step": 1, "at_ms": 0, "text": "Step 1: the board"}])
+        self.assertEqual(len(r["dropped"]), 21)
+        self.assertEqual(r["dropped"][-1], {"file": "...", "why": "and 580 more files dropped"})
+        # No room even for the note that none fit: the record goes as it would have without chapters.json.
+        for i in range(600):
+            (self.dir / f"stray{i}.png").unlink()
+        with mock.patch.object(evidence, "RECORD_ROOM", 0):
+            r = self.pack()
+        self.assertNotIn("chapters", r)
+        self.assertEqual(r["dropped"], [])
+
     def test_no_evidence_packs_nothing(self):
         shutil.rmtree(self.ws / ".factory")
         self.assertEqual(self.pack(), {"files": [], "dropped": [], "video_in_report": False})
@@ -878,6 +985,71 @@ class EvidenceInThePR(unittest.TestCase):
         self.assertIn("`/srv/evidence/app/7/123/`", text)
         self.assertIn("Step 2, `after.png` (screenshot): the score stays at 0 **Shows the bug.**", text)
         self.assertIn("Dropped by the factory: `stray.png`", text)
+
+    def test_the_videos_chapters_go_under_its_link(self):
+        chapters = [{"step": 1, "at_ms": 4920, "text": "Step 1: the board"},
+                    {"step": None, "at_ms": 61999, "text": "Watch: drag *the* card"},
+                    {"step": 2, "at_ms": 3723000, "text": "Step 2: the card moved"}]
+        lines = guard.evidence_lines(self.record(video_in_report=True, chapters=chapters), {"report": "11"}, RUN, "7")
+        at = next(i for i, l in enumerate(lines) if l.startswith("- **From this run"))
+        self.assertEqual(lines[at + 1:at + 5], [
+            "- **The video's chapters,** where each caption first shows:",
+            "  - `0:04` Step 1\\: the board",
+            "  - `1:01` Watch\\: drag \\*the\\* card",
+            "  - `1:02:03` Step 2\\: the card moved"])
+        # Without chapters, nothing changes; a revision's comment, which shows the same evidence, takes the same lines.
+        self.assertNotIn("chapters", "\n".join(guard.evidence_lines(self.record(), {"report": "11"}, RUN, "7")))
+        from test_implement_guard import Revise
+        comment = guard.revise_comment(Revise().ok(), 1, 3, RUN, ["a"], evidence=lines)
+        self.assertIn("### Browser evidence\n\n" + "\n".join(lines[:at + 3]), comment)
+
+    def test_chapters_that_dont_check_are_refused(self):
+        good = {"step": 1, "at_ms": 10, "text": "Step 1: the board"}
+        no_video = [{"file": "after.png", "step": 2, "shows": "the score stays at 0", "bug": True}]
+        for bad in ({"chapters": [good], "files": no_video}, {"chapters": []}, {"chapters": [good] * 51},
+                    {"chapters": [dict(good, at=1)]}, {"chapters": [dict(good, step=0)]},
+                    {"chapters": [dict(good, step=False)]}, {"chapters": [good, dict(good, at_ms=9)]},
+                    {"chapters": [dict(good, at_ms="10")]}, {"chapters": [dict(good, text="")]},
+                    {"chapters": [dict(good, text="x" * 301)]}, {"chapters": "0:10 Step 1"}, {"chapters": None},
+                    {"chapters": [dict(good, text="   ")]}, {"chapters": [dict(good, text="a\u202eb")]},
+                    {"chapters": [dict(good, text="Step 1: ghp_" + "a" * 36)]}):
+            with self.subTest(bad=json.dumps(bad)[:70]):
+                lines = guard.evidence_lines(self.record(**bad), {"report": "11", "video": "12"}, RUN, "7")
+                self.assertEqual(len(lines), 1)
+                self.assertTrue(lines[0].startswith("- Not shown:"), lines)
+
+    def test_every_chapter_is_checked_past_what_the_body_shows(self):
+        chapters = [{"step": i + 1, "at_ms": i * 1000, "text": "Step %d: " % (i + 1) + "\u00e9!" * 145} for i in range(49)]
+        for bad in ({"step": 50, "at_ms": 10, "text": "Step 50: before the last"}, {"step": 0, "at_ms": 99000, "text": "x"},
+                    {"step": None, "at_ms": 99000, "text": "ghp_" + "a" * 36}):
+            with self.subTest(bad=bad):
+                lines = guard.evidence_lines(self.record(chapters=chapters + [bad]), {"report": "11", "video": "12"},
+                                             RUN, "7")
+                self.assertEqual(len(lines), 1)
+                self.assertTrue(lines[0].startswith("- Not shown:"), lines)
+
+    def test_chapters_the_record_couldnt_hold_are_left_to_the_report(self):
+        chapters = [{"step": 1, "at_ms": 4920, "text": "Step 1: the board"}]
+        note = {"file": "chapters.json", "why": "9 of its chapters didn't fit the record: the report lists them all"}
+        lines = guard.evidence_lines(self.record(chapters=chapters, dropped=[note]), {"report": "11", "video": "12"}, RUN, "7")
+        at = lines.index("  - `0:04` Step 1\\: the board")
+        self.assertEqual(lines[at + 1], "  - And more, in the report.")
+
+    def test_many_long_chapters_leave_the_rest_to_the_report(self):
+        chapters = [{"step": i + 1, "at_ms": i * 1000, "text": "Step %d: " % (i + 1) + "\u00e9!" * 145} for i in range(50)]
+        lines = guard.evidence_lines(self.record(chapters=chapters), {"report": "11", "video": "12"}, RUN, "7")
+        shown = [l for l in lines if l.startswith("  - `")]
+        self.assertLess(len(shown), 50)
+        self.assertIn(f"  - And {50 - len(shown)} more, in the report.", lines)
+        at = lines.index("- **The video's chapters,** where each caption first shows:")
+        section = lines[at:at + len(shown) + 2]
+        self.assertLessEqual(sum(len(l.encode()) + 1 for l in section), guard.MAX_EVIDENCE // 2)
+        # Plain ones too: the heading and the pointer count.
+        plain_ = [{"step": None, "at_ms": i, "text": "x" * 121} for i in range(50)]
+        lines = guard.evidence_lines(self.record(chapters=plain_), {"report": "11", "video": "12"}, RUN, "7")
+        at = lines.index("- **The video's chapters,** where each caption first shows:")
+        end = next(i for i in range(at + 1, len(lines)) if not lines[i].startswith("  - "))
+        self.assertLessEqual(sum(len(l.encode()) + 1 for l in lines[at:end]), guard.MAX_EVIDENCE // 2)
 
     def test_a_video_inside_the_report_is_linked_as_the_report(self):
         files = json.loads(self.record())["files"] + [{"file": "trace.zip", "step": 3, "shows": "the trace", "bug": False}]

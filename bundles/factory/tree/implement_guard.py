@@ -43,8 +43,12 @@ again on the new base, and the PR's agent record says they moved.
 The PR body follows ops/sdlc/templates/pr_description_template.md. A code PR's is rendered from the
 result's `brief` fields in a fixed order, and agent text is literal: one line per field, every ASCII
 punctuation mark escaped outside `code spans`, so only this script makes headings, lists and the
-collapsed agent record. A plan's or spec's is the document's own Approval Brief as committed (a split's, its
-split record), the text CD approves by merging, with markers, mentions and refs neutralized; this script adds
+collapsed agent record. A code PR opens with the brief's summary, a paragraph, and its How it was verified counts
+the states and lists the gaps first. Its body ends, above the footer, with a machine-readable copy of the brief and
+the head it describes (factory-brief, for the app), and a code revision's comment carries its own verification the
+same way (factory-verification): revisions never rewrite the PR body (CD, 2026-12-13). A copy that would push the
+text past MAX_POST is left out, and the record says so. A plan's or spec's is the document's own Approval Brief as
+committed (a split's, its split record), the text CD approves by merging, with markers, mentions and refs neutralized; this script adds
 the lines around it: what merging does, the plan's gates, open findings, and the agent record. A document
 whose brief is missing or empty is refused, whatever the run's status: a run that stops at its review cap
 (escalated) writes its brief first, and its PR lists the open findings above it. <stats.json> is the run's
@@ -61,6 +65,13 @@ the factory.json beside this script (the default branch's), flag changed files. 
 over the whole PR, from where it leaves the checkout; a continued execution's segment also gets its own
 list in <out-dir>/focus.md for the gate stop's comment, and a revision's comment lists its own. Rules that
 don't load turn the lists off with a line saying so, rather than costing the run.
+
+Overlaps (ops/sdlc/process/factory.md D7 rule 5): open_work.py overlaps's record, in the file OVERLAPS names, lists
+the open PRs that change the same files and whether they'd merge. A code PR's body lists them under Review focus,
+after Where to look; a continued execution's segment and a revision list those that share a file with their own
+commits (the record's `since`). Other PRs' titles and logins are rendered literally, a login without `@`; the `#<n>`
+links are the guard's own, and put a cross-reference on each PR's timeline. A record that doesn't check, or one that
+says the read failed, is one line saying so: never a refusal.
 """
 
 import fnmatch
@@ -75,7 +86,10 @@ import unicodedata
 # The shared catalog reader sits beside this script, in the base checkout (never the agent's tree).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog  # noqa: E402
+import knowledge_record  # noqa: E402
+import markers  # noqa: E402
 import settings as factory_settings  # noqa: E402
+import unfinished as unfinished_records  # noqa: E402
 
 MAX_COMMITS = 20
 MAX_FILES = 40
@@ -240,7 +254,13 @@ DELIVERABLE = re.compile(r"^D\d+[a-z]?$")
 # The PR brief. Its caps per field live in the stage's schema, which the CLI enforces at generation; the total
 # is measured against the template's target, and refused only far past it.
 REVISE_ACTIONS = {"done": "Done", "declined": "Declined", "needs-your-call": "Needs your call"}
-WORD_TARGET = {"plan": 450, "spec": 450, "split": 450, "implement": 500, "execute": 500}
+WORD_TARGET = {"plan": 450, "spec": 450, "split": 450, "implement": 650, "execute": 650}
+# A code brief's fields that aren't prose (enum values, paths and module names): the word budget skips them.
+NOT_PROSE = {"tier", "weight", "state", "change", "path", "module"}
+# How it was verified, gaps first: each state, its label on an item, and its words in the count.
+VERIFICATION = (("failed", "Failed", "failed"), ("needs-a-look", "Needs a look", "needs a look"),
+                ("not-tested", "Not tested", "not tested"), ("verified", "Verified", "verified"))
+FITS = {"new": " (new)", "changed": " (changed)", "same": ""}
 WORD_LIMIT_FACTOR = 2
 TIERS = ("low", "medium", "high")
 SAFE_PATH = re.compile(r"^[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*$")
@@ -354,22 +374,61 @@ def check_add_on_paths(result, paths, stage):
                 raise Refused(f"add-on {a['what'][:40]!r} names {path[:80]!r}, which this PR doesn't change")
 
 
+def prose(value):
+    """Every string in a brief that a reader reads as prose: not an enum value, a path or a module (NOT_PROSE)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for v in value:
+            yield from prose(v)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k not in NOT_PROSE:
+                yield from prose(v)
+
+
 def brief_words(brief):
-    return sum(len(s.split()) for s in strings(brief))
+    return sum(len(s.split()) for s in prose(brief))
+
+
+def check_verification(items, where):
+    """A code stage's verification items: each says what was checked, and a gap (failed, needs a look, not tested) says
+    what it means, what was left or what covers it. A doc revision's are strings (revise-doc.schema.json), and so are a code revision's
+    whose agent started before the item shape: neither has states."""
+    for v in items:
+        if isinstance(v, str):
+            continue
+        if not v["what"].strip():
+            raise Refused(f"an item in {where} says nothing of what was checked")
+        if v["state"] != "verified" and not v["note"].strip():
+            raise Refused(f"a {v['state']} item in {where} has no note saying what it means, what was left or what "
+                          f"covers it")
+
+
+def check_failed(result, verification):
+    """A check that ran and still fails belongs to a stop that says so (escalated, or unfinished), never to done or a
+    gate stop: the implement skill escalates a failure that survives two fixes, and a regression test that failed
+    before the fix and passes after is verified."""
+    if result["status"] in ("done", "awaiting-approval") and any(
+            isinstance(v, dict) and v["state"] == "failed" for v in verification):
+        raise Refused(f"a {result['status']} result lists a failed check (that is escalated, with the failure as a "
+                      f"finding)")
 
 
 def check_brief(brief, stage):
     """A code PR's description sections (ops/sdlc/templates/pr_description_template.md): every section a PR needs
-    filled (the schema allows an empty one), safe paths, and the word budget. A plan's or spec's description is the
+    filled (the schema allows an empty one, for a stop without a PR), every card titled, every gap in its verification
+    explained, safe paths, and the word budget. A plan's or spec's description is the
     document's own Approval Brief (approval_brief())."""
     missing = [name for name, filled in (
+        ("summary", brief["summary"].strip()),
         ("problem", brief["problem"].strip()),
         ("decisions", brief["decisions"] and all(d["choice"].strip() for d in brief["decisions"])),
         ("scope.tackled", any(s.strip() for s in brief["scope"]["tackled"])),
         ("risk.why", brief["risk"]["why"].strip()),
         ("risk.undo", brief["risk"]["undo"].strip()),
         ("review_focus", any(s.strip() for s in brief["review_focus"])),
-        ("verification", any(s.strip() for s in brief["verification"])),
+        ("verification", any(v["what"].strip() for v in brief["verification"])),
         ("how_it_works", brief["how_it_works"].strip()),
         ("files", brief["files"]),
         ("scope_integrity", brief["scope_integrity"].strip()),
@@ -378,6 +437,10 @@ def check_brief(brief, stage):
         missing.append("risk.tier")
     if missing:
         raise Refused(f"the PR brief leaves {', '.join(missing)} empty")
+    for key in ("user_changes", "under_the_hood"):
+        if not all(c["title"].strip() and c["what"].strip() for c in brief[key]):
+            raise Refused(f"a card in brief.{key} has no title or no what")
+    check_verification(brief["verification"], "brief.verification")
     for f in brief["files"]:
         if not BRIEF_PATH.fullmatch(f["path"]) or {".", ".."} & set(f["path"].split("/")):
             raise Refused(f"brief.files has a path this check won't render: {f['path'][:80]!r}")
@@ -398,6 +461,8 @@ def check_revise_result(result, plan="", next_gate=""):
     for t in strings(result):
         if TOKEN.search(t):
             raise Refused("the result contains a credential-like string")
+    check_verification(result["verification"], "verification")
+    check_failed(result, result["verification"])
     serious = any(f["severity"] in ("critical", "major") for f in result["findings"])
     if (result["status"] == "escalated") != serious:
         raise Refused("escalated if and only if a critical or major finding is open")
@@ -425,28 +490,123 @@ def revisions_left(revision, limit):
     return " (past the revision limit: it still runs, and the PR is marked factory:escalated)"
 
 
-def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=(), focus_error="", evidence=()):
-    """The revision comment on the PR. The writer's marker opens it; factory-revise.yml counts them.
-    `flags` is focus_flags() over this revision's commits; `focus_error` says why the rules didn't load."""
-    lines = [f"<!-- factory-revise: {revision} -->", "",
-             f"**{revision_count(revision, limit)}:** {literal(result['summary'])}", ""]
+LEDGER_LINE = re.compile(r"^<!-- factory-replies: \{[^<>\n]*\} -->$")
+# What an out-of-time revision's comment says of CD's requests, which it keeps for the next revision (revision_ledger).
+KEPT_TEXT = ("**Your requests are kept.** This revision ran out of time before it finished, so the factory keeps every "
+             "request it was given for the next revision of this PR, which answers what's left (what this one did is "
+             "in its commits). Say to go on, and that revision starts; anything new you ask goes with them. Until then "
+             "the PR isn't marked ready.")
+
+
+def revision_ledger(result=None, base=""):
+    """The revision's factory-replies marker (REVISION_LEDGER, reply_state.py ledger-line): the requests its context
+    held, by ID, which this comment consumes (R4). Refused unless it's one well-formed marker line. A revision that ran
+    out of time (its own finding that starts "Unfinished": unfinished.result_work) keeps them for the next revision of
+    the PR instead (action stopped, reply_state.py's kept), as one stopped in its resolution does: its result can't say
+    which request it reached (a response answers a request in words, never by ID), so the next revision takes every
+    one, with what this one did in its commits and comment, and reviews this one's changes with its own from base, the
+    PR head this one started from (its commit may be unreviewed). CD never says them again (CD, 2026-12-15)."""
+    line = os.environ.get("REVISION_LEDGER", "")
+    if not LEDGER_LINE.match(line):
+        raise Refused("the revision's ledger line (REVISION_LEDGER) isn't one factory-replies marker")
+    if result is not None and unfinished_records.result_work(result) == "revision":
+        data = ledger_data(line)
+        if data.get("action") != "revise":
+            raise Refused("the revision's ledger line isn't a revision's")
+        line = markers.marker("replies", {**data, "action": "stopped",
+                                          **({"base": base} if re.fullmatch(r"[0-9a-f]{40}", base or "") else {})})
+    return line
+
+
+def ledger_data(line):
+    """A ledger line's payload (LEDGER_LINE), or {} for none."""
+    if not LEDGER_LINE.match(line or ""):
+        return {}
+    data = json.loads(line[len("<!-- factory-replies: "):-len(" -->")])
+    return data if isinstance(data, dict) else {}
+
+
+def kept_ledger(ledger):
+    """Whether a revision's ledger line keeps its requests for the next revision (revision_ledger: out of time)."""
+    return ledger_data(ledger).get("action") == "stopped"
+
+
+# Why a revision of a conflicted PR answered CD without merging the default branch first (factory-revise.yml's
+# merge-skipped, from factory_branch.sh test-merge and the gate's merge_first).
+MERGE_SKIPPED = {
+    "workflows": "a workflow changed there since this PR left it, and the factory's App can't push a workflow change. "
+                 "Merge it into this branch yourself",
+    "dependency": "a dependency file would be in conflict, which the factory doesn't merge by hand. Merge it into this "
+                  "branch yourself",
+    "manual": "git stops that merge with no conflicted file to resolve. Merge it into this branch yourself",
+    "protected": "the merge would carry this PR's change into a path the factory never changes. Merge it into this "
+                 "branch yourself",
+    "many": "more files conflict than the factory resolves in one run. Merge it into this branch yourself",
+    "continuation": "the factory carries this PR on from its current head (after a production gate, or where a run "
+                    "stopped unfinished), and a merge now would strand that. The conflict sweep resolves it once that "
+                    "run has moved the PR on",
+}
+
+
+def merge_skipped_line(why):
+    """The revision comment's line for a conflicted PR it didn't merge first."""
+    return f"**Not merged first:** this PR conflicts with the default branch, but {MERGE_SKIPPED[why]}."
+
+
+def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=(), focus_error="", evidence=(),
+                   ledger="", head="", overlaps=(), knowledge=(), resolution=None, skipped="", stopped=""):
+    """The revision comment on the PR. The writer's marker opens it; factory-revise.yml counts them. The ledger's
+    marker (the requests it answered) is the second line, in the leading block, after the count every reader of
+    `factory-revise: N` anchors on. `flags` is focus_flags() over this revision's commits; `focus_error` says why
+    the rules didn't load. A code revision's `head` (the commit it pushed) puts its verification's machine-readable
+    copy (factory-verification) in the leading block, after the ledger, since revisions never rewrite the PR body:
+    left out, with a line in the record saying so, when it would push the comment past MAX_POST (markers.fit). A doc
+    revision's verification is strings, and gets none. `overlaps` is overlap_lines() over this revision's own files.
+    `knowledge` is the run's knowledge dropdown (knowledge_lines()), after the agent record. `resolution` (a revision of
+    a conflicted PR, which merged the default branch first: merge, merged, conflicted, default_branch, pr_head) puts
+    what the resolution chose before CD's requests, and its factory-resolve marker, resolved, in the leading block after
+    the ledger. `skipped` says why a conflicted PR's revision didn't merge first (workflows, dependency). `stopped` is the
+    head's stop record (stopped_marker()), the leading block's last line, after the verification's copy."""
+    lead_markers = [f"<!-- factory-revise: {revision} -->"] + ([ledger] if ledger else [])
+    if resolution:
+        lead_markers.append(markers.marker("resolve", {"v": 1, "head": resolution["pr_head"],
+                                                       "merged": resolution["merged"], "status": "resolved"}))
+    lines = lead_markers + ["", f"**{revision_count(revision, limit)}:** {literal(result['summary'])}", ""]
     if result["status"] == "escalated":
         lines += [f"**Escalated:** {literal(result['reason'])} The open findings are below.", ""]
     if result["status"] == "awaiting-approval":
         lines += [f"**Stopped before production gate {escape(result['gate'])}.** The work before it is done and nothing "
                   "is open for you, so the factory asks for the gate: the gate tracker on this PR shows the request. "
                   "Approve its gate run when you want it to run; to change the code first, request changes again.", ""]
+    if resolution:
+        kept = {k["path"]: k["kept"] for k in result.get("resolve") or []}
+        files = ", ".join(path_text(p) for p in resolution["conflicted"])
+        lines += [f"### Merged `{resolution['default_branch']}` first", "",
+                  f"This PR conflicted with `{resolution['default_branch']}` at `{resolution['merged'][:7]}`, so the "
+                  f"revision merged it in before your requests and resolved {files}.", ""]
+        lines += [f"- {path_text(p)}: {literal(kept[p]) if p in kept else 'no note from the agent'}"
+                  for p in resolution["conflicted"]]
+        lines += [""] + remerge_lines(resolution["merge"], resolution["conflicted"], run_url) + [""]
+    elif skipped:
+        lines += [merge_skipped_line(skipped), ""]
     lines += ["### What you asked for", ""]
     for i, r in enumerate(result["responses"], 1):
         lines.append(f"{i}. **{literal(r['request'])}**: {REVISE_ACTIONS[r['action']]}. {literal(r['note'])}")
+    if kept_ledger(ledger):
+        # Out of time (revision_ledger): CD's requests pass to the next revision, never asked for again.
+        lines += ["", KEPT_TEXT]
     if focus_error:
         lines += ["", "### Where to look", ""] + focus_off(focus_error)
     elif flags:
         lines += ["", "### Where to look", "",
                   "The files this revision changes that the project's review rules flag (found by the factory, "
                   "not the agent):", ""] + focus_bullets(flags)
+    if overlaps:
+        lines += ["", "### Other open PRs", ""] + list(overlaps)
     if result["verification"]:
-        lines += ["", "### How it was verified", ""] + bullets(result["verification"])
+        lines += ["", "### How it was verified", ""] + verification_lines(result["verification"])
+    elif re.fullmatch(r"[0-9a-f]{40}", head):
+        lines += ["", "### How it was verified", "", "No checks recorded for this revision."]
     if evidence:
         lines += ["", "### Browser evidence", ""] + list(evidence)
     serious = [f for f in result["findings"] if f["severity"] in ("critical", "major")]
@@ -461,12 +621,124 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
     record = [f"- **Review rounds:** {orch['review_rounds']}; agents: {literal(', '.join(orch['agents'])) or 'none'}",
               f"- **Models and cost:** {run_stats(stats) or 'not recorded'}",
               f"- **Files changed in this revision:** {len(paths)}"] + [f"  - {path_text(p)}" for p in paths[:20]]
+    listed = len(record)
     if minor:
         record += ["", "**Open minor findings**", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
-    lines += ["", "<details><summary>Agent record</summary>", ""] + record + ["", "</details>", "",
-              f"<sub>factory revise · [run]({run_url}) · request changes again for another revision"
-              f"{revisions_left(revision, limit)}</sub>"]
+    tail = ["", "</details>"] + ([""] + list(knowledge) if knowledge else []) + [
+        "", f"<sub>factory revise · [run]({run_url}) · request changes again for another revision"
+            f"{revisions_left(revision, limit)}</sub>"]
+    lead = len(lead_markers)
+
+    def build(copy, tried=False):
+        left_out = [copy_left_out("comment")] if tried and not copy else []
+        return "\n".join(lines[:lead] + ([copy] if copy else []) + ([stopped] if stopped else []) + lines[lead:]
+                         + ["", "<details><summary>Agent record</summary>", ""] + record[:listed] + left_out
+                         + record[listed:] + tail) + "\n"
+    verification = result["verification"]
+    if re.fullmatch(r"[0-9a-f]{40}", head) and all(isinstance(v, dict) for v in verification):
+        return with_copy(build, copy_line("verification", {"v": 1, "head": head, "verification": verification}))
+    return build(None)
+
+
+# What CD sees of a resolve (process/factory.md § Resolving conflicts): the merge's remerge diff, cut past this many
+# characters to the conflicted files and a link to the commit.
+MAX_REMERGE = 10_000
+# A conflict marker line git writes (diff3's base section included): the marker, then a space and a label, or nothing.
+CONFLICT_MARKER = re.compile(rb"^(<{7}|>{7}|\|{7})( .*)?$|^={7}$")
+DEFAULT_BRANCH_NAME = re.compile(r"[A-Za-z0-9._/-]{1,100}")
+
+
+def remerge_lines(merge, conflicted, run_url):
+    """What the resolution chose: `git show --remerge-diff` of the merge, made here (never by the agent), in a dropdown
+    and a fence longer than any run of backticks in it. GitHub shows a merge against its first parent, which is every
+    change on the default branch; this shows only what the resolution decided. Past MAX_REMERGE characters, or
+    holding a credential-like string from either side (D2 rule 3), a line and a link to the commit instead."""
+    diff = git("show", "--remerge-diff", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", merge,
+               binary=True).decode("utf-8", errors="replace")
+    m = RUN_URL.fullmatch(run_url)
+    link = f"[the merge commit](https://{run_url.split('/')[2]}/{run_url.split('/')[3]}/{m.group(1)}/commit/{merge})" \
+        if m else f"the merge commit `{merge[:12]}`"
+    if TOKEN.search(diff):
+        return [f"The resolution's diff isn't shown here: it holds a credential-like string. See {link}."]
+    if len(diff) > MAX_REMERGE:
+        return [f"The resolution's diff is {len(diff):,} characters, too long to show here: see {link}, or run "
+                f"`git show --remerge-diff {merge[:12]}`."]
+    longest = max((len(r) for r in re.findall(r"`+", diff)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return ["<details><summary>What the resolution chose (<code>git show --remerge-diff</code>)</summary>", "",
+            fence + "diff", diff.rstrip("\n"), fence, "", "</details>"]
+
+
+def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, stats=None, flags=(),
+                    focus_error="", evidence=(), pr_head="", knowledge=(), stopped=""):
+    """A resolve's comment on the PR (resolve-only: no request, so no factory-revise marker, and it counts toward no
+    revision limit). Its factory-resolve marker opens it: the PR head it started from, the default branch's commit it
+    merged, and resolved, which makes this PR head tried (one try per head)."""
+    record = markers.marker("resolve", {"v": 1, "head": pr_head, "merged": merged, "status": "resolved"})
+    kept = {k["path"]: k["kept"] for k in result.get("resolve") or []}
+    files = ", ".join(path_text(p) for p in conflicted)
+    lines = [record] + ([stopped] if stopped else [])
+    lines += ["", f"**Merged `{default_branch}` at `{merged[:7]}` into this PR:** resolved conflicts in {files}. "
+             f"{literal(result['summary'])}", "", "### What each resolution kept", ""]
+    lines += [f"- {path_text(p)}: {literal(kept[p]) if p in kept else 'no note from the agent'}" for p in conflicted]
+    lines += [""] + remerge_lines(merge, conflicted, run_url)
+    fixes = git("rev-list", "--reverse", "--no-merges", f"{merge}..refs/factory/head").split()
+    if fixes:
+        lines += ["", "### Commits after the merge", ""]
+        lines += [f"- `{sha[:12]}` {literal(git('log', '-1', '--format=%s', sha).strip())}" for sha in fixes]
+    if focus_error:
+        lines += ["", "### Where to look", ""] + focus_off(focus_error)
+    elif flags:
+        lines += ["", "### Where to look", "", "The files the resolution changes that the project's review rules flag "
+                  "(found by the factory, not the agent):", ""] + focus_bullets(flags)
+    if result["verification"]:
+        lines += ["", "### How it was verified", ""] + verification_lines(result["verification"])
+    if evidence:
+        lines += ["", "### Browser evidence", ""] + list(evidence)
+    # Work the resolution's review found outside this PR, as a revision's comment lists it.
+    if result["follow_ups"]:
+        lines += ["", "### For later (file by hand if you want them)", ""]
+        lines += [f"- **{literal(f['title'])}**: {literal(f['summary'])}" for f in result["follow_ups"]]
+    minor = [f for f in result["findings"] if f["severity"] == "minor"]
+    orch = result["orchestrator"]
+    record_lines = [f"- **Review rounds:** {orch['review_rounds']}; agents: {literal(', '.join(orch['agents'])) or 'none'}",
+                    f"- **Models and cost:** {run_stats(stats) or 'not recorded'}",
+                    f"- **Files the resolution changed:** {len(paths)}"] + [f"  - {path_text(p)}" for p in paths[:20]]
+    if minor:
+        record_lines += ["", "**Open minor findings**", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}"
+                                                               for f in minor]
+    lines += ["", "<details><summary>Agent record</summary>", ""] + record_lines + ["", "</details>"]
+    lines += ([""] + list(knowledge) if knowledge else [])
+    lines += ["", f"<sub>factory resolve · [run]({run_url}) · a resolve isn't a revision: it counts toward no revision "
+              f"limit</sub>"]
     return "\n".join(lines) + "\n"
+
+
+def check_resolve_notes(result, conflicted):
+    """One note per conflicted file, and nothing else: what CD reads beside the remerge diff."""
+    notes = [k["path"] for k in result.get("resolve") or []]
+    if sorted(notes) != sorted(set(notes)) or set(notes) != set(conflicted) \
+            or any(not k["kept"].strip() for k in result["resolve"]):
+        raise Refused("a resolve needs one note per conflicted file, saying what its resolution kept: "
+                      + ", ".join(conflicted))
+
+
+def check_resolve_result(result):
+    """A resolve's result (resolve-only: no request): done, with what each conflicted file's resolution kept. An
+    escalated or failed resolve pushes nothing (process/factory.md § When a resolve stops)."""
+    if result["status"] != "done":
+        raise Refused(f"a resolve publishes only when it's done, not {result['status']!r}")
+    if not result["summary"].strip() or not result.get("resolve"):
+        raise Refused("a resolve needs a summary and what each conflicted file's resolution kept")
+    if result["responses"] or result["gate"]:
+        raise Refused("a resolve answers no request and stops at no gate")
+    for t in strings(result):
+        if TOKEN.search(t):
+            raise Refused("the result contains a credential-like string")
+    check_verification(result["verification"], "verification")
+    check_failed(result, result["verification"])
+    if any(f["severity"] in ("critical", "major") for f in result["findings"]):
+        raise Refused("a resolve with a critical or major finding open is escalated, and pushes nothing")
 
 
 def check_split(result):
@@ -604,6 +876,7 @@ def check_result(result, stage="implement", titled=True):
         raise Refused("the PR title is empty or multi-line")
     if stage in CODE_STAGES:
         check_brief(result["brief"], stage)
+        check_failed(result, result["brief"]["verification"])
     check_extras(result, stage)
     if stage == "split":
         check_split(result)
@@ -632,22 +905,96 @@ def grows_a_large_file(base, path, size):
     return old > MAX_BLOB_BYTES and size <= old + MAX_DIFF_BYTES
 
 
-def check_commits(bundle, base, allowed_prefix=None):
+def auto_merge(base, merged):
+    """git's own merge of <merged> (the default branch's commit a resolve merged) into <base> (the PR's head), as a
+    commit whose parents are those two, and the files it left conflicted: what a resolve's merge commit is checked
+    against. merge-tree writes only objects, and runs nothing from either side."""
+    r = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", base, merged],
+                       capture_output=True)
+    if r.returncode not in (0, 1):
+        raise Refused(f"git couldn't merge {merged[:12]} into {base[:12]} to check the resolution")
+    fields = r.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    conflicted = sorted({f for f in fields[1:fields.index("", 1) if "" in fields[1:] else None] if f})
+    ident = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@invalid", "GIT_AUTHOR_DATE": "@0 +0000",
+             "GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@invalid", "GIT_COMMITTER_DATE": "@0 +0000"}
+    commit = subprocess.run(["git", "commit-tree", fields[0].strip(), "-p", base, "-p", merged, "-m", "git's own merge"],
+                            capture_output=True, text=True, check=True, env={**os.environ, **ident}).stdout.strip()
+    return commit, conflicted
+
+
+def commit_changes(sha, auto=None):
+    """One commit's changed files, as diff-tree's raw -z output: against its parent, or, for a resolve's merge commit,
+    against git's own merge (<auto>), so only what the resolution decided counts."""
+    if auto:
+        return git("diff-tree", "-r", "-z", "--no-renames", auto, sha, binary=True)
+    return git("diff-tree", "-r", "-z", "--no-renames", "--root", "--no-commit-id", sha, binary=True)
+
+
+def check_commits(bundle, base, allowed_prefix=None, merged=None):
+    """The bundle's commits on <base>, checked; (head, the paths they change). <merged>, for a resolve (process/
+    factory.md § Resolving conflicts): the default branch's commit the oldest of them, a merge, brought in. Then the
+    commits checked are head ^base ^merged, the default branch's own being reviewed and merged there already: the
+    merge's parents must be <base> and <merged>, <merged> on the default branch (this checkout's history), no other
+    commit a merge, and the merge may change, from git's own merge of the two, only the files that merge left
+    conflicted. What the merge is checked for is that difference; anything else the run changed is a commit after
+    it, checked as every commit is."""
     git("bundle", "verify", bundle)
     git("fetch", "--no-tags", "--quiet", bundle, "HEAD:refs/factory/head")
     head = git("rev-parse", "--verify", "refs/factory/head^{commit}").strip()
     git("merge-base", "--is-ancestor", base, head)
-    commits = git("rev-list", f"{base}..{head}").split()
+    since = [head, f"^{base}"] + ([f"^{merged}"] if merged else [])
+    commits = git("rev-list", *since).split()
     if not commits:
         raise Refused("the bundle has no new commits")
     if len(commits) > MAX_COMMITS:
         raise Refused(f"{len(commits)} commits (cap {MAX_COMMITS})")
-    if git("rev-list", "--min-parents=2", f"{base}..{head}").strip():
+    merges = git("rev-list", "--min-parents=2", *since).split()
+    merge = auto = None
+    if merged:
+        merge = commits[-1]
+        if merges != [merge]:
+            raise Refused("a resolve's commits are one merge, the first, then plain commits")
+        if git("rev-list", "--parents", "-n", "1", merge).split()[1:] != [base, merged]:
+            raise Refused(f"the merge's parents aren't the PR's head and {merged[:12]}, in that order")
+        try:
+            git("merge-base", "--is-ancestor", merged, "HEAD")
+        except subprocess.CalledProcessError:
+            raise Refused(f"{merged[:12]} isn't on the default branch")
+        auto, conflicted = auto_merge(base, merged)
+        if not conflicted:
+            raise Refused("git merges the two cleanly: there's nothing for a resolve to decide")
+        outside = sorted(set(git_names(git("diff", "--name-only", "-z", "--no-renames", auto, merge, binary=True)))
+                         - set(conflicted))
+        if outside:
+            raise Refused(f"{outside[0]}: the merge commit changes a file git merged cleanly; a change the merge "
+                          f"didn't need goes in a commit after it")
+        # What the PR brings to the default branch, as merged: a protected path must be the default branch's own. Git's
+        # merge can carry this PR's edit into one cleanly (the default branch moved a file the PR changed to a protected
+        # name), so the merge's own difference from git's isn't enough.
+        infrastructure = fallback_paths()
+        brought = git_names(git("diff", "--name-only", "-z", "--no-renames", merged, merge, binary=True))
+        for path in brought:
+            why = refused(path, infrastructure)
+            if why:
+                raise Refused(f"{path}: {why}; the merge brings this PR's change into it, which the factory never makes")
+        # Two names that fold to one on a case-insensitive checkout, one from each side: neither parent had them both.
+        case_collisions([merge], brought)
+        # A conflict marker the resolution kept (git add clears a file's conflict whatever it still holds): a marker line
+        # in a resolved file that neither side's version of it has.
+        for path in conflicted:
+            resolved = git("cat-file", "-p", f"{merge}:{path}", binary=True) if git(
+                "ls-tree", merge, "--", path).strip() else b""
+            sides = b"".join(git("cat-file", "-p", f"{rev}:{path}", binary=True) if git("ls-tree", rev, "--", path).strip()
+                             else b"" for rev in (base, merged)).split(b"\n")
+            for line in resolved.split(b"\n"):
+                if CONFLICT_MARKER.match(line) and line not in sides:
+                    raise Refused(f"{path}: the merge commit still holds a conflict marker")
+    elif merges:
         raise Refused("the commits include a merge")
     # Every commit, not only the final tree: each is pushed and each can be checked out.
     paths = set()
     for sha in commits:
-        raw = git("diff-tree", "-r", "-z", "--no-renames", "--root", "--no-commit-id", sha, binary=True)
+        raw = commit_changes(sha, auto if sha == merge else None)
         fields = raw.split(b"\0")
         for meta, path in zip(fields[0::2], fields[1::2]):
             if not meta:
@@ -677,7 +1024,13 @@ def check_commits(bundle, base, allowed_prefix=None):
     # every file version including ones a later commit deletes): blobs size-capped, and the raw bytes
     # of all of them scanned. diff-tree --binary encodes binary contents and log formats skip extra
     # headers, so only the raw objects show everything.
-    objects = [o.split(" ", 1) for o in git("rev-list", "--objects", f"{base}..{head}").split("\n") if o]
+    objects = [o.split(" ", 1) for o in git("rev-list", "--objects", *since).split("\n") if o]
+    if auto:
+        # What git's own merge wrote (a file both sides changed in different places, the trees above it) isn't the
+        # run's: only what the resolution and the commits after it made.
+        made_by_git = {line.split()[2] for line in git("ls-tree", "-r", "-t", auto).split("\n") if line}
+        made_by_git.add(git("rev-parse", f"{auto}^{{tree}}").strip())
+        objects = [o for o in objects if o[0] not in made_by_git]
     shas = [o[0] for o in objects]
     names = {o[0]: o[1] for o in objects if len(o) == 2}
     raw = subprocess.run(["git", "cat-file", "--batch"], input=("\n".join(shas) + "\n").encode(),
@@ -696,12 +1049,14 @@ def check_commits(bundle, base, allowed_prefix=None):
     # Each commit's patch (binary contents included) and message, not just the final diff.
     total = 0
     for sha in commits:
+        against = [auto, sha] if sha == merge else ["--root", "--no-commit-id", sha]
         patch = git("diff-tree", "-p", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "-U0",
-                    "--root", "--no-commit-id", sha, binary=True)
+                    *against, binary=True)
         total += len(patch)
         for line in patch.decode("utf-8", errors="replace").split("\n"):
             if line.startswith("+") and not line.startswith("+++") and TOKEN.search(line):
                 raise Refused(f"commit {sha[:12]} adds a credential-like string")
+
         if TOKEN.search(git("log", "-1", "--format=%an%n%ae%n%cn%n%ce%n%B", sha)):
             raise Refused(f"commit {sha[:12]}'s message or author contains a credential-like string")
     if total > MAX_DIFF_BYTES:
@@ -940,6 +1295,58 @@ def bullets(items, prefix="- "):
     return [prefix + literal(x) for x in items if x.strip()]
 
 
+def cards(items):
+    """A code brief's cards (user_changes, under_the_hood), one line each: title, weight, what, then why."""
+    return [f"- **{literal(c['title'])}** ({literal(c['weight'])}): {literal(c['what'])}"
+            + (f" {literal(c['why'])}" if c["why"].strip() else "") for c in items]
+
+
+def verification_lines(items):
+    """How it was verified. A code stage's items ({what, state, note}) open with the count, then list the gaps first:
+    failed, then needs a look, then not tested, then verified. A doc revision's are strings (revise-doc.schema.json), listed as
+    they come."""
+    if all(isinstance(v, str) for v in items):
+        return bullets(items)
+    counts = [(sum(1 for v in items if v["state"] == state), words) for state, _, words in VERIFICATION]
+    lines = [", ".join(f"{n} {words}" for n, words in counts[-1:] + counts[:-1] if n) + ".", ""]
+    for state, label, _ in VERIFICATION:
+        lines += [f"- **{label}:** {literal(v['what'])}" + (f": {literal(v['note'])}" if v["note"].strip() else "")
+                  for v in items if v["state"] == state]
+    return lines
+
+
+def where_it_fits(items):
+    """The line that ends How it works: the modules the change passes through, in the order data flows, each a code
+    span when it's a plain path and literal text otherwise, marked new or changed."""
+    if not items:
+        return []
+    steps = [(f"`{escape(m['module'])}`" if BRIEF_PATH.fullmatch(m["module"]) else literal(m["module"]))
+             + FITS.get(m["change"], "") for m in items]
+    return ["", "**Where it fits:** " + " → ".join(steps)]
+
+
+def copy_line(name, data):
+    """A machine-readable copy for the app (factory-brief, factory-verification): markers.py's escaping, plus `*`, so
+    no line of it reads as one the record's readers find by substring (`**Models and cost:**`, `**Escalated:**`), and
+    `/` and GH-'s `-`, so no issue reference escape() took out of the prose (`GH-5`, `.../issues/9`) is back in the
+    raw text. Each is a JSON escape: json.loads gives back what was written."""
+    line = markers.marker(name, data).replace("*", "\\u002a").replace("/", "\\/")
+    return re.sub(r"(?i)(gh)-", r"\1\\u002d", line)
+
+
+def copy_left_out(what):
+    """The agent record's line when a copy would have pushed the text past MAX_POST (markers.fit)."""
+    return (f"- **Machine-readable copy:** left out, since it would have made the {what} longer than GitHub allows; "
+            f"everything above still holds")
+
+
+def with_copy(build, line):
+    """build(line), the text with its copy, when it fits in MAX_POST (markers.fit); else the text without it, which
+    says so (build(None, True)) when that fits too, or says nothing (build(None)), so a copy never costs a post."""
+    text, kept = markers.fit(lambda copy: build(copy, True), line, MAX_POST)
+    return text if kept or len(text.encode()) <= MAX_POST else build(None)
+
+
 def path_text(path):
     """A changed file's path: a code span when it's plain; otherwise every punctuation mark escaped (the
     agent chose the name, and a backtick would open or end a span) and every character outside printable
@@ -975,6 +1382,164 @@ def focus_tier(flags):
     return max(tiers, key=TIERS.index) if tiers else ""
 
 
+# Overlaps open PRs (D7 rule 6): at most this many PRs, and files each, then "and N more"; and at most this many bytes,
+# MAX_EVIDENCE's way, so the list never costs the post (a path outside printable ASCII renders several times longer).
+MAX_OVERLAP_PRS = 10
+MAX_OVERLAP_FILES = 5
+MAX_OVERLAP_TITLE = 80
+MAX_OVERLAP_BYTES = 8_000
+OVERLAP_RESULTS = {
+    "clean": "merges cleanly",
+    "theirs": "it already conflicts with the default branch, so the two weren't tested together",
+    "untested": "the merge wasn't tested",
+}
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?")
+
+
+def overlap_record(text):
+    """open_work.py overlaps's record, checked. Raises Refused."""
+    try:
+        rec = json.loads(text)
+    except ValueError:
+        raise Refused("the overlaps record isn't JSON")
+    if not isinstance(rec, dict) or set(rec) != {"error", "prs", "truncated", "partial"} \
+            or not isinstance(rec["error"], str) or not isinstance(rec["prs"], list) \
+            or not isinstance(rec["truncated"], bool) or len(rec["prs"]) > 100 \
+            or not isinstance(rec["partial"], int) or isinstance(rec["partial"], bool) or rec["partial"] < 0:
+        raise Refused("the overlaps record isn't open_work.py's")
+    strs = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)  # noqa: E731
+    for pr in rec["prs"]:
+        if not isinstance(pr, dict) or not {"number", "draft", "title", "author", "shared", "result"} <= set(pr) \
+                or not isinstance(pr["number"], int) or isinstance(pr["number"], bool) or pr["number"] < 1 \
+                or not isinstance(pr["draft"], bool) or not isinstance(pr["title"], str) \
+                or not isinstance(pr["author"], str) or not strs(pr["shared"]) or not strs(pr.get("since", [])) \
+                or not strs(pr.get("conflicts", [])) or pr["result"] not in (*OVERLAP_RESULTS, "conflicts"):
+            raise Refused("the overlaps record has an entry that isn't open_work.py's")
+    return rec
+
+
+def overlap_path(path):
+    """A shared or conflicting path, as path_text() renders it, unless it looks like a credential (D2 rule 3)."""
+    return "(a path not shown: it holds a credential-like string)" if TOKEN.search(path) else path_text(path)
+
+
+def overlap_lines(text, key="shared", prefix="- "):
+    """The Overlaps open PRs lines: the open PRs that change a file this run changes (`shared`, the whole PR's; `since`,
+    a segment's or revision's own), and whether each would merge. [] when there's no record or no overlap."""
+    if not (text or "").strip():
+        return []
+    try:
+        rec = overlap_record(text)
+    except Refused as e:
+        return [f"{prefix}**Overlaps open PRs:** not checked: {e}."]
+    if rec["error"]:
+        # Never a credential-like string, from anywhere (D2 rule 3).
+        why = "" if TOKEN.search(rec["error"]) else f" ({literal(rec['error'][:300])})"
+        return [f"{prefix}**Overlaps open PRs:** not checked: the open PRs couldn't be read{why}."]
+    prs = [pr for pr in rec["prs"] if pr.get(key)]
+    partial = (f"; {rec['partial']} open PRs change over 100 files each, and only their first 100 were compared"
+               if rec["partial"] else "")
+    if not prs:
+        if not (partial or rec["truncated"]):
+            return []
+        among = " among the 100 most recently updated open PRs" if rec["truncated"] else " in the files compared"
+        return [f"{prefix}**Overlaps open PRs:** none found{among}{partial}."]
+    lines = [f"{prefix}**Overlaps open PRs** (found by the factory, not the agent"
+             + ("; it read the 100 most recently updated" if rec["truncated"] else "") + partial + "):"]
+    inner = "  " + prefix
+    size = len(lines[0].encode())
+    for i, pr in enumerate(prs[:MAX_OVERLAP_PRS]):
+        title = pr["title"] if len(pr["title"]) <= MAX_OVERLAP_TITLE else pr["title"][:MAX_OVERLAP_TITLE - 1] + "…"
+        title = "(its title isn't shown: it holds a credential-like string)" if TOKEN.search(pr["title"]) \
+            else f'"{literal(title)}"'
+        who = "someone" if TOKEN.search(pr["author"]) else pr["author"] if LOGIN.fullmatch(pr["author"]) \
+            else literal(pr["author"])
+        shared = pr[key]
+        files = ", ".join(overlap_path(f) for f in shared[:MAX_OVERLAP_FILES])
+        if len(shared) > MAX_OVERLAP_FILES:
+            files += f" and {len(shared) - MAX_OVERLAP_FILES} more"
+        if pr["result"] == "conflicts":
+            where = pr.get("conflicts") or []
+            result = "**conflicts**" + (" in " + ", ".join(overlap_path(f) for f in where[:MAX_OVERLAP_FILES]) if where
+                                        else "") + (f" and {len(where) - MAX_OVERLAP_FILES} more"
+                                                    if len(where) > MAX_OVERLAP_FILES else "")
+        else:
+            result = OVERLAP_RESULTS[pr["result"]]
+        draft = " (draft)" if pr["draft"] else ""
+        line = f'{inner}#{pr["number"]}{draft} {title} by {who}: both change {files}; {result}'
+        size += len(line.encode()) + 1
+        if size > MAX_OVERLAP_BYTES:
+            return lines + [f"{inner}and {len(prs) - i} more open PRs change the same files"]
+        lines.append(line)
+    if len(prs) > MAX_OVERLAP_PRS:
+        lines.append(f"{inner}and {len(prs) - MAX_OVERLAP_PRS} more open PRs change the same files")
+    return lines
+
+
+def fit(render, overlaps, cap):
+    """render(overlaps), or, when the overlap list alone takes it past cap bytes, render() with one line in its place:
+    the list is information, and never costs the post (D7 rule 6)."""
+    text = render(list(overlaps))
+    if overlaps and len(text.encode()) > cap:
+        text = render(["- **Overlaps open PRs:** not shown: this post has no room left for the list."])
+    if overlaps and len(text.encode()) > cap:
+        text = render([])
+    return text
+
+
+def read_overlaps():
+    """The overlaps record's text, from the file OVERLAPS names, or ''. A file that can't be read is a line saying so."""
+    path = os.environ.get("OVERLAPS", "")
+    if not path:
+        return ""
+    try:
+        return pathlib.Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return '"unreadable"'
+
+
+def knowledge_lines(label="Knowledge opened"):
+    """The run's knowledge dropdown (knowledge_record.py) for the record the workflow passes in KNOWLEDGE (the agent
+    job's output), counted against this checkout, the default branch's: [] when the workflow passes none. It never
+    refuses: a record that's missing or doesn't check is one "not recorded" line."""
+    if "KNOWLEDGE" not in os.environ:
+        return []
+    try:
+        return knowledge_record.dropdown(os.environ["KNOWLEDGE"], knowledge_record.View("."), label)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return knowledge_record.not_recorded("the record couldn't be rendered")
+
+
+def stopped_marker(result, head, resolve=False):
+    """The head's stop record for a code revision or resolve (unfinished.py stopped), from the workflow's STOPPED_PR and
+    STOPPED_BASE (head-state's for the head the run started from): what work is left at the head it pushed. The more of
+    its own (a finding that starts "Unfinished", a gate stop, or NEXT_GATE: an execution's gate still to pass) and its
+    base's (unfinished.carried: a revision takes the requests a revision before it kept, a resolve none). '' when the workflow names no PR, and for a resolve of a head no record covers (a
+    merge never says a push it didn't make is done)."""
+    pr, base = os.environ.get("STOPPED_PR", ""), os.environ.get("STOPPED_BASE", "")
+    if not pr:
+        return ""
+    if not pr.isdigit() or base not in ("",) + unfinished_records.HEAD_STATES:
+        raise Refused("bad STOPPED_PR or STOPPED_BASE")
+    if resolve and base == "unrecorded":
+        return ""
+    run = int(os.environ.get("GITHUB_RUN_ID") or 0)
+    own = unfinished_records.result_work(result, bool(os.environ.get("NEXT_GATE")))
+    return markers.marker(unfinished_records.STOPPED, unfinished_records.stopped(
+        int(pr), head, run, unfinished_records.carried(own, base, resolve)))
+
+
+def fit_knowledge(render, knowledge):
+    """A body or comment with its knowledge dropdown, or with the one line that stands in for it when the dropdown
+    would take it past MAX_POST, or with neither when that line would too: the record never costs the post."""
+    text = render(knowledge)
+    if knowledge and len(text.encode()) > MAX_POST:
+        text = render(knowledge_record.not_recorded("left out: this post is at its size cap"))
+        if len(text.encode()) > MAX_POST:
+            text = render([])
+    return text
+
+
 def run_stats(stats):
     """Cost, turns and models from the agent job's record of the run, or None."""
     if not isinstance(stats, dict):
@@ -995,6 +1560,45 @@ ARTIFACT_ID = re.compile(r"[0-9]{1,20}")
 # The Browser evidence section's share of a PR body or comment (MAX_POST is the whole): past it, the manifest lines
 # give way to one line pointing at the report, so evidence never costs the run.
 MAX_EVIDENCE = 12_000
+# The dropdown's summary in a PR body, which a later run may rewrite: it names whose record it is.
+BODY_KNOWLEDGE = "Knowledge opened by the run that wrote this"
+
+
+def chapter_lines(rec):
+    """The video's chapters (evidence.py's optional `chapters`: where each caption of the filmed pass first shows), as
+    the lines that go under the video's link, `0:24` and the caption, at most half of MAX_EVIDENCE and the rest left to
+    the report, which also holds any evidence.py couldn't fit in the record (its dropped list then names chapters.json
+    first). [] without any. Raises Refused for chapters evidence.py wouldn't write; their text is agent text, which
+    evidence_record checks with the rest."""
+    if "chapters" not in rec:
+        return []
+    chapters = rec["chapters"]
+    if rec.get("video") is not True or not isinstance(chapters, list) or not 0 < len(chapters) <= 50:
+        raise Refused("the video's chapters aren't evidence.py's")
+    lines, last, more = ["- **The video's chapters,** where each caption first shows:"], 0, 0
+    # The heading and the line that points at the report count too.
+    size = len(lines[0].encode()) + 1 + len("  - And 50 more, in the report.") + 1
+    for c in chapters:
+        if not isinstance(c, dict) or set(c) != {"step", "at_ms", "text"} \
+                or c["step"] is not None and (not isinstance(c["step"], int) or isinstance(c["step"], bool)
+                                              or not 1 <= c["step"] <= 999) \
+                or not isinstance(c["at_ms"], int) or isinstance(c["at_ms"], bool) \
+                or not last <= c["at_ms"] <= 24 * 3600 * 1000 \
+                or not isinstance(c["text"], str) or not 0 < len(c["text"]) <= 300 or not c["text"].strip() \
+                or not c["text"].isprintable():
+            raise Refused("the video's chapters aren't evidence.py's")
+        last = c["at_ms"]
+        m, sec = divmod(last // 1000, 60)
+        line = f"  - `{f'{m // 60}:{m % 60:02}:{sec:02}' if m >= 60 else f'{m}:{sec:02}'}` {literal(c['text'])}"
+        size += len(line.encode()) + 1
+        if more or size > MAX_EVIDENCE // 2:
+            more += 1
+        else:
+            lines.append(line)
+    trimmed = bool(rec["dropped"]) and isinstance(rec["dropped"][0], dict) and rec["dropped"][0].get("file") == "chapters.json"
+    if trimmed:
+        return lines + ["  - And more, in the report."]
+    return lines + ([f"  - And {more} more, in the report."] if more else [])
 
 
 def evidence_record(text):
@@ -1005,7 +1609,7 @@ def evidence_record(text):
     except ValueError:
         raise Refused("the evidence record isn't JSON")
     if not isinstance(rec, dict) or not {"files", "dropped"} <= set(rec) \
-            or set(rec) - {"files", "dropped", "video_in_report", "issue", "run"} \
+            or set(rec) - {"files", "dropped", "video_in_report", "issue", "run", "chapters"} \
             or not all(isinstance(rec.get(k, 0), int) and not isinstance(rec.get(k, 0), bool) for k in ("issue", "run")) \
             or not isinstance(rec.get("video_in_report", False), bool) \
             or not isinstance(rec["files"], list) or not isinstance(rec["dropped"], list) \
@@ -1028,6 +1632,8 @@ def evidence_record(text):
     rec = {**rec, "report": bool(rec["files"]), "video": "webm" in suffixes, "trace": "zip" in suffixes}
     if rec.get("video_in_report") and not rec["video"]:
         raise Refused("the evidence record isn't evidence.py's")
+    chapter_lines(rec)
+    texts += [c["text"] for c in rec.get("chapters", ())]
     for t in texts:
         try:
             t.encode("utf-8")
@@ -1070,6 +1676,7 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
         has = "the video, the screenshots" if inside else "the screenshots"
         lines.append(f"- **From this run, kept 90 days:** {', '.join(links)}. The report has {has} and what each "
                      f"shows.")
+        lines += chapter_lines(rec)
         m = RUN_URL.fullmatch(run_url)
         if archive and m:
             keeps = "the report" + ("" if inside or not rec["video"] else " and the video")
@@ -1091,11 +1698,14 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
     return lines + entries
 
 
-def code_sections(result, stage, paths, exists, flags, focus_error, evidence, user_changes, hygiene, open_findings):
+def code_sections(result, stage, paths, exists, flags, focus_error, evidence, user_changes, hygiene, open_findings,
+                  overlaps=()):
     """A code PR's sections, rendered from the result's brief in the template's fixed order."""
     brief, lines = result["brief"], []
     lines += ["## The problem", "", literal(brief["problem"])]
-    lines += ["", f"## {user_changes}", ""] + (bullets(brief["user_changes"]) or ["Nothing visible."])
+    lines += ["", f"## {user_changes}", ""] + (cards(brief["user_changes"]) or ["Nothing visible."])
+    if brief["under_the_hood"]:
+        lines += ["", "## Under the hood", ""] + cards(brief["under_the_hood"])
     lines += ["", "## What you're approving", ""]
     for i, d in enumerate(brief["decisions"], 1):
         # The renderer supplies "Rather than"; drop the agent's own copy of it.
@@ -1147,12 +1757,13 @@ def code_sections(result, stage, paths, exists, flags, focus_error, evidence, us
         lines.append("- **Where to look:** the files the project's review rules flag (found by the factory, "
                      "not the agent)")
         lines += focus_bullets(flags, "  - ")
+    lines += list(overlaps)
     lines += bullets(brief["review_focus"])
     lines += hygiene + open_findings
-    lines += ["", "## How it was verified", ""] + bullets(brief["verification"])
+    lines += ["", "## How it was verified", ""] + verification_lines(brief["verification"])
     if evidence:
         lines += ["", "### Browser evidence", ""] + list(evidence)
-    lines += ["", "## How it works", "", literal(brief["how_it_works"])]
+    lines += ["", "## How it works", "", literal(brief["how_it_works"])] + where_it_fits(brief["where_it_fits"])
     lines += ["", "## Learn the change", "", "**Files, in reading order**", ""]
     for f in brief["files"]:
         path = f["path"]
@@ -1168,7 +1779,7 @@ def code_sections(result, stage, paths, exists, flags, focus_error, evidence, us
 
 def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists=None, present=None, plan_gates=None,
             flags=(), focus_error="", release=None, evidence=(), user_changes=USER_CHANGES_HEADING, revisable=None,
-            parts=None, document=None, moved=None):
+            parts=None, document=None, moved=None, head="", overlaps=(), knowledge=()):
     """The PR description. A code PR's is rendered from the result's brief, in the template's fixed order; a document
     PR's is the committed document's own (`document`, published_document(): a plan's or spec's Approval Brief, a split
     record), with the factory's lines around it. `parts` is a split's, from its split record. `exists` says whether a
@@ -1177,7 +1788,12 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     `flags` is focus_flags() over the whole PR; `focus_error` says why the rules didn't load. `user_changes`
     is the heading over brief.user_changes (read_user_changes_heading()). `revisable` says whether
     factory-revise-trigger acts on this PR, which the footer tells CD: every stage's but a split's, by default.
-    `moved` is (the base the agent worked on, the one its commits were replayed onto), when they were."""
+    `moved` is (the base the agent worked on, the one its commits were replayed onto), when they were. `head` is the
+    commit a code PR's body describes: its machine-readable copy of the brief (factory-brief, for the app) carries it,
+    and is left out, with a line in the record saying so, when it would push the body past MAX_POST (markers.fit).
+    `overlaps` is overlap_lines() over the whole PR: a code PR lists them under Review focus. `knowledge` is the
+    knowledge dropdown of the run that wrote this body (knowledge_lines()), after the agent record;
+    the copy goes before it does when the body is at its size cap."""
     present = paths if present is None else present
     exists = exists or (lambda path: pathlib.Path(path).exists())
     code = stage in CODE_STAGES
@@ -1233,8 +1849,11 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
         lines += ["", f"Refs #{issue}"]
         words = len(document.split())
     else:
+        # The walkthrough opens with the whole change in one paragraph, after the status lines.
+        if result["brief"]["summary"].strip():
+            lines += [literal(result["brief"]["summary"]), ""]
         lines += code_sections(result, stage, paths, exists, flags, focus_error, evidence, user_changes, hygiene,
-                               open_findings)
+                               open_findings, overlaps)
         lines += ["", f"Fixes #{issue}"]
         words = brief_words(result["brief"])
 
@@ -1257,6 +1876,7 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     if moved:
         record.append(f"- **Moved onto a newer base:** the agent worked on `{moved[0][:12]}`; its commits were replayed "
                       f"onto `{moved[1][:12]}`, the default branch's tip, because a workflow changed there during the run")
+    listed = len(record)
     if minor:
         record += ["", "**Open minor findings**", ""]
         record += [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
@@ -1269,9 +1889,26 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     footer = ("To have it revise this PR, submit a review that requests changes, or comment and add the "
               "`factory:revise` label." if revisable else
               "It doesn't revise this PR: push fixes yourself or close it.")
-    lines += ["", "<details><summary>Agent record</summary>", ""] + record + ["", "</details>",
-              "", f"<sub>Opened by the factory, which never merges. {footer}</sub>"]
-    return "\n".join(lines) + "\n"
+    footer = f"<sub>Opened by the factory, which never merges. {footer}</sub>"
+    dropdown = [""] + list(knowledge) if knowledge else []
+
+    def build(copy, tried=False):
+        # After the record and the knowledge dropdown, the copy, just above the footer, which stays last.
+        left_out = [copy_left_out("description")] if tried and not copy else []
+        return "\n".join(lines + ["", "<details><summary>Agent record</summary>", ""] + record[:listed] + left_out
+                         + record[listed:] + ["", "</details>"] + dropdown + [""] + ([copy, ""] if copy else [])
+                         + [footer]) + "\n"
+    if code and re.fullmatch(r"[0-9a-f]{40}", head):
+        # A move onto a newer base replays the commits without checking them again: the copy names where they ran.
+        # When the project's review rules rate the risk above the agent, the copy says so, as the Risk line does.
+        raised, risk = focus_tier(flags), result["brief"]["risk"]["tier"]
+        rules = sorted({rule["name"] for rule, hits in flags if rule["tier"] == raised and any(not n for _, n in hits)})
+        copy = {"v": 1, "head": head, **({"moved_from": moved[0]} if moved else {}),
+                **({"risk": {"tier": raised, "by": rules}} if raised and TIERS.index(raised) > TIERS.index(risk)
+                   else {}),
+                "brief": result["brief"]}
+        return with_copy(build, copy_line("brief", copy))
+    return build(None)
 
 
 def main():
@@ -1291,7 +1928,17 @@ def main():
         if stage in DOC_STAGES:
             # The ID the plan job reserved on the issue: the job knows it, so the agent doesn't return it.
             result = {**result, "deliverable": os.environ.get("DELIVERABLE", "")}
-        if stage == "revise":
+        # A resolve (process/factory.md § Resolving conflicts): the default branch's commit the job merged in. Only a
+        # revise stage merges, and a resolve-only run (no REVISION) answers no request.
+        merged = os.environ.get("MERGED", "")
+        if merged and (not re.fullmatch(r"[0-9a-f]{40}", merged) or stage != "revise"):
+            raise Refused("bad MERGED SHA, or a stage that doesn't merge")
+        resolve_only = bool(merged) and not os.environ.get("REVISION")
+        if resolve_only:
+            check_resolve_result(result)
+        elif stage == "revise":
+            # A revision that merged first (MERGED with a REVISION): CD's requests, and the resolution's notes, which the
+            # notes' check below holds to git's conflicted files.
             check_revise_result(result, os.environ.get("PLAN", ""), os.environ.get("NEXT_GATE", ""))
         else:
             check_result(result, stage)
@@ -1301,7 +1948,7 @@ def main():
                 rules = read_focus_rules()
             except (Refused, OSError, ValueError) as e:
                 focus_error = str(e)
-        head, paths = check_commits(bundle, base, DOC_STAGE_PATHS if stage in DOC_STAGES else None)
+        head, paths = check_commits(bundle, base, DOC_STAGE_PATHS if stage in DOC_STAGES else None, merged or None)
         parts, document = None, None
         if stage == "split":
             parts = check_split_docs(result, lambda path: git("show", f"{head}:{path}"))
@@ -1326,23 +1973,75 @@ def main():
         evidence = evidence_lines(os.environ.get("EVIDENCE_MANIFEST", ""),
                                   {k: os.environ.get(f"EVIDENCE_{k.upper()}", "") for k in ("report", "video", "trace")},
                                   run_url, issue, evidence_archive()) if stage in CODE_STAGES + ("revise",) else []
-        if stage == "revise":
+        if resolve_only:
+            default_branch = os.environ.get("DEFAULT_BRANCH", "")
+            if not DEFAULT_BRANCH_NAME.fullmatch(default_branch):
+                raise Refused("no default branch name (DEFAULT_BRANCH)")
+            auto, conflicted = auto_merge(base, merged)
+            check_resolve_notes(result, conflicted)
+            merge = git("rev-list", "--min-parents=2", head, f"^{base}", f"^{merged}").split()[0]
+            # Where to look and the knowledge record, from git's own merge: what the resolution and its fixes changed.
+            flags = focus_flags(rules, auto, head)
+            stopped = stopped_marker(result, head, resolve=True)
+            body = fit_knowledge(lambda k: resolve_comment(result, run_url, paths, merge, merged, conflicted,
+                                                           default_branch, stats, flags, focus_error, evidence,
+                                                           pr_head=base, knowledge=k, stopped=stopped),
+                                 knowledge_lines())
+        elif stage == "revise":
             revision, limit = int(os.environ["REVISION"]), int(os.environ["REVISION_LIMIT"])
             # Past the limit still runs (CD, 2026-12-13): only a revision below 1 is wrong.
             if revision < 1 or limit < 1:
                 raise Refused(f"revision {revision} of {limit} isn't a revision")
-            body = revise_comment(result, revision, limit, run_url, paths, stats, focus_flags(rules, base, head),
-                                  focus_error, evidence)
+            resolution, start = None, base
+            if merged:
+                # Merged first: its comment says what the resolution chose before CD's requests, and its own changes are
+                # counted from git's own merge, never the default branch's.
+                default_branch = os.environ.get("DEFAULT_BRANCH", "")
+                if not DEFAULT_BRANCH_NAME.fullmatch(default_branch):
+                    raise Refused("no default branch name (DEFAULT_BRANCH)")
+                start, conflicted = auto_merge(base, merged)
+                check_resolve_notes(result, conflicted)
+                resolution = {"merge": git("rev-list", "--min-parents=2", head, f"^{base}", f"^{merged}").split()[0],
+                              "merged": merged, "conflicted": conflicted, "default_branch": default_branch,
+                              "pr_head": base}
+            elif result.get("resolve"):
+                raise Refused("only a run that merged the default branch lists what its resolutions kept")
+            skipped = os.environ.get("MERGE_SKIPPED", "")
+            if skipped and skipped not in MERGE_SKIPPED:
+                raise Refused("bad MERGE_SKIPPED")
+            # A revision that merged the default branch first did its own work on the merge: that's where the next
+            # revision reviews its changes from, never the default branch's the merge brought in.
+            flags, ledger, stopped = (focus_flags(rules, start, head),
+                                      revision_ledger(result, resolution["merge"] if resolution else base),
+                                      stopped_marker(result, head))
+            # The optional parts never cost the post: the verification's copy gives way first (markers.fit), then the
+            # knowledge dropdown, then the overlap list.
+            body = fit(lambda o: fit_knowledge(lambda k: revise_comment(result, revision, limit, run_url, paths, stats,
+                                                                        flags, focus_error, evidence, ledger=ledger,
+                                                                        head=head, overlaps=o, knowledge=k,
+                                                                        resolution=resolution, skipped=skipped,
+                                                                        stopped=stopped),
+                                               knowledge_lines()),
+                       overlap_lines(read_overlaps(), "since"), MAX_POST)
         else:
             # Changed paths that exist at the head: a move is one file, at its new path.
             present = git_names(git("diff", "--name-only", "-z", "-M", "--diff-filter=d", base, head, binary=True))
             # Where to look covers the whole PR: from where it leaves the checkout (the default branch). For a
             # continued execution <base> is the PR's head before this segment, so base..head would miss the rest.
-            start = git("merge-base", "HEAD", head).strip() if rules else base
-            body = pr_body(result, issue, run_url, paths, stage, stats, present=present, plan_gates=plan_gates,
-                           flags=focus_flags(rules, start, head), focus_error=focus_error, release=release,
-                           evidence=evidence, user_changes=publish_user_changes_heading(),
-                           parts=parts, document=document, moved=(moved_from, base) if moved_from else None)
+            whole = git("merge-base", "HEAD", head).strip()
+            start = whole if rules else base
+            flags, user_changes = focus_flags(rules, start, head), publish_user_changes_heading()
+            # The optional parts never cost the post: the brief's copy gives way first (markers.fit), then the
+            # knowledge dropdown, then the overlap list.
+            body = fit(lambda o: fit_knowledge(lambda k: pr_body(result, issue, run_url, paths, stage, stats,
+                                                                 present=present, plan_gates=plan_gates, flags=flags,
+                                                                 focus_error=focus_error, release=release,
+                                                                 evidence=evidence, user_changes=user_changes,
+                                                                 parts=parts, document=document,
+                                                                 moved=(moved_from, base) if moved_from else None,
+                                                                 head=head, overlaps=o, knowledge=k),
+                                               knowledge_lines(BODY_KNOWLEDGE)),
+                       overlap_lines(read_overlaps()) if stage in CODE_STAGES else [], MAX_POST)
             # A continued execution's body is rewritten only when it's done, so its gate stop's comment lists
             # what this segment changed.
             if focus_error and stage in CODE_STAGES:
@@ -1352,6 +2051,11 @@ def main():
                     "- Nothing this segment changed matches the project's review rules."]
             else:
                 segment = []
+            # A continued execution's stop also lists the open PRs this segment's own files overlap (D7 rule 5).
+            if whole != base and stage in CODE_STAGES:
+                listed = segment
+                segment = fit(lambda lines: "\n".join(listed + lines), overlap_lines(read_overlaps(), "since"),
+                              MAX_POST // 2).split("\n")
             size = len("\n".join(segment).encode())
             if size > MAX_POST // 2:
                 raise Refused(f"this segment's Where to look is {size} bytes (cap {MAX_POST // 2})")

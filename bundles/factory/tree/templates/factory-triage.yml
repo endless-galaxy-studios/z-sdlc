@@ -17,6 +17,10 @@ on:
         type: choice
         options: [%{models.triage.options}]
         default: %{models.triage.default}
+      claim:
+        description: The reply handler's claim, when CD's reply restarted this (factory-resume, factory-release); its replies are CD's answer, wherever CD posted them
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -27,6 +31,9 @@ concurrency:
 env:
   ISSUE_NUMBER: ${{ inputs.issue_number }}
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  # The reply handler's claim that restarted this stage, when CD's reply did: its replies are CD's answer, from the issue
+  # or a PR, and this stop's picks come from them alone (agent_job.sh issue-context; process/factory.md D1 rule 7).
+  REPLY_CLAIM: ${{ inputs.claim }}
 
 jobs:
   # Every start is a dispatch, and comes here first, never on an agent runner: CD's label goes through
@@ -40,8 +47,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # Only the fallback, if the App token can't be made.
-      issues: write
+      # Reads alone: the held marker is the App's (its token), never the job's.
+      issues: read
     outputs:
       go: ${{ steps.start.outputs.go }}
     steps:
@@ -77,7 +84,9 @@ jobs:
       - name: Start or hold
         id: start
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          # The held marker is read only from the App's comments (halt.py, reply_state.py): the App's token, never a
+          # fallback, or the run would be held where nothing reads it.
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           HALTED: ${{ steps.halt.outputs.halted }}
           RUN_ID: ${{ github.run_id }}
@@ -86,6 +95,7 @@ jobs:
           if [ -z "$HALTED" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
+            [ -n "$GH_TOKEN" ] || { echo "::error::the App's token couldn't be made, so this run can't be held where the lift reads it"; exit 1; }
             python3 -I .github/factory/halt.py hold "$ISSUE_NUMBER" factory-triage.yml "$ISSUE_NUMBER" "$RUN_ID"
             echo "go=false" >> "$GITHUB_OUTPUT"
             echo "Held: #$ISSUE_NUMBER is under $HALTED." >> "$GITHUB_STEP_SUMMARY"
@@ -96,13 +106,17 @@ jobs:
     needs: start
     if: >-
       !cancelled() && needs.start.outputs.go == 'true'
-    runs-on: [self-hosted, %{runners.strict}]
+    # The general tier: a light job (no Bash, no environment or services, under 45 minutes) on runners apart from
+    # strict's, so triage never waits behind an implement or revise run.
+    runs-on: [self-hosted, %{runners.general}]
     # Backstop only (room for an image re-pull); the Triage step's own timeout is the real bound.
     timeout-minutes: 40
     # Read-only: the agent job can read the repo and the issue, and write nothing.
     permissions:
       contents: read
       issues: read
+      # The open PRs, for the snapshot of what else is in flight (open_work.py, D7).
+      pull-requests: read
       packages: read
     container:
       # Pinned by digest; bump together with a factory-smoke re-run.
@@ -112,6 +126,8 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     outputs:
       result: ${{ steps.claude.outputs.structured_output }}
+      # Whether the issue context and the open PRs were read, for the failure comment.
+      prepared: ${{ steps.context.outcome }}
     env:
       # A headless run ends with the orchestrator's turn: agents run in the foreground.
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
@@ -135,11 +151,13 @@ jobs:
         shell: bash
         run: git remote remove origin
 
-      # The agent gets the issue as a file, so it needs no GitHub access of its own.
+      # The agent gets the issue, and what else is in flight, as files, so it needs no GitHub access of its own.
       - name: Fetch issue context
+        id: context
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           # The checkout's own helpers, before and after the agent: it has no tool that writes the workspace
@@ -148,20 +166,27 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/.factory"
           gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
             --json number,title,body,author,labels,state,url > "$RUNNER_TEMP/issue.json"
-          # Each comment with its ID and whether it's CD's (people.py), never author_association.
-          .github/factory/agent_job.sh issue-comments > "$RUNNER_TEMP/issue-comments.json"
+          # Each comment with its ID and whether it's CD's (people.py), never author_association; and the question
+          # the factory is waiting on, with CD's picks of its options since (questions.py context).
+          .github/factory/agent_job.sh issue-comments "$RUNNER_TEMP/asked.json" > "$RUNNER_TEMP/issue-comments.json"
           gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 100 \
-            --json number,title,labels > "$RUNNER_TEMP/open.json"
+            --json number,title,labels,body > "$RUNNER_TEMP/open.json"
           jq -n --slurpfile i "$RUNNER_TEMP/issue.json" --slurpfile o "$RUNNER_TEMP/open.json" \
-                --slurpfile c "$RUNNER_TEMP/issue-comments.json" '
+                --slurpfile c "$RUNNER_TEMP/issue-comments.json" --slurpfile a "$RUNNER_TEMP/asked.json" '
             ($i[0]) as $x | {
               repo: env.GITHUB_REPOSITORY,
               issue: {number: $x.number, title: $x.title, body: $x.body, author: $x.author.login,
                       labels: [$x.labels[].name], state: $x.state, url: $x.url},
               comments: $c[0],
+              questions: $a[0].questions,
+              answers: $a[0].answers,
               related_open_issues: [$o[0][] | select(.number != $x.number)
-                                    | {number, title, labels: [.labels[].name]}]
-            }' > "$GITHUB_WORKSPACE/.factory/issue-context.json"
+                                    | {number, title, labels: [.labels[].name],
+                                       body: ((.body // "") | if length > 600 then .[0:600] + "…" else . end)}]
+            } + ($a[0] | with_entries(select(.key == "claimed" or .key == "accepted_unread" or .key == "earlier" or .key == "earlier_unread")))' > "$GITHUB_WORKSPACE/.factory/issue-context.json"
+          # The open PRs into the default branch and the issues the factory is working on (D7), as
+          # .factory/open-work.json beside the context: triage judges a duplicate or a collision with an open PR too.
+          .github/factory/agent_job.sh open-work
           .github/factory/agent_job.sh schema triage
           {
             echo "FACTORY_ISSUE_CONTEXT=$GITHUB_WORKSPACE/.factory/issue-context.json"
@@ -246,6 +271,11 @@ jobs:
       actions: write
       # Checks out the posting checks (report.sh), from the default branch.
       contents: read
+      # Whether the issue's own spec, plan or split PR is already open (open_work.py planning).
+      pull-requests: read
+    outputs:
+      # What was withheld because the open PRs couldn't be read (reproduce, implement), for the failure report.
+      withheld: ${{ steps.apply.outputs.withheld }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,14 +295,14 @@ jobs:
               ($s == "ready-for-dispatch" and $t == "direct") or
               ($s == "ready-to-plan" and ($t == "lite" or $t == "full")) or
               (($s == "needs-input" or $s == "wait") and $t == null))
-            and ((.questions | length) as $n |
-              if .state == "needs-input" then $n >= 1 else $n == 0 end)
             and (if .state != "ready-to-plan" then .advisor == "none" else true end)
             and (if .state == "ready-for-dispatch" then
                    .estimate == {"validity":"high","correctness":"high","effort":"light"}
                  else true end)
             and (if .needs_repro then .state == "ready-to-plan" else true end)
           ' result.json > /dev/null || { echo "::error::triage result breaks the output rules"; jq . result.json; exit 1; }
+          # Its questions: 1 to 3 with needs-input and none otherwise, and each one's options (questions.py).
+          python3 -I .github/factory/questions.py check triage result.json
           # The skill's sentinel for "could not triage" (it must still return schema-valid JSON).
           if jq -e '.comment | startswith("**Triage blocked:**")' result.json > /dev/null; then
             echo "::error::triage reported it was blocked: $(jq -r '.comment' result.json | head -c 300)"; exit 1
@@ -292,6 +322,8 @@ jobs:
         id: apply
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The open PRs, which the App's issues-only token can't read.
+          READ_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RESULT: ${{ needs.triage.outputs.result }}
         run: |
@@ -310,32 +342,74 @@ jobs:
           gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER" > issue.json
           held=$(jq -r '.user.id == %{app.user_id} and ((.body // "") | test("<!-- factory-follow-up: \\{[^<>]*\\} -->"))' issue.json)
           source_pr=$(jq -r '(.body // "") | capture("<!-- factory-follow-up: (?<m>\\{[^<>]*\\}) -->").m | fromjson | .pr // empty' issue.json 2> /dev/null || true)
-          {
-            # The marker block opens the comment (stage marker first); see README § Stage contract.
-            if [ "$state" = needs-input ]; then echo "<!-- factory-stage: triage -->"; fi
-            echo "<!-- factory-triage: $(jq -c '{state, tier, advisor}' result.json) -->"
-            # Agent text can't add markers (report.jq; triage names related issues, so only unmarked).
-            q '.comment | unmark'
-            if [ "$state" = ready-to-plan ]; then
-              printf '\n**Planning advisor:** %s. %s\n' "$advisor" "$(q '.advisor_reason | unmark')"
-              printf '_Add or remove `factory:advisor` before a plan run to override._\n'
+          # No work twice (CD, 2026-12-15): a ready-to-plan issue whose own spec, plan or split PR is still open, waiting
+          # for CD's approval (a re-triage), isn't planned again. The issue keeps the state that PR gives it (no state
+          # label), the comment says so and what ends the wait, and the next stage doesn't start. A read that fails
+          # starts the plan run as before (its claim job checks again, and fails on a read it can't make); a
+          # reproduction, which no such check precedes, doesn't start. The same for a ready-for-dispatch issue whose
+          # own code PR is open: implementation doesn't start again, and the issue keeps that PR's state
+          # (report.sh pr-labels). There a read that fails withholds the decision too: its labels would replace the
+          # PR's state (factory:review-capped, factory:gate), which implement's start can't put back.
+          open_pr="" open_kind="" open_ways=""
+          if [ "$state" = ready-to-plan ] || [ "$state" = ready-for-dispatch ]; then
+            what=$([ "$state" = ready-to-plan ] && echo planning || echo code)
+            if found=$(GH_TOKEN="$READ_TOKEN" python3 -I .github/factory/open_work.py "$what" "$ISSUE_NUMBER"); then
+              if [ "$found" != none ]; then
+                { read -r open_pr open_kind; read -r open_ways; } <<< "$found"; repro=false
+              fi
+            elif [ "$repro" = true ]; then
+              # Reproduction would start before any plan run's check, so it waits for a read that works.
+              echo "::error::whether #$ISSUE_NUMBER's plan is already open isn't known, so reproduction doesn't start"
+              echo "withheld=reproduce" >> "$GITHUB_OUTPUT"; exit 1
+            elif [ "$what" = code ]; then
+              echo "::error::whether #$ISSUE_NUMBER's code PR is already open isn't known, so the decision isn't applied"
+              echo "withheld=implement" >> "$GITHUB_OUTPUT"; exit 1
+            else
+              echo "::warning::whether #$ISSUE_NUMBER's plan is already open isn't known: the plan run checks again"
             fi
-            if [ "$repro" = true ]; then
-              printf '\n**Reproduce first:** the code alone did not confirm this bug, so the factory reproduces it in a real browser before planning, and posts the failing spec here.\n'
-            elif [ "$flagged" = true ]; then
-              printf '\n**Unconfirmed:** the code alone did not confirm this bug, and this project has no reproduce step, so planning starts from the report.\n'
-            fi
-            if [ "$held" = true ] && { [ "$state" = ready-for-dispatch ] || [ "$state" = ready-to-plan ]; }; then
-              printf '\n**Held for you:** this is a follow-up the factory filed%s. Add `factory:go` to start the next stage.\n' \
-                "${source_pr:+ from PR #$source_pr}"
-            fi
-            if [ "$state" = needs-input ]; then
-              printf '\n### Questions\n\n'
-              q '.questions | to_entries[] | "\(.key + 1). \(.value | unmark | gsub("\n"; "\n   "))"'
-              printf '\n_Reply on this issue to restart triage._\n'
-            fi
-            printf '\n<sub>factory triage · [run](%s)</sub>\n' "$RUN_URL"
-          } > comment.md
+          fi
+          if [ "$state" = needs-input ]; then
+            # The marker block opens the comment: the stage marker, the decision, then the questions' marker, which
+            # questions.py adds with the questions themselves (each option with its code); see README § Stage
+            # contract. Agent text can't add markers or mention anyone (report.jq; triage names related issues and PRs,
+            # so its #refs stay).
+            { echo "<!-- factory-stage: triage -->"; echo "<!-- factory-triage: $(jq -c '{state, tier, advisor}' result.json) -->"; } > head.txt
+            q '.comment | unmark | unmention' > lead.md
+            python3 -I .github/factory/questions.py render triage result.json lead.md comment.md --head head.txt --run-url "$RUN_URL"
+          else
+            {
+              # The marker block opens the comment; see README § Stage contract.
+              echo "<!-- factory-triage: $(jq -c '{state, tier, advisor}' result.json) -->"
+              # Agent text can't add markers or mention anyone (report.jq; triage names related issues and PRs, so
+              # its #refs stay).
+              q '.comment | unmark | unmention'
+              if [ "$state" = ready-to-plan ]; then
+                printf '\n**Planning advisor:** %s. %s\n' "$advisor" "$(q '.advisor_reason | unmark | unmention')"
+                printf '_Add or remove `factory:advisor` before a plan run to override._\n'
+              fi
+              if [ "$repro" = true ]; then
+                printf '\n**Reproduce first:** the code alone did not confirm this bug, so the factory reproduces it in a real browser before planning, and posts the failing spec here.\n'
+              elif [ "$flagged" = true ] && [ -z "$open_pr" ]; then
+                printf '\n**Unconfirmed:** the code alone did not confirm this bug, and this project has no reproduce step, so planning starts from the report.\n'
+              fi
+              # Nothing waits in silence (CD, 2026-12-15): the comment says what would change the decision; this says
+              # what starts the factory again once it has.
+              if [ "$state" = wait ]; then
+                printf '\n**What ends the wait:** reply that the factory should go on, and it triages this again; or add `factory:triage`.\n'
+              fi
+              if [ "$open_kind" = impl ]; then
+                printf '\n**Already open:** this issue'"'"'s code PR is open in #%s, so the factory doesn'"'"'t start implementation again. **What ends the wait:** %s\n' \
+                  "$open_pr" "$open_ways"
+              elif [ -n "$open_pr" ]; then
+                printf '\n**Already open:** this issue'"'"'s %s is waiting for your approval in #%s, so the factory doesn'"'"'t plan it again. **What ends the wait:** %s\n' \
+                  "$open_kind" "$open_pr" "$open_ways"
+              elif [ "$held" = true ] && { [ "$state" = ready-for-dispatch ] || [ "$state" = ready-to-plan ]; }; then
+                printf '\n**Held for you:** this is a follow-up the factory filed%s. Add `factory:go` to start the next stage.\n' \
+                  "${source_pr:+ from PR #$source_pr}"
+              fi
+              printf '\n<sub>factory triage · [run](%s)</sub>\n' "$RUN_URL"
+            } > comment.md
+          fi
 
           # Comment first: a needs-input label must never exist without its stage marker.
           gh issue comment "$ISSUE_NUMBER" -F comment.md
@@ -343,7 +417,13 @@ jobs:
           # (including review-capped/escalated: only CD starts triage). factory:advisor is a property,
           # not a state: it follows this run's advisor decision. factory:follow-up and factory:go are
           # properties too, and stay.
-          .github/factory/report.sh labels "factory:$state" "$advisor"
+          if [ "$open_kind" = impl ]; then
+            # The open code PR's state stays (factory:review-capped, factory:gate): only CD's start and what it moved
+            # past go.
+            .github/factory/report.sh pr-labels
+          else
+            .github/factory/report.sh labels "$([ -n "$open_pr" ] || echo "factory:$state")" "$advisor"
+          fi
           # factory:needs-repro follows this run's decision, like factory:advisor. A project that hasn't re-run
           # bootstrap.py --apply has no such label yet: warn, and still start the step.
           if [ "$repro" = true ]; then
@@ -352,10 +432,11 @@ jobs:
           else
             gh issue edit "$ISSUE_NUMBER" --remove-label factory:needs-repro > /dev/null 2>&1 || true
           fi
-          echo "Triage #$ISSUE_NUMBER: factory:$state (tier $(jq -r '.tier' result.json), advisor $advisor)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Triage #$ISSUE_NUMBER: factory:$state (tier $(jq -r '.tier' result.json), advisor $advisor)${open_pr:+; its $open_kind PR is open in #$open_pr, so no stage starts}" >> "$GITHUB_STEP_SUMMARY"
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "held=$held" >> "$GITHUB_OUTPUT"
           echo "repro=$repro" >> "$GITHUB_OUTPUT"
+          echo "open=$open_pr" >> "$GITHUB_OUTPUT"
 
       # F6: ready-for-dispatch runs on to a draft PR; ready-to-plan to a plan PR (lite) or a spec PR
       # (full; factory-plan picks the mode). Stage workflows ignore labels set by a bot, so dispatch
@@ -363,7 +444,7 @@ jobs:
       # (same per-issue concurrency group). A held follow-up waits for factory:go.
       - name: Start the next stage
         if: >-
-          steps.apply.outputs.held != 'true' &&
+          steps.apply.outputs.held != 'true' && steps.apply.outputs.open == '' &&
           (steps.apply.outputs.state == 'ready-for-dispatch' || steps.apply.outputs.state == 'ready-to-plan')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -378,7 +459,7 @@ jobs:
           extra=()
           # Reproduce first: the implement workflow's reproduce mode, which starts the plan when it's done.
           if [ "$REPRO" = true ]; then workflow=factory-implement.yml; extra=(-f reproduce=true); fi
-          if gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER" "${extra[@]}"; then
+          if gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER" -f continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" "${extra[@]}"; then
             echo "Started $workflow for #$ISSUE_NUMBER" >> "$GITHUB_STEP_SUMMARY"
           else
             GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE_NUMBER" --body "Factory triage could not start the next stage ([run]($RUN_URL)). Dispatch \`$workflow\` for this issue by hand."
@@ -410,13 +491,45 @@ jobs:
           GH_REPO: ${{ github.repository }}
           START: ${{ needs.start.result }}
           TRIAGE: ${{ needs.triage.result }}
+          PREPARED: ${{ needs.triage.outputs.prepared }}
           APPLY: ${{ needs.apply.result }}
+          WITHHELD: ${{ needs.apply.outputs.withheld }}
         run: |
           if [ "$START" = failure ]; then
             why="The start check failed: whether the issue is under \`factory:stop\` or \`factory:pause\` couldn't be read, or holding the run failed. Nothing ran; the run page says which."
+          elif [ "$TRIAGE" = failure ] && [ "$PREPARED" = failure ]; then
+            why="Reading the issue, its comments or the open PRs failed before the agent started; the run page says which."
+          elif [ "$WITHHELD" = reproduce ]; then
+            why="Triage decided the issue needs a plan, reproduced first, but whether its plan is already open couldn't be read (the open PRs), so neither its decision nor the reproduction went ahead. Re-run the workflow."
+          elif [ "$WITHHELD" = implement ]; then
+            why="Triage decided the issue is ready for implementation, but whether its code PR is already open couldn't be read (the open PRs), so neither its decision nor implementation went ahead, and the issue's labels are as they were. Re-run the workflow."
           elif [ "$TRIAGE" = failure ]; then
             why="The triage agent failed: it may have run out of plan usage, hit its time or turn limit, or returned no result."
           else
             why="The triage result could not be applied: it broke the output rules, or a label or comment call failed."
           fi
           gh issue comment "$ISSUE_NUMBER" --body "Factory triage failed ([run]($RUN_URL)). $why Check the labels, then use **Re-run all jobs** on the run page."
+
+  drain:
+    # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
+    # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
+    # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
+    needs: [start, triage, apply, report-failure]
+    if: always() && needs.start.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A failed dispatch never fails the stage's run (a lift re-runs a paused run that failed): the hourly sweep
+      # hands the replies over instead.
+      - name: Hand CD's waiting replies to the reply handler
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ITEM: ${{ inputs.issue_number }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          gh workflow run factory-reply.yml --ref "$DEFAULT_BRANCH" -f item="$ITEM" -f source=drain -f finished_run="$RUN_ID"

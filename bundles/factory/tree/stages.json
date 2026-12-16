@@ -1,5 +1,5 @@
 {
-  "_about": "The factory's stages, one entry per workflow (stages.py reads it; tests/test_stages.py holds the templates to it). A stage's runs are found by their titles, its template's run-name (stages.py), whose item number says whether #<n> is an issue or a PR. markers: the factory-stage markers resume restarts with this workflow, each with the label that shows it in flight and its dispatch inputs (from: the marker's key, whole-matched against pattern; value: a fixed one). metrics: the stage names its agent jobs record (run_metrics.py's STAGES, held to these by a test). agent_jobs: the jobs that run its agent; once one has finished, the run is publishing, and a halt lets it finish (halt.py). pause_jobs: those of its agent jobs that stop at their next step under factory:pause, keeping their work (an unfinished-work record, unfinished.py); under a pause, any other agent job that has started finishes, and one that hasn't is cancelled and held.",
+  "_about": "The factory's stages, one entry per workflow (stages.py reads it; tests/test_stages.py holds the templates to it). A stage's runs are found by their titles, its template's run-name (stages.py), whose item number says whether #<n> is an issue or a PR. markers: the factory-stage markers resume restarts with this workflow, each with the label that shows it in flight and its dispatch inputs (from: the marker's key, whole-matched against pattern; value: a fixed one). metrics: the stage names its agent jobs record (run_metrics.py's STAGES, held to these by a test). The reply handler is listed for its classifier's record only: its run-name gives no item a halt could match, so a halt never cancels it. agent_jobs: the jobs that run its agent; once one has finished, the run is publishing, and a halt lets it finish (halt.py). pause_jobs: those of its agent jobs that stop at their next step under factory:pause, keeping their work (an unfinished-work record, unfinished.py); under a pause, any other agent job that has started finishes, and one that hasn't is cancelled and held.",
   "workflows": {
     "factory-triage.yml": {
       "markers": {
@@ -51,6 +51,9 @@
     "factory-release.yml": {},
     "factory-improve.yml": {
       "metrics": ["improve"]
+    },
+    "factory-reply.yml": {
+      "metrics": ["reply"]
     }
   }
 }

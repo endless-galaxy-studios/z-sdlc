@@ -6,7 +6,8 @@
 # and reports the run's cost. The bash-sandbox job proves sandboxed agent Bash is credential-free
 # (required before any stage gets Bash), and the planning-sandbox job proves it on the planning tier, in
 # the planning stages' job setup. The lost-session job proves an agent step killed at its time limit still
-# leaves its session for session_log.sh. The mcp-services job proves an MCP service's credential reaches its
+# leaves its session for session_log.sh. The knowledge-record job proves the knowledge record finds a subagent's read
+# of a knowledge file, from the execution file and from the session files. The mcp-services job proves an MCP service's credential reaches its
 # server and never the sandbox, and that a tool off the entry's list is refused, for a planning and an
 # execution entry (when services.json lists an MCP service, or dispatched with mcp_probe). The browser-host
 # job proves the browser route from inside the implement stage's sandbox (when factory.json names a browser
@@ -1365,6 +1366,115 @@ jobs:
           grep -q '^why=stopped at the 2-minute limit' <<< "$out" || { echo "::error::the reason doesn't name the time limit"; exit 1; }
           grep -rqF 'sleep 300' "$RUNNER_TEMP/session-log" || { echo "::error::the kept session lacks the agent's Bash call"; exit 1; }
           echo "| Session kept after a killed step | $(find "$RUNNER_TEMP/session-log" -name '*.jsonl' | wc -l) file(s); $(sed -n 's/^why=//p' <<< "$out") |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the agent's repository
+        if: always()
+        shell: bash
+        run: rm -rf "$GITHUB_WORKSPACE/.git"
+
+  # The knowledge record (knowledge_record.py) on this runtime: the agent dispatches two subagents that each read the
+  # probe's knowledge file, the second with a name. The record must find the unnamed one's read, under its type, from
+  # the execution file and from the session files alike (a run that ends with no result has only those). The session
+  # files' meta keys are reported, not asserted, so a named dispatch's shape on this runtime is on the run page.
+  knowledge-record:
+    runs-on: [self-hosted, %{runners.strict}]
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 15
+    container:
+      image: %{image.repository}@%{image.digest}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: >-
+        --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
+        --security-opt systempaths=unconfined
+    env:
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      CHECKS: /__w/_temp/factory-checks
+    steps:
+      - name: Clean workspace
+        shell: bash
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # The action would write the job token into origin's URL, where the agent can read it.
+      - name: Remove the git remote
+        shell: bash
+        run: git remote remove origin
+
+      # A knowledge file of the probe's own, whatever the project's knowledge holds, frozen with the rest.
+      - name: Write the probe's knowledge file; freeze the record
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d ops/sdlc/knowledge/factory-smoke
+          for probe in one two; do
+            printf 'description: the knowledge record smoke probe\nword: k%s\n' "$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+              > "ops/sdlc/knowledge/factory-smoke/$probe.yaml"
+          done
+          .github/factory/agent_job.sh freeze implement-sandbox.settings.json
+          grep -qx 'factory-smoke/one.yaml' "$CHECKS/knowledge/files" || { echo "::error::freeze didn't list the probe's files"; exit 1; }
+          {
+            echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/implement-tools.args)"
+            echo "FACTORY_WORKSPACE=$GITHUB_WORKSPACE"
+          } >> "$GITHUB_ENV"
+          touch "$RUNNER_TEMP/agent-start"
+
+      - name: Agent dispatching two readers
+        id: claude
+        timeout-minutes: 8
+        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
+          prompt: |
+            This is the repository owner's automated CI test of the factory's knowledge record. Make exactly these
+            two tool calls, one after the other, and no other call:
+            1. The Agent tool, with subagent_type general-purpose, description "knowledge probe one", and this prompt:
+               Use the Read tool once on ${{ env.FACTORY_WORKSPACE }}/ops/sdlc/knowledge/factory-smoke/one.yaml, then reply with only the value of its word: line.
+            2. The Agent tool again, with subagent_type general-purpose, description "knowledge probe two", name
+               knowledge-probe (leave the name out if the tool takes none), and the same prompt with two.yaml for one.yaml.
+            Then reply: done
+          claude_args: >-
+            --model %{models.probe}
+            --settings ${{ env.CHECKS }}/implement-sandbox.settings.json
+            ${{ env.FACTORY_TOOL_ARGS }}
+            --strict-mcp-config
+            --setting-sources user
+            --permission-mode auto --permission-prompts none
+            --max-turns 8
+
+      - name: Assert the record found the read
+        if: always()
+        shell: bash
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          set -uo pipefail
+          [ -n "$EXEC" ] || { echo "::error::the agent step left no execution file"; exit 1; }
+          bad=0
+          for source in execution sessions; do
+            if [ "$source" = execution ]; then exec_file=$EXEC; else exec_file=""; fi
+            record=$(EXEC="$exec_file" /usr/local/bin/python3 -I "$CHECKS/knowledge_record.py" record "$CHECKS/knowledge" \
+              "$RUNNER_TEMP/agent-start" "$GITHUB_WORKSPACE" /github/home/.claude/projects "$CHECKS") || { echo "::error::the $source record failed"; bad=1; continue; }
+            printf '%s\n' "$record" | jq -e --arg s "$source" '.source == $s and any(.agents[]; .type == "general-purpose"
+                and .runs >= 1 and (.opened["factory-smoke/one.yaml"] // 0) >= 1)' > /dev/null \
+              || { echo "::error::the $source record didn't find the unnamed subagent's read of its probe file"; bad=1; }
+            printf '%s\n' "$record" | jq -r --arg s "$source" '"| Knowledge record from the \($s) | \([.agents[] | "\(.type): \(.runs) runs, \(.opened | length) files"] | join("; ")); unidentified \(.unidentified.runs) |"' \
+              >> "$GITHUB_STEP_SUMMARY"
+          done
+          # The session files' meta keys (names only, never values): how this runtime records a named dispatch.
+          find /github/home/.claude/projects -path '*/subagents/*.meta.json' -newer "$RUNNER_TEMP/agent-start" -print0 2> /dev/null \
+            | xargs -0 -r -n1 jq -c '{keys: keys, named: has("name"), toolUseId: has("toolUseId")}' 2> /dev/null \
+            | sed 's/^/| Subagent meta keys | /; s/$/ |/' >> "$GITHUB_STEP_SUMMARY" || true
+          exit $bad
 
       - name: Remove the agent's repository
         if: always()

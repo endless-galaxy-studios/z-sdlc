@@ -40,11 +40,66 @@
       "maxLength": 72
     },
     "questions": {
-      "description": "1-3 entries when status is needs-input, empty otherwise. A question is the decision, why it matters, and each option with its consequence in one line, recommended first. A discovery check-in is one entry of about 300 words. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
+      "description": "1-3 entries when status is needs-input, empty otherwise. A discovery check-in is one question: its list in found, and options go ahead and change it. Posted on the issue with a code per option. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
       "type": "array",
       "items": {
-        "type": "string",
-        "maxLength": 4800
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "found",
+          "ask",
+          "why",
+          "options"
+        ],
+        "properties": {
+          "found": {
+            "description": "What the run found that leads to the question: a sentence or two, or for a discovery check-in its list of about 300 words in markdown. Detail for the next run goes in notes",
+            "type": "string",
+            "maxLength": 2400
+          },
+          "ask": {
+            "description": "The question, one sentence ending in a question mark",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "why": {
+            "description": "Why the answer matters, in a sentence; empty when the question makes it plain",
+            "type": "string",
+            "maxLength": 200
+          },
+          "options": {
+            "description": "Empty when CD answers in words; otherwise 2-4 real alternatives, each with its cost, never a strawman beside the one you recommend, and the recommended one first. CD replies with an option code (1a, 1b, ...) and may add words, so never list a something-else option",
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "consequence",
+                "recommended"
+              ],
+              "properties": {
+                "label": {
+                  "description": "The option in a few words",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                },
+                "consequence": {
+                  "description": "What choosing it means, in one sentence",
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "recommended": {
+                  "description": "True only on the first option, when you recommend it",
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
       },
       "maxItems": 3
     },

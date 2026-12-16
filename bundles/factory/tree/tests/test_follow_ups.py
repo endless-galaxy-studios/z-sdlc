@@ -48,6 +48,24 @@ class Parse(unittest.TestCase):
         self.assertFalse(body.startswith(fu.EXECUTE_MARKER))
         self.assertEqual(fu.parse(body), [])
 
+    def test_a_large_body_hands_over_its_marker_and_checklist(self):
+        # factory-advance passes excerpt(), never the whole body, which with the brief's machine-readable copy can
+        # outgrow what a dispatch's inputs hold: it keeps the execute marker main() requires and every item.
+        long = ("word " * 30 + "ü" * 50)[:200]
+        b = tig.brief(summary=(long * 3)[:600], review_focus=[long] * 4, decisions=[{"choice": long, "rejected": ""}] * 6,
+                      verification=[tig.check(long[:160], note=(long * 2)[:240])] * 12,
+                      user_changes=[tig.card(long[:60], long, long)] * 4, under_the_hood=[tig.card(long[:60], long, long)] * 4)
+        r = tig.Result().ok(brief=b, follow_ups=[item(i, title=f"Follow-up {i} for @bob #3") for i in range(1, 11)])
+        body = guard.pr_body(r, "30", "https://r", ["a"], "execute", None, lambda p: True, head="d" * 40)
+        self.assertIn("<!-- factory-brief: ", body)
+        self.assertGreater(len(body.encode()), 35_000)
+        text = fu.excerpt(body)
+        self.assertTrue(text.startswith(fu.EXECUTE_MARKER + "\n" + fu.OPEN))
+        self.assertTrue(text.endswith(fu.CLOSE + "\n"))
+        self.assertLess(len(text.encode()), 5_000)
+        self.assertEqual(fu.parse(text), fu.parse(body))
+        self.assertEqual([i["id"] for i in fu.parse(text)], [f"F{i}" for i in range(1, 11)])
+
 
 class Filing(unittest.TestCase):
     def items(self, n, checked=True):

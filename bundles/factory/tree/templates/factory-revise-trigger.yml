@@ -1,8 +1,10 @@
 # Factory revise trigger. CD asks for changes on a factory PR with a "Request changes" review, or with the
-# factory:revise label after commenting. This job only dispatches, on the default branch, factory-revise.yml
+# factory:revise label after commenting. Any other review CD submits on a factory PR (a comment, an approval, an
+# inline comment), a split PR's included, goes to the reply handler (factory-reply.yml) instead, which reads it. This job only dispatches, on the default branch, factory-revise.yml
 # for a code PR (factory/<n>-impl) or factory-revise-doc.yml for a spec or plan PR (factory/<n>-spec,
 # factory/<n>-plan): a pull_request event's ref is the PR's merge ref, which the main-only %{environments.writer}
-# environment (the App key) refuses.
+# environment (the App key) refuses. It also dispatches factory-waiting.yml, which says on the PR, as the App, when the
+# new run waits its turn behind a revision or resolve of the PR already queued or running.
 # A review event runs this file from the PR's merge commit, so it fires only on PRs whose merge commit
 # includes it (every PR opened after it landed). The label path uses pull_request_target, which runs
 # from the default branch and so works on any open PR; it checks out nothing.
@@ -48,4 +50,40 @@ jobs:
             *-spec|*-plan) workflow=factory-revise-doc.yml ;;
             *) echo "::error::not a factory PR branch: $HEAD_REF"; exit 1 ;;
           esac
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f pr="$PR" -f requester="$SENDER"
+          # Nothing waits in silence (CD, 2026-12-15): a revision or resolve of this PR already queued or running holds
+          # the new run in the PR's concurrency group, where it runs no job and can't say so. This job holds no App
+          # token (a review's run is on the PR's merge ref), so factory-waiting.yml, on the default branch, looks once
+          # GitHub lists the new run, and says it on the PR. Every time: two reviews at once can each see the other's
+          # run only after both dispatched. A failed dispatch leaves the notice to the hourly sweep.
+          gh workflow run factory-waiting.yml --ref "$DEFAULT_BRANCH" -f item="pr-$PR" -f expect="$workflow" -f since="$since" \
+            || echo "::warning::couldn't start factory-waiting.yml: the hourly sweep says when the revision waits"
+
+  handler:
+    # A review that isn't "Request changes", by a person (never a bot), on an open factory PR from this repository.
+    if: >-
+      github.event_name == 'pull_request_review' && github.event.review.state != 'changes_requested' &&
+      github.event.sender.type != 'Bot' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'factory/') &&
+      github.event.pull_request.state == 'open'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Hand the review to the reply handler
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SUBMITTED_AT: ${{ github.event.review.submitted_at }}
+        run: |
+          set -euo pipefail
+          # The history cutoff's cap: the second before the review, so a factory comment posted before intake reads
+          # the item can't make the review history (as a comment's own time caps it on the comment path). Its inline
+          # comments count from the review's submission too (reply_state.py), however long before they were drafted.
+          cutoff=$(date -u -d "@$(( $(date -u -d "$SUBMITTED_AT" +%s) - 1 ))" +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run factory-reply.yml --ref "$DEFAULT_BRANCH" -f item="pr-$PR" -f source=review -f cutoff="$cutoff"

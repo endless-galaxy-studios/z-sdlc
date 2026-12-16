@@ -15,10 +15,15 @@ evidence directory (.factory/evidence/ in the workspace): its files and a manife
   too (Safari plays Playwright's WebM), else beside it;
 - one Playwright trace (a zip), at most 50 MB;
 - 150 MB in all.
+A chapters.json beside them (the filmed pass's film module writes it: each caption on the video, as
+[{"step", "at_ms", "text"}]) is kept as the record's chapters when the video is: at most 50, in time order, each text
+checked as a manifest's `shows` is, and as many as fit the record's room (the report lists them all). Without it, or
+without a video, the record has no chapters.
 It writes <out-dir>/evidence-report.html (self-contained: the manifest, the screenshots and the video inline, no
 script, and a content policy that loads nothing), evidence-video.webm for a video too big for the report,
 evidence-trace.zip when there's a trace, and evidence.json (what was packed, and what was dropped and why), which the
-writer job renders into the PR. Its video_in_report says where the video went; what else was kept (a report, a
+writer job renders into the PR. Its video_in_report says where the video went, and its chapters, when there are
+any, where in the video each caption shows; what else was kept (a report, a
 video, a trace, each file's kind) follows from the kept files' names, so the record doesn't repeat it. That record
 also names the issue and the run, from the job's own ISSUE_NUMBER and GITHUB_RUN_ID, so the archive (host/
 evidence_archive.py) files the run's evidence where the PR said it would be. It prints
@@ -45,6 +50,10 @@ MAX_TRACE = 50 << 20
 MAX_TOTAL = 150 << 20
 MAX_SHOWS = 300
 MAX_DROPPED = 20
+MAX_CHAPTERS, MAX_CHAPTER_MS = 50, 24 * 3600 * 1000
+# The record goes to the writer job as a step output and then one environment string, which Linux caps at 128 KiB:
+# the chapters take only what's left of this, JSON as main() writes it, and the report lists them all.
+RECORD_ROOM = 64 << 10
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(png|webm|zip)")
 KINDS = {"png": "screenshot", "webm": "video", "zip": "trace"}
 MAX_WHY = 200
@@ -142,7 +151,38 @@ def manifest_entries(raw):
     return out
 
 
-def report(title, packed, images, dropped, video=None):
+def chapter_list(raw):
+    """chapters.json, checked: [{"step": 1 to 999 or null, "at_ms": a whole number, "text"}], in time order."""
+    try:
+        chapters = json.loads(raw)
+    except ValueError:
+        raise Bad("chapters.json isn't JSON")
+    if not isinstance(chapters, list) or not 0 < len(chapters) <= MAX_CHAPTERS:
+        raise Bad(f"chapters.json must be a list of 1 to {MAX_CHAPTERS} chapters")
+    out, last = [], 0
+    for c in chapters:
+        if not isinstance(c, dict) or set(c) != {"step", "at_ms", "text"}:
+            raise Bad('each chapter is exactly {"step", "at_ms", "text"}')
+        step, at, text = c["step"], c["at_ms"], c["text"]
+        if step is not None and (not isinstance(step, int) or isinstance(step, bool) or not 1 <= step <= 999):
+            raise Bad("a chapter's step must be null or a whole number from 1 to 999")
+        if not isinstance(at, int) or isinstance(at, bool) or not last <= at <= MAX_CHAPTER_MS:
+            raise Bad("a chapter's at_ms must be a whole number of ms, in time order")
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_SHOWS or not text.isprintable():
+            raise Bad(f"a chapter's text must be one printable line of at most {MAX_SHOWS} characters")
+        last = at
+        out.append({"step": step, "at_ms": at, "text": " ".join(text.split())})
+    return out
+
+
+def clock(ms):
+    """A chapter's time in the video, as m:ss (h:mm:ss past an hour), rounded down: a person who goes there sees the
+    caption arrive."""
+    m, s = divmod(ms // 1000, 60)
+    return f"{m // 60}:{m % 60:02}:{s:02}" if m >= 60 else f"{m}:{s:02}"
+
+
+def report(title, packed, images, dropped, video=None, chapters=()):
     """The report page. video is (its manifest entry, its bytes, or None when it's too big to go inside)."""
     rows = "".join(
         f"<tr><td>{p['step']}</td><td><code>{html.escape(p['file'])}</code></td><td>{html.escape(p['shows'])}</td>"
@@ -162,6 +202,9 @@ def report(title, packed, images, dropped, video=None):
                 f'{base64.b64encode(body).decode()}"></video><figcaption>{caption}</figcaption></figure>' if body else
                 f"<p>The video, <code>{html.escape(entry['file'])}</code>, is over the {MAX_EMBED >> 20} MB this page "
                 f"holds: it's the run's separate video artifact.</p>")
+        if chapters:
+            film += "<p>Chapters, where each caption first shows in the video:</p><ul>" + "".join(
+                f"<li><code>{clock(c['at_ms'])}</code> {html.escape(c['text'])}</li>" for c in chapters) + "</ul>"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -200,9 +243,19 @@ def pack(workspace, rel, out, title):
             entries = []
         if "manifest.json" not in names and names:
             result["dropped"].append({"file": "manifest.json", "why": "missing: every file is dropped without it"})
+        chapters = []
+        if "chapters.json" in names:
+            try:
+                chapters = chapter_list(read_file(fd, "chapters.json", 256 << 10))
+            except Bad as e:
+                result["dropped"].append({"file": "chapters.json", "why": plain(str(e), MAX_WHY)})
+            except RecursionError:
+                result["dropped"].append({"file": "chapters.json", "why": "nested too deep to read"})
+            except OSError as e:  # the chapters are optional: a file that can't be read costs only itself
+                result["dropped"].append({"file": "chapters.json", "why": f"couldn't be read: {type(e).__name__}"})
         listed = {e["file"] for e in entries}
         result["dropped"] += [{"file": plain(n), "why": "not in the manifest"} for n in names
-                              if n != "manifest.json" and n not in listed]
+                              if n not in ("manifest.json", "chapters.json") and n not in listed]
         images, total, pngs, video, trace = {}, 0, 0, None, False
         out.mkdir(parents=True, exist_ok=True)
         for e in entries:
@@ -245,17 +298,51 @@ def pack(workspace, rel, out, title):
             result["files"].append(dict(e))
     finally:
         os.close(fd)
-    if len(result["dropped"]) > MAX_DROPPED:
-        n = len(result["dropped"]) - MAX_DROPPED
-        result["dropped"] = result["dropped"][:MAX_DROPPED] + [{"file": "...", "why": f"and {n} more files dropped"}]
+    # The chapters are the filmed video's: the first one the manifest lists. Another kept in its place has none.
+    first_video = next((e["file"] for e in entries if e["file"].endswith(".webm")), None)
+    if chapters and video and video[0]["file"] != first_video:
+        result["dropped"].append({"file": "chapters.json", "why": "they belong to the manifest's first video, which "
+                                  "wasn't kept"})
+        chapters = []
+    if chapters and video:
+        # The most that fit, the record measured whole as main() writes it, its issue and run included (64 bytes
+        # covers both) and its dropped list cut as it will be. A note that some didn't fit goes first in that list,
+        # which keeps its first entries.
+        for n in range(len(chapters), -1, -1):
+            trial = dict(result, chapters=chapters[:n]) if n else dict(result)
+            if n < len(chapters):
+                trial["dropped"] = [{"file": "chapters.json", "why": f"{len(chapters) - n} of its chapters didn't fit "
+                                     "the record: the report lists them all"}] + result["dropped"]
+            trial["dropped"] = capped(trial["dropped"])
+            if len(json.dumps(trial, separators=(",", ":"))) + 64 <= RECORD_ROOM:
+                break
+        else:
+            # Not even the note fits: the record goes as it would have without chapters.json.
+            trial = dict(result, dropped=capped(result["dropped"]))
+        result["dropped"] = trial["dropped"]
+        if n:
+            result["chapters"] = chapters[:n]
+    else:
+        if chapters:
+            result["dropped"].append({"file": "chapters.json", "why": "no video was kept, so its chapters weren't"})
+        result["dropped"] = capped(result["dropped"])
     if video and len(video[1]) <= MAX_EMBED:
         result["video_in_report"] = True
     elif video:
         (out / "evidence-video.webm").write_bytes(video[1])
         video = (video[0], None)
     if result["files"]:
-        (out / "evidence-report.html").write_text(report(title, result["files"], images, result["dropped"], video))
+        (out / "evidence-report.html").write_text(report(title, result["files"], images, result["dropped"], video,
+                                                         chapters if video else ()))
     return result
+
+
+def capped(dropped):
+    """The dropped list as the record keeps it: the first MAX_DROPPED, and a count of the rest."""
+    if len(dropped) <= MAX_DROPPED:
+        return dropped
+    n = len(dropped) - MAX_DROPPED
+    return dropped[:MAX_DROPPED] + [{"file": "...", "why": f"and {n} more files dropped"}]
 
 
 def kept(result):

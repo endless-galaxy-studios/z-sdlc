@@ -22,6 +22,20 @@
 //   - paceClaim(page) when it saves the video: what the video's `shows` ends with, which says the gestures (the parts
 //     captioned "Watch") were filmed at a person's pace only when every input in them was paced and the pointer was
 //     drawn travelling (paceCounts(page) gives the counts). In the proof nothing is paced, so it says nothing.
+// The filmed pass's video gets chapters: each caption on the filmed context's first page (the page the helper
+// films), "Step n: ..." and "Watch: ..." alike, as {step, at_ms, text}, in FACTORY_EVIDENCE_CHAPTERS (with-browser
+// --film points it at .factory/evidence/chapters.json, which evidence.py packs beside the video). at_ms is the time
+// the page set the caption, from when its first document first rendered (after its first animation frame), both read
+// in the page on the browser's own clock: Playwright's video starts at the page's first frame. Measured on the browser
+// host, each chapter came within 122 ms of its caption's first frame (29 ms before to 122 ms after); a Node-side clock
+// was off by 0.3 s there. Only captions that showed count: on a document that rendered, and of those set before its
+// first frame, only the last, unless a clear (an empty or blank caption) came after it, at that frame. step is the n
+// a "Step n: " caption names, else null. A page that shows content before its first navigation (page.setContent, or a
+// caption on its blank document) gets no chapters. What this can't see, so a spec doesn't do it: the blank page left
+// open, which draws its own first frame about 0.1 s after it opens, where the video then starts, so every chapter
+// comes early by about the rest of the wait (0.9 s after a 1 s wait, locally), or content put there by page.evaluate
+// or a pointer move: open the page and navigate at once. A caption replaced within one frame (an empty gesture) still
+// has its chapter, at the moment it was set.
 // Only the filmed pass is paced or captioned: in the proof, caption, gesture and paceClaim act as on a page nobody
 // filmed. A page.setContent in the proof erases the drawing's listeners, and nothing puts them back (that would take a
 // round trip), so the pointer isn't drawn after it. In a run that records no video every function does nothing.
@@ -36,12 +50,16 @@
 //     pointerover and pointerout, which still say where the pointer went when it enters a frame, but not those right
 //     after a pointercancel, which report (0, 0); and drag and dragover during a native drag, which stops the page's
 //     pointer events until the drop) and never stops or cancels one. It uses no page timer, requestAnimationFrame or Date, which page.clock replaces: the
-//     pointer moves inside the event handler, and the press ring is a Web Animation.
+//     pointer moves inside the event handler, and the press ring is a Web Animation. (The filmed pass's chapters ask
+//     the browser's own requestAnimationFrame for one frame a document, as the document starts, before any clock.)
 //   - A paced move sends the same points the unpaced move would, one at a time: from the point this module saw the
 //     page.mouse last move to, as Playwright interpolates them. When the page saw the pointer elsewhere (a locator
 //     action moved it, into a frame too), the move runs unpaced instead. Moves the page can't see, inside a frame, run
 //     unpaced as well, so the film sends the proof's points.
 //   - A top-layer element (an open <dialog>, a popover) paints above it: the pointer goes under an open modal.
+//   - In the filmed pass, for the chapters, each document of the filmed context also gets one function on its window
+//     (__factoryFilmStarted, Playwright's binding), which the overlay calls once, from the document's first animation
+//     frame (the browser's own requestAnimationFrame, kept before the page's scripts run).
 //
 // What paceClaim may say. Inside a gesture, these count as unpaced, so it says "a move ... ran at full speed", and
 // each logs "[film] a move ran unpaced: ...":
@@ -88,11 +106,13 @@
 //     is caught by the jump the page saw, or the page's lost view (above). But a click at any point inside it that the
 //     page saw the pointer reach (from just outside, or where a move's last step entered it) and a key into it count as
 //     sent, which leaves room for one nobody sent (a locator press after a move back out, say).
-// It loads nothing and imports only Node's own timers. The job installs it read-only at /opt/factory.
+// It loads nothing and imports only Node's own timers, file and path functions. The job installs it read-only at /opt/factory.
 // A test outside the project's import() reach (vitest can't import() a file outside the project) can load it with
 // createRequire: that's require() of an ES module, on by default from Node 22.12, and it holds while this module has
 // no top-level await.
 
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const STEP_MS = 80; // two frames of a 25 fps video: the hold after each step of a paced move
@@ -101,6 +121,10 @@ export const PRESS_MS = 400;
 export const MAX_TEXT = 300;
 export const MAX_STEP_PX = 40; // the longest step a paced move may take and still be drawn travelling
 const KEY = "factory-film";
+// The page tells the module when each of its documents started (the filmed pass only), through this binding.
+const STARTED = "__factoryFilmStarted";
+export const MAX_CHAPTERS = 50; // as evidence.py keeps
+const MAX_EVENTS = 500; // the captions and clears a page keeps, to work out which showed
 // A native drag's events come in whole pixels (Chromium truncates them), so a step the page saw can read up to a
 // pixel longer on each axis than the one sent.
 const SEEN_SLACK_PX = Math.SQRT2;
@@ -120,13 +144,41 @@ export function drawing(env = process.env) {
 }
 
 // The page's side, run in each document of the recorded context before its own scripts. The caption strip sits at
-// the bottom edge unless filmContext asks for the top.
-function overlay(captionAt) {
+// the bottom edge unless filmContext asks for the top. In the filmed pass (started names the binding), it reads the
+// browser's clock as performance gave it when this document started, before the page's scripts ran (page.clock
+// replaces performance.now later, and a paused clock would stop it), tells the module when this document first
+// rendered (an about: document draws no frame of the video), and returns from each caption when it was set, and
+// whether on a real document (one that isn't about:), and which document.
+function overlay(captionAt, started) {
   const key = Symbol.for("factory-film");
   if (window !== window.top || Object.prototype.hasOwnProperty.call(window, key)) return;
+  // Which document this is: a load makes a new one, page.setContent keeps it. From the browser's own random source, which
+  // a page's seeded Math.random doesn't touch.
+  const doc = window.crypto?.getRandomValues ? Array.from(window.crypto.getRandomValues(new Uint32Array(2))).join("-")
+    : Math.random().toString(36).slice(2);
+  let clock = null;
+  if (started) {
+    const perf = window.performance, origin = perf.timeOrigin, now = perf.now.bind(perf);
+    clock = () => origin + now();
+    // The document's first rendering: the task after its first animation frame, so that frame's own work (the page's
+    // callbacks in it, its paint) counts. A document that blocks rendering (a long script at load) reports when it
+    // ends, and one replaced before it ever renders reports nothing, as the video, which starts at the page's first
+    // frame, shows nothing of it. An about: document says so: the new page's blank one draws no frame the module can
+    // time, and one the page goes to later counts as any other. The browser's own requestAnimationFrame and
+    // MessageChannel, used now, before page.clock can replace anything. Once, in the filmed pass only.
+    {
+      const after = new MessageChannel();
+      after.port1.onmessage = () => {
+        try {
+          Promise.resolve(window[started]?.({ at: clock(), doc, blank: location.protocol === "about:" })).catch(() => {});
+        } catch {
+          // The binding isn't there: no chapters, and nothing else changes.
+        }
+      };
+      window.requestAnimationFrame(() => after.port2.postMessage(0));
+    }
+  }
   let host = null, cursor = null, ring = null, strip = null, last = null, text = "", downs = 0, keys = 0;
-  // Which document this is: a load makes a new one, page.setContent keeps it.
-  const doc = Math.random().toString(36).slice(2);
   const place = () => {
     cursor.style.transform = `translate(${last.x}px, ${last.y}px)`;
     cursor.style.visibility = "visible";
@@ -245,9 +297,13 @@ function overlay(captionAt) {
           framed: frame(at(x, y)), pathFramed: points.some(([px, py]) => frame(at(px, py))), focusFramed: frame(focused),
         };
       },
+      // When the strip showed it (or was cleared), on the browser's clock, whether on a real document, and which
+      // (the filmed pass), or null.
       caption: (t) => {
         text = String(t);
-        if (mount()) strip.textContent = text;
+        if (!mount()) return null;
+        strip.textContent = text;
+        return clock ? { at: clock(), real: location.protocol !== "about:", doc } : null;
       },
     }),
   });
@@ -257,6 +313,12 @@ const contexts = new WeakSet();
 // page -> { at: {x, y}, moved, pacing (gestures running), sentDowns and sentKeys (the most pointerdown and keydown
 // events this module's calls can cause), and the counts paceCounts gives }. Filmed-pass pages only.
 const pages = new WeakMap();
+// The page whose video gets chapters: the first page of the first context filmed in the filmed pass with no page open
+// yet (the helper films that seat's first page); when each of its documents first rendered (the browser's clock, ms),
+// the earliest being where the video starts (zero); and what was set in its caption strip, in order, each {step, at
+// (when the page set it, on the same clock), doc (which document), text, clear (an empty or blank caption)}.
+const chaptered = { context: null, page: null, zero: null, rendered: new Map(), events: [], full: false,
+  untimed: false, off: false, many: false };
 
 // Python's str.isprintable, which evidence.py applies to `shows`: no control, format, unassigned or private-use
 // character, no lone surrogate, and no separator but the plain space.
@@ -339,8 +401,27 @@ function track(page) {
     }
     return !intoFrame;
   };
+  // Content set on the new page's blank document, before its first navigation, is footage no start can be told for: no
+  // chapters. Through the page or its main frame alike (the page's own setContent goes through the frame's).
+  // Still on the new page's blank document: its first rendering may only not have reached the module yet.
+  const blank = () => typeof page.url !== "function" || /^about:/.test(page.url());
+  const noStart = () => {
+    if (page === chaptered.page && chaptered.zero === null && !chaptered.off && blank()) {
+      chaptered.off = true;
+      log("the video gets no chapters: page.setContent before the page's first navigation");
+    }
+  };
+  const frame = typeof page.mainFrame === "function" ? page.mainFrame() : null;
+  if (frame && typeof frame.setContent === "function") {
+    const frameSetContent = frame.setContent.bind(frame);
+    frame.setContent = async (...args) => {
+      noStart();
+      return frameSetContent(...args);
+    };
+  }
   const setContent = page.setContent.bind(page);
   page.setContent = async (...args) => {
+    noStart();
     const result = await setContent(...args);
     await page.evaluate((k) => window[Symbol.for(k)]?.listen(), KEY).catch(() => {});
     return result;
@@ -505,28 +586,132 @@ export async function filmContext(context, options = {}) {
   const captionAt = options.captionAt === "top" ? "top" : "bottom";
   contexts.add(context);
   const paced = filming();
-  const script = `(${overlay.toString()})(${JSON.stringify(captionAt)});`;
+  // Chapters only for the first context filmed before its first page opens, so its pages' first documents tell their
+  // start: it is reserved now, so another context filmed before it opens a page can't take them.
+  let chapters = paced && chaptered.context === null && context.pages().length === 0;
+  if (chapters) {
+    chaptered.context = context;
+    try {
+      await context.exposeBinding(STARTED, ({ page }, at) => started(page, at));
+    } catch (e) {
+      chapters = false;
+      chaptered.off = true;
+      log(`the video gets no chapters: ${e.message.split("\n")[0]}`);
+    }
+  }
+  const script = `(${overlay.toString()})(${JSON.stringify(captionAt)}, ${JSON.stringify(chapters ? STARTED : null)});`;
   await context.addInitScript({ content: script });
   for (const page of context.pages()) {
     if (paced) track(page);
     await page.evaluate(script).catch((e) => log(`an open page wasn't filmed: ${e.message.split("\n")[0]}`));
   }
-  if (paced) context.on("page", track);
+  if (paced) {
+    context.on("page", (page) => {
+      if (chapters && chaptered.page === null && chaptered.context === context) chaptered.page = page;
+      track(page);
+    });
+  }
   return true;
+}
+
+// A document of the chaptered page first rendered: the earliest is the first, where the video starts. Content set
+// before that, on the new page's blank document (page.setContent, or a caption there), means the video started before
+// any start the page can tell: the video gets no chapters rather than wrong ones (setContent's wrapper and caption
+// turn them off).
+function started(page, report) {
+  const at = report?.at;
+  if (page !== chaptered.page || chaptered.off || typeof at !== "number" || !Number.isFinite(at)) return;
+  if (typeof report.doc !== "string" || chaptered.rendered.has(report.doc)) return;
+  // An about: document's rendering is never where the video starts: it counts only once a real one has rendered.
+  if (report.blank === true && chaptered.zero === null) return;
+  chaptered.rendered.set(report.doc, at);
+  if (chaptered.zero === null || at < chaptered.zero) chaptered.zero = at;
+  saveChapters();
+}
+
+// The captions that showed, in the order they were set, each at when it first showed: one set after its document first
+// rendered, when it was set; of those set before, only the last, at that first frame, and none when the last was a
+// clear; none on a document that never rendered.
+function shownCaptions() {
+  const lastBefore = new Map();
+  chaptered.events.forEach((e, i) => {
+    const r = chaptered.rendered.get(e.doc);
+    if (r !== undefined && e.at < r) lastBefore.set(e.doc, i);
+  });
+  const out = [];
+  chaptered.events.forEach((e, i) => {
+    const r = chaptered.rendered.get(e.doc);
+    if (e.clear || r === undefined || (e.at < r && lastBefore.get(e.doc) !== i)) return;
+    out.push({ step: e.step, at: Math.max(e.at, r), text: e.text });
+  });
+  return out;
+}
+
+// The step a "Step n: ..." caption names (the helper's form), else null.
+function stepOf(text) {
+  const m = /^Step ([1-9][0-9]{0,2}): /.exec(text);
+  return m ? Number(m[1]) : null;
+}
+
+// chapters.json, written again at each chapter, so it holds every caption so far whenever the run stops. Times never
+// go back, and none comes before the first document started.
+function saveChapters() {
+  const file = process.env.FACTORY_EVIDENCE_CHAPTERS;
+  if (!file || chaptered.off || chaptered.zero === null) return;
+  const shown = shownCaptions();
+  if (shown.length > MAX_CHAPTERS && !chaptered.full) {
+    chaptered.full = true;
+    log(`the video's chapters stop at ${MAX_CHAPTERS}`);
+  }
+  let last = 0;
+  const list = shown.slice(0, MAX_CHAPTERS).map(({ step, at, text }) => {
+    last = Math.max(last, Math.round(at - chaptered.zero));
+    return { step, at_ms: last, text };
+  });
+  try {
+    if (list.length === 0) {
+      rmSync(file, { force: true });
+      return;
+    }
+    // The helper empties the evidence folder when the run starts and makes it again only when it keeps a file, which
+    // can come after a caption (a step's caption goes on before its screenshot is kept).
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(list)}\n`);
+  } catch (e) {
+    log(`the video's chapters weren't written: ${e.message.split("\n")[0]}`);
+  }
 }
 
 /**
  * Show text in the caption strip of a page filmed in the filmed pass, at once: "Step 2: ...". Text past MAX_TEXT
- * characters is cut, with an ellipsis, so a step's full `shows` fits behind "Step n: ". Does nothing on any other
- * page, the proof's included: it doesn't even ask the page.
+ * characters is cut, with an ellipsis, so a step's full `shows` fits behind "Step n: ". On the page whose video gets
+ * chapters, each caption that showed is a chapter (an empty or blank one clears the strip, and is none). Does nothing on
+ * any other page, the proof's included: it doesn't even ask the page.
  */
 export async function caption(page, text) {
   const shown = checkText("a caption", text, { shorten: true });
   const state = pages.get(page);
   if (!state) return;
   state.text = shown;
-  await page.evaluate(([k, t]) => window[Symbol.for(k)]?.caption(t), [KEY, shown])
+  const set = await page.evaluate(([k, t]) => window[Symbol.for(k)]?.caption(t) ?? null, [KEY, shown])
     .catch((e) => log(`caption not shown: ${e.message.split("\n")[0]}`));
+  if (page !== chaptered.page || chaptered.off) return;
+  const at = set?.at, clear = shown.trim() === "";
+  if (set?.real === false && chaptered.zero === null && !clear) {
+    // A caption on the new page's blank document draws a frame no start can be told for.
+    chaptered.off = true;
+    log("the video gets no chapters: a caption showed before the page's first navigation");
+  } else if (typeof at !== "number" || !Number.isFinite(at) || typeof set.doc !== "string") {
+    if (!chaptered.untimed && !clear) log("a caption has no chapter: the page didn't say when it showed it");
+    chaptered.untimed ||= !clear;
+  } else if (chaptered.events.length >= MAX_EVENTS) {
+    if (!chaptered.many) log(`the video's chapters stop: more than ${MAX_EVENTS} captions`);
+    chaptered.many = true;
+  } else {
+    // A clear (an empty or blank caption) is no chapter, but a caption it clears before its document renders never shows.
+    chaptered.events.push({ step: stepOf(shown), at, doc: set.doc, text: shown, clear });
+    saveChapters();
+  }
 }
 
 /**

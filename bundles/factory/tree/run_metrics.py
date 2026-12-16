@@ -3,7 +3,9 @@
 Usage: python3 -I run_metrics.py <stage> <issue> <out.json>
        (inputs in the environment, each optional: EXEC, the agent step's execution file; RESULT, its
        structured output; LOST, session_log.sh's reason when the step returned nothing; INPUTS, a JSON
-       object of the dispatch inputs; RUN_ID, RUN_ATTEMPT and WORKFLOW, from the job)
+       object of the dispatch inputs; RUN_ID, RUN_ATTEMPT and WORKFLOW, from the job; KNOWLEDGE_RECORD, the
+       knowledge record's file (agent_job.sh knowledge), counted against the map freeze copied beside this
+       script, or in KNOWLEDGE_SNAPSHOT)
 
 Every agent job runs this last, whatever happened, and uploads the record as the `factory-metrics`
 artifact (35 days), so the improve loop never races the 7-day transcripts (CD, 2026-10-10: metrics are
@@ -17,12 +19,17 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import knowledge_record  # noqa: E402
+
 # The stage names a record may carry: the ones stages.json, beside this script, lists for some workflow's agent jobs.
 _REGISTRY = json.loads((pathlib.Path(__file__).resolve().parent / "stages.json").read_text())
 STAGES = {n for e in _REGISTRY["workflows"].values() for n in e.get("metrics", [])}
-# Every stage's outcome values (triage returns `state`; the others `status`).
+# Every stage's outcome values (triage returns `state`, the reply handler's classifier `action`; the others
+# `status`).
 STATUSES = {"ready-for-dispatch", "ready-to-plan", "needs-input", "wait", "done", "escalated", "unfinished", "rescope",
-            "failed", "awaiting-approval", "split", "reproduced", "partially-reproduced", "not-reproduced", "blocked"}
+            "failed", "awaiting-approval", "split", "reproduced", "partially-reproduced", "not-reproduced", "blocked",
+            "answer", "continue", "revise", "carry-on", "unclear"}
 INPUT_KEYS = {"tier", "advisor", "model"}
 INPUT_VALUE = re.compile(r"^[a-z0-9.-]{0,40}$")
 MODEL = re.compile(r"^claude-[a-z0-9.-]{1,60}$")
@@ -57,7 +64,7 @@ def outcome(result_text):
         return None
     if not isinstance(result, dict):
         return None
-    value = result.get("status", result.get("state"))
+    value = result.get("status", result.get("state", result.get("action")))
     return value if value in STATUSES else None
 
 
@@ -81,6 +88,27 @@ def inputs(text):
         return {}
     return {k: str(v).lower() for k, v in data.items()
             if k in INPUT_KEYS and isinstance(v, (str, bool)) and INPUT_VALUE.match(str(v).lower())}
+
+
+def knowledge(path, snapshot=""):
+    """The knowledge record in numbers (knowledge_record.metrics): agent types and runs, and the mapped files of the
+    types dispatched, how many their dispatches named and how many they opened, against the default branch's map
+    and knowledge files as freeze copied them (<snapshot>, by default beside this script). Integers or null; null
+    when there's no record."""
+    try:
+        rec = knowledge_record.checked(pathlib.Path(path).read_text()) if path else None
+    except (OSError, UnicodeDecodeError, knowledge_record.Bad):
+        rec = None
+    if rec is None:
+        return None
+    snapshot = pathlib.Path(snapshot or pathlib.Path(__file__).resolve().parent / "knowledge")
+    try:
+        files = set((snapshot / "files").read_text().split())
+        mapping = {t: [f for f in paths if f in files]
+                   for t, paths in knowledge_record.parse_map((snapshot / knowledge_record.MAP).read_text()).items()}
+    except (OSError, ValueError, UnicodeDecodeError):
+        mapping = None
+    return knowledge_record.metrics(rec, mapping)
 
 
 def record(stage, issue, env):
@@ -110,6 +138,7 @@ def record(stage, issue, env):
         "models": sorted(m for m in models if isinstance(m, str) and MODEL.match(m)),
         "denials": len(denials) if isinstance(denials, list) else None,
         "inputs": inputs(env.get("INPUTS") or ""),
+        "knowledge": knowledge(env.get("KNOWLEDGE_RECORD") or "", env.get("KNOWLEDGE_SNAPSHOT") or ""),
     }
 
 

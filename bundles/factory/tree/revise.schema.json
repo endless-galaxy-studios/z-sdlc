@@ -10,7 +10,8 @@
     "verification",
     "findings",
     "follow_ups",
-    "orchestrator"
+    "orchestrator",
+    "resolve"
   ],
   "properties": {
     "status": {
@@ -73,13 +74,41 @@
       }
     },
     "verification": {
+      "description": "How this revision was verified, one item per check, from what ran in this run, never from memory: commands and their outcome, test counts, a browser check, and any check that could not run. For a bug fix, the new test or check failing before the fix and passing after, or why none could fail first",
       "type": "array",
-      "maxItems": 5,
+      "maxItems": 12,
       "items": {
-        "type": "string",
-        "maxLength": 200
-      },
-      "description": "Commands run for this revision and their results"
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "what",
+          "state",
+          "note"
+        ],
+        "properties": {
+          "what": {
+            "description": "The check: a command in backticks, or what was looked at",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "state": {
+            "description": "verified: it ran and passed (a test that failed before the fix and passes after is verified); failed: a check that still does not pass on this revision's commits, only when status is escalated (a check that already fails before any change is status failed, said in reason, with nothing to publish); needs-a-look: something a request asked for that this run did not measure; not-tested: a check that could not run",
+            "type": "string",
+            "enum": [
+              "verified",
+              "failed",
+              "needs-a-look",
+              "not-tested"
+            ]
+          },
+          "note": {
+            "description": "verified: the outcome, with counts; failed: what failed and what it means for the change; needs-a-look: what was not measured and what CD should check; not-tested: why it could not run and what covers it instead. Required for every state but verified",
+            "type": "string",
+            "maxLength": 240
+          }
+        }
+      }
     },
     "findings": {
       "description": "Open findings: critical/major when escalated, open minors otherwise; a rare-path finding (summary starting Rare path:) as a minor in either case",
@@ -153,6 +182,31 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        }
+      }
+    },
+    "resolve": {
+      "type": "array",
+      "maxItems": 40,
+      "description": "When the factory merged the default branch in (resolve mode, or a revision with resolve-context.json beside its revise-context): one entry per conflicted file the merge left, and what its resolution kept from each side. Empty when it merged nothing, and may be empty when it stopped at the merge (escalated or failed).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "kept"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "The conflicted file, as resolve-context.json names it"
+          },
+          "kept": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "What the resolution kept from this PR and from the default branch, in a sentence"
           }
         }
       }

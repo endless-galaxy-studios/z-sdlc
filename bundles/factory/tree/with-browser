@@ -133,6 +133,9 @@ export FACTORY_EVIDENCE_VIDEO=$([ "$video" = 1 ] && echo 1 || echo 0)
 export FACTORY_EVIDENCE_FILM="$(cd "$(dirname "$0")" && pwd)/evidence_film.mjs"
 export FACTORY_EVIDENCE_PACE=$([ "$film" = 1 ] && [ "$FACTORY_EVIDENCE_VIDEO" = 1 ] && echo 1 || echo 0)
 if [ "$FACTORY_EVIDENCE_PACE" = 1 ]; then
+  # The filmed pass's video chapters (evidence_film.mjs writes them, evidence.py packs them beside the video): in the
+  # evidence folder, so a new run's reset and --ship-proof drop them with the film's video.
+  export FACTORY_EVIDENCE_CHAPTERS=$evidence/chapters.json
   # The filmed pass: keep the proof's folder (an empty one when the proof left none, so --ship-proof ships nothing).
   if [ ! -e "$kept" ] && [ ! -L "$kept" ]; then
     rm -rf "$kept.partial"

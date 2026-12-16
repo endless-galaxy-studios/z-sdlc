@@ -11,7 +11,8 @@
     "summary",
     "responses",
     "verification",
-    "follow_ups"
+    "follow_ups",
+    "resolve"
   ],
   "properties": {
     "status": {
@@ -175,6 +176,31 @@
           "summary": {
             "type": "string",
             "maxLength": 300
+          }
+        }
+      }
+    },
+    "resolve": {
+      "type": "array",
+      "maxItems": 40,
+      "description": "When the factory merged the default branch in (a resolve, or a revision with resolve-context.json beside its revise-context): one entry per conflicted file the merge left, and what its resolution kept from each side. Empty when it merged nothing, and may be empty when it stopped at the merge (escalated or failed).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "kept"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "The conflicted file, as resolve-context.json names it"
+          },
+          "kept": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "What the resolution kept from this PR and from the default branch, in a sentence"
           }
         }
       }

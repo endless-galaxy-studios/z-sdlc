@@ -17,6 +17,7 @@ FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 sys.path.insert(0, str(FACTORY / "tests"))
 
+import markers  # noqa: E402
 import revise_doc_guard as rdg  # noqa: E402
 import test_implement_guard as tig  # noqa: E402
 import test_release_gates as trg  # noqa: E402
@@ -47,7 +48,10 @@ def result(**kw):
     return r
 
 
-class ReviseDocGuard(unittest.TestCase):
+LEDGER = '<!-- factory-replies: {"v":1,"from":"2026-12-14T10:00:00Z","action":"revise","replies":{"review":[21]},"run":5} -->'
+
+
+class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = pathlib.Path(self.tmp.name)
@@ -96,7 +100,7 @@ class ReviseDocGuard(unittest.TestCase):
         out = subprocess.run([sys.executable, "-I", str(SCRIPT), *args],
                              cwd=dst, capture_output=True, text=True,
                              env=dict(os.environ, REVISION=revision, REVISION_LIMIT=limit, DOCUMENT=document,
-                                      DELIVERABLE="D15"))
+                                      DELIVERABLE="D15", REVISION_LEDGER=LEDGER))
         return out, root / "out"
 
     def run_with_settings(self, res, settings):
@@ -107,7 +111,8 @@ class ReviseDocGuard(unittest.TestCase):
         os.chdir(dst)
         try:
             with mock.patch.object(sys, "argv", ["revise_doc_guard.py", *args]), \
-                    mock.patch.dict(os.environ, REVISION="2", REVISION_LIMIT="5", DOCUMENT=DOC, DELIVERABLE="D15"), \
+                    mock.patch.dict(os.environ, REVISION="2", REVISION_LIMIT="5", DOCUMENT=DOC, DELIVERABLE="D15",
+                                    REVISION_LEDGER=LEDGER), \
                     mock.patch.object(rdg.g, "FOCUS_SETTINGS", root / "factory.json"), \
                     contextlib.redirect_stdout(stdout):
                 code = rdg.main()
@@ -119,6 +124,13 @@ class ReviseDocGuard(unittest.TestCase):
         self.write(path, text + (brief if path == DOC else ""))
         self.commit("revise(#16): narrow scope")
 
+    def refused(self, res, why, **kw):
+        out, _ = self.run_guard(res, **kw)
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn(why, out.stdout)
+
+
+class ReviseDocGuard(Fixture):
     def test_accepts_and_renders(self):
         self.revise()
         out, o = self.run_guard(result())
@@ -133,6 +145,19 @@ class ReviseDocGuard(unittest.TestCase):
         self.assertIn("Refs #15", body)
         self.assertEqual((o / "head").read_text().strip(), git("rev-parse", "HEAD", cwd=self.src))
 
+    def test_a_revision_out_of_time_keeps_cds_requests(self):
+        # CD never says a thing twice (CD, 2026-12-15): a document revision that ran out of time keeps its requests for
+        # the next revision (a stopped ledger line), and its comment says so.
+        self.revise()
+        out, o = self.run_guard(result(status="escalated", reason="time",
+                                       findings=[{"severity": "major", "location": DOC,
+                                                  "summary": "Unfinished: the table request is left"}]))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        comment = (o / "comment.md").read_text()
+        self.assertEqual(comment.split("\n")[1], LEDGER.replace('"action":"revise"', '"action":"stopped"')
+                         .replace('} -->', ',"base":"' + self.base + '"} -->'))
+        self.assertIn("**Your requests are kept.**", comment)
+
     def test_counts_a_name_with_spaces_once(self):
         # The plan PR's first run also updated a wiki page named with spaces.
         self.write("docs/wiki/Release Notes Draft.md", "page\n")
@@ -143,10 +168,6 @@ class ReviseDocGuard(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("files changed: 3", (o / "pr-body.md").read_text())  # the plan, the catalog and the page
 
-    def refused(self, res, why, **kw):
-        out, _ = self.run_guard(res, **kw)
-        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
-        self.assertIn(why, out.stdout)
 
     def test_refuses_code(self):
         self.revise("api/x.py", "x = 1\n")
@@ -227,6 +248,11 @@ class ReviseDocGuard(unittest.TestCase):
         code, out, _ = self.run_with_settings(result(), {})
         self.assertEqual(code, 1, out)
         self.assertIn("G3 is a release gate, but this project's production doesn't follow a release branch", out)
+        # A comment or description GitHub wouldn't take is refused before anything is pushed.
+        with mock.patch.object(rdg.g, "MAX_POST", 500):
+            code, out, _ = self.run_with_settings(result(), releases)
+        self.assertEqual(code, 1, out)
+        self.assertIn("bytes (cap 500)", out)
         # A Release section: the plan releases when its execution PR merges.
         self.revise(text="# Plan v3\n\n### Phase 1: Code\n\n### Release\n\n**Why:** users need the new endpoint."
                          "\n\n### Phase 2: Records\n")
@@ -238,6 +264,135 @@ class ReviseDocGuard(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("the plan has a Release section, but this project's production doesn't follow a release branch",
                       out)
+
+
+
+from test_resolve import NEEDS_MERGE_TREE  # noqa: E402
+
+
+@NEEDS_MERGE_TREE
+class Resolve(Fixture):
+    """A spec or plan PR the default branch conflicts with (process/factory.md § Resolving conflicts): main and the PR
+    each added a row at the catalog's end. A resolve keeps both rows and publishes the resolve's comment; a revision
+    that merged first says what the resolution chose before CD's requests. Either way the PR's files count from the
+    commit merged in."""
+
+    def setUp(self):
+        super().setUp()
+        # The plan PR as published: its document has its Approval Brief.
+        self.write(DOC, "# Plan v1\n" + BRIEF)
+        self.commit("plan: the brief")
+        self.base = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "main", cwd=self.src)
+        self.write("docs/_index.md", "| D14 | y | Draft |\n")
+        self.write("api/new.py", "main's code\n")
+        self.commit("main: D14, and code")
+        self.merged = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "factory/15-plan", cwd=self.src)
+        r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "merge", "--no-commit", self.merged],
+                           cwd=self.src, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.write("docs/_index.md", "| D14 | y | Draft |\n| D15 | x | Draft |\n")
+        git("add", "docs/_index.md", cwd=self.src)
+        git("commit", "-q", "-m", "chore: merge main into factory/15-plan to resolve conflicts", cwd=self.src)
+        self.merge = git("rev-parse", "HEAD", cwd=self.src)
+
+    def checkout(self, res):
+        """The bundle holds the merge and what follows, never main's own commits."""
+        root, dst, args = super().checkout(res)
+        bundle = root / "revise.bundle"
+        bundle.unlink()
+        git("bundle", "create", "-q", str(bundle), "HEAD", f"^{self.base}", f"^{self.merged}", cwd=self.src)
+        return root, dst, args
+
+    def run_merged(self, res, **env):
+        root, dst, args = self.checkout(res)
+        full = dict(os.environ, REVISION_LIMIT="5", DOCUMENT=DOC, DELIVERABLE="D15", MERGED=self.merged,
+                    DEFAULT_BRANCH="main", **env)
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], cwd=dst, capture_output=True, text=True,
+                             env=full)
+        return out, root / "out"
+
+    KEPT = [{"path": "docs/_index.md", "kept": "Both rows: D14 from main, then this PR's D15."}]
+
+    def test_a_resolve_publishes_the_resolves_comment_and_the_body(self):
+        res = result(responses=[], resolve=self.KEPT, summary="Merged main: kept both catalog rows.")
+        out, o = self.run_merged(res)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("plan resolve accepted", out.stdout)
+        comment = (o / "comment.md").read_text()
+        self.assertEqual(markers.find(comment, "resolve"), {"v": 1, "head": self.base, "merged": self.merged,
+                                                            "status": "resolved"})
+        self.assertNotIn("factory-revise:", comment)
+        self.assertIn("**Merged `main` at `" + self.merged[:7] + "` into this PR:** resolved conflicts in "
+                      "`docs/_index.md`.", comment)
+        # The PR's files count from the commit merged in: never main's code.
+        body = (o / "pr-body.md").read_text()
+        self.assertNotIn("api/new.py", body)
+        self.assertIn("files changed: 2", body)
+
+    def test_a_resolve_answers_no_request_and_notes_each_file(self):
+        for res, why in ((result(resolve=self.KEPT), "answers no request"),
+                         (result(responses=[], resolve=[]), "one note per conflicted file"),
+                         (result(responses=[], resolve=self.KEPT, status="escalated"), "nothing to publish")):
+            with self.subTest(why=why):
+                out, _ = self.run_merged(res)
+                self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+                self.assertIn(why, out.stdout)
+
+    def test_a_revision_that_merged_first(self):
+        self.revise()
+        out, o = self.run_merged(result(resolve=self.KEPT), REVISION="2", REVISION_LEDGER=LEDGER)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        comment = (o / "comment.md").read_text()
+        lines = comment.splitlines()
+        self.assertEqual(lines[:2], ["<!-- factory-revise: 2 -->", LEDGER])
+        self.assertEqual(markers.find(comment, "resolve")["status"], "resolved")
+        self.assertLess(comment.index("### Merged `main` first"), comment.index("### What you asked for"))
+        # Out of time, it keeps CD's requests with the merge as where its own work started: the next revision reviews
+        # its changes from there, never the default branch's the merge brought in.
+        out, o = self.run_merged(result(resolve=self.KEPT, status="escalated", reason="time",
+                                        findings=[{"severity": "major", "location": DOC,
+                                                   "summary": "Unfinished: the table request is left"}]),
+                                 REVISION="2", REVISION_LEDGER=LEDGER)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        comment = (o / "comment.md").read_text()
+        kept = markers.read({"user": {"id": 1, "type": "Bot"}, "body": comment.split("\n")[1]}, "replies", 1)
+        self.assertEqual((kept["action"], kept["base"]), ("stopped", self.merge))
+
+    def test_a_document_edit_git_carries_out_of_docs_is_refused(self):
+        # main moves a document the PR edits out of docs/, beside the catalog conflict: git carries the PR's edit there.
+        lines = "".join(f"line {i}\n" for i in range(30))
+        git("checkout", "-q", "main", cwd=self.src)
+        git("reset", "-q", "--hard", self.merge_base, cwd=self.src)
+        self.write("docs/notes.md", lines)
+        self.commit("notes")
+        notes = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "-B", "factory/15-plan", notes, cwd=self.src)
+        self.write(DOC, "# Plan v1\n" + BRIEF)
+        self.write("docs/_index.md", "| D15 | x | Draft |\n")
+        self.write("docs/notes.md", lines.replace("line 29\n", "line 29 from the plan\n"))
+        self.commit("plan")
+        self.base = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "main", cwd=self.src)
+        (self.src / "api").mkdir(exist_ok=True)
+        git("mv", "docs/notes.md", "api/notes.md", cwd=self.src)
+        self.write("docs/_index.md", "| D14 | y | Draft |\n")
+        self.commit("main moves the notes")
+        self.merged = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "factory/15-plan", cwd=self.src)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "merge", "--no-commit", self.merged],
+                       cwd=self.src, capture_output=True, text=True)
+        self.assertIn("line 29 from the plan", (self.src / "api/notes.md").read_text())
+        self.write("docs/_index.md", "| D14 | y | Draft |\n| D15 | x | Draft |\n")
+        git("add", "docs/_index.md", cwd=self.src)
+        git("commit", "-q", "-m", "chore: merge main into factory/15-plan to resolve conflicts", cwd=self.src)
+        out, _ = self.run_merged(result(responses=[], resolve=self.KEPT, summary="Kept both rows."))
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("api/notes.md: a planning stage may only change", out.stdout)
+
+    def test_only_a_run_that_merged_lists_resolutions(self):
+        self.refused(result(resolve=self.KEPT), "only a run that merged")
 
 
 if __name__ == "__main__":

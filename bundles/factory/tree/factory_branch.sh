@@ -11,11 +11,32 @@
 #                         refuses anything outside the document stages' paths. A run on the branch
 #                         publishes only what that guard accepts, so it starts from the same rules.
 #                         Prints the merge base on success.
-#   switch <head>         detach at <head> with HEAD's agent configuration, CODEOWNERS and services list
+#   switch <head> [--merge <merged> <conflicts>]
+#                         detach at <head> with HEAD's agent configuration, CODEOWNERS and services list
 #                         (services.py and services.json, which the stage's MCP step runs from the
 #                         working tree) laid over the branch's older copy and hidden from git: the run
 #                         has current skills, path rules and services, and nothing of them can be
-#                         committed (tracked copies are skip-worktree, new files excluded)
+#                         committed (tracked copies are skip-worktree, new files excluded). With --merge (a
+#                         resolve, process/factory.md § Resolving conflicts): first merge <merged> (the default
+#                         branch's head) into <head> with `git merge --no-ff --no-commit`, so the job, never the
+#                         agent, writes every file the default branch changed (sandboxed Bash can't write a root
+#                         package.json, .github or .claude), and the agent is left the conflicted files, with
+#                         MERGE_HEAD, to resolve and commit. Their paths go to <conflicts>, NUL-separated (empty
+#                         for a clean merge, which is left staged). The configuration is laid over after the
+#                         merge, so it's the merged tree's that git hides. Exit 2 when the merge fails
+#                         otherwise.
+#   test-merge <head> <onto> [doc]
+#                         whether merging <onto> (the default branch's head) into <head> leaves conflicts, and whether
+#                         the factory may merge it, from git's own merge on objects (merge-tree: nothing checked out,
+#                         nothing of either side run). One line: clean (it merges cleanly, or <head> has <onto>
+#                         already); workflows <path> (a workflow differs between the two, which the merge would bring
+#                         in, and the App can't push one); manual (git stops with no conflicted file to name);
+#                         dependency <path> (a dependency file in conflict: the install reads it, and a lock file is
+#                         regenerated, never merged by hand); protected <path> (the merge would carry this PR's edit
+#                         into a path the factory never changes, which switch --merge refuses); many <n> (more
+#                         conflicted files than a run's result can note, MAX_CONFLICTS); else conflicts. A resolve and
+#                         a revision that merges first both ask it before switch --merge. doc (a spec or plan PR's):
+#                         a path the PR brings outside the document stages' paths is protected too.
 #   push <branch> <base>  (writer job) fast-forward <branch> from <base> to $RUNNER_TEMP/out/head
 #                         with GH_TOKEN, refusing if the branch moved since the run started; a branch
 #                         already at that head (the job re-run after its push) is left as it is
@@ -54,6 +75,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cmd=${1:-}
 if [ $# -gt 0 ]; then shift; fi
+
+# The most conflicted files one run resolves: its result notes each one (revise.schema.json's resolve, maxItems).
+MAX_CONFLICTS=40
 
 # git with hooks and fsmonitor off, as the guards run it.
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
@@ -120,13 +144,90 @@ sys.exit(1 if bad else 0)' "$here" "$kind"; then :; else
     ;;
 
   switch)
-    head=$1
+    head=$1 merged="" conflicts=""
+    if [ "${2:-}" = --merge ]; then
+      merged=${3:-} conflicts=${4:-}
+      [[ $merged =~ ^[0-9a-f]{40}$ ]] && [ -n "$conflicts" ] || { echo "::error::switch --merge needs <merged> and <conflicts>" >&2; exit 2; }
+    fi
     main=$(git rev-parse HEAD)
     git checkout -q --detach "$head"
+    if [ -n "$merged" ] && git merge-base --is-ancestor "$merged" HEAD; then
+      # The PR has the default branch's head already (a repeat dispatch after a resolve): nothing to merge or resolve.
+      : > "$conflicts"
+      merged=""
+    fi
+    if [ -n "$merged" ]; then
+      # diff3 shows the merge base's lines in each conflict, which the resolution needs: what both sides started from.
+      # No rerere: an earlier resolution on this runner is never replayed into this one.
+      # As the factory: git 2.39 (the job image's) wants an identity before it merges, even with --no-commit, and the
+      # workspace's own (agent_job.sh workspace) comes later.
+      app_id=$(jq -r .app.user_id "$here/factory.json") app_login=$(jq -r .app.login "$here/factory.json")
+      code=0
+      g -c user.name="$app_login" -c user.email="$app_id+$app_login@users.noreply.github.com" \
+        -c merge.conflictStyle=diff3 -c rerere.enabled=false merge --quiet --no-ff --no-commit --no-edit "$merged" \
+        > /dev/null || code=$?
+      # 1 is a merge with conflicts; anything else (or no MERGE_HEAD after a clean one) is a merge that didn't happen.
+      if [ "$code" -gt 1 ] || ! git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+        echo "::error::merging $merged into $head failed" >&2; exit 2
+      fi
+      git diff --name-only --diff-filter=U -z > "$conflicts"
+      # git can stop with no conflicted file to name (a directory one side moved while the other added to it): nothing
+      # for the agent to resolve, and not a clean merge either.
+      if [ "$code" = 1 ] && [ ! -s "$conflicts" ]; then
+        git merge --abort
+        echo "::error::the merge stopped with no conflicted file to resolve; CD merges it" >&2; exit 2
+      fi
+      # What the PR brings to the default branch, as merged: a protected path must be the default branch's own before the
+      # install runs from this tree (git can carry the PR's edit into one the default branch moved it to). The publish
+      # guard holds the merge to the same rule.
+      if git diff --cached --name-only -z "$merged" | python3 -I -c '
+import sys; sys.path.insert(0, sys.argv[1]); import implement_guard as g
+infrastructure = g.fallback_paths()
+bad = [p for p in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0") if p and g.refused(p, infrastructure)]
+if bad:
+    print("\n".join(bad), file=sys.stderr)
+sys.exit(1 if bad else 0)' "$here"; then :; else
+        git merge --abort
+        echo "::error::the merge brings this PR's change into a path the factory never changes (above); not resolving it" >&2
+        exit 2
+      fi
+    fi
     cfg=(.claude CLAUDE.md CLAUDE.local.md .mcp.json .github/CODEOWNERS .github/factory/services.py .github/factory/services.json)
     git ls-files -z -- "${cfg[@]}" | xargs -0 -r git update-index --skip-worktree
     git archive "$main" -- $(git ls-tree --name-only "$main" -- "${cfg[@]}") | tar -x
     git ls-files --others --exclude-standard -- "${cfg[@]}" >> .git/info/exclude
+    ;;
+
+  test-merge)
+    head=$1 onto=$2 stage=${3:-code}
+    case "$stage" in code|doc) ;; *) echo "::error::unknown branch kind $stage" >&2; exit 1 ;; esac
+    [[ $head =~ ^[0-9a-f]{40}$ ]] && [[ $onto =~ ^[0-9a-f]{40}$ ]] && g cat-file -e "$head^{commit}" 2> /dev/null \
+      && g cat-file -e "$onto^{commit}" 2> /dev/null || { echo "::error::test-merge needs two commits this checkout has" >&2; exit 1; }
+    out=$(mktemp) code=0
+    g merge-tree --write-tree --name-only -z --no-messages "$head" "$onto" > "$out" || code=$?
+    [ "$code" -le 1 ] || { rm -f "$out"; echo "::error::git couldn't test merging $onto into $head" >&2; exit 1; }
+    if [ "$code" = 0 ]; then rm -f "$out"; echo clean; exit 0; fi
+    # The first record is the tree; the rest are the conflicted files.
+    tree=$(tr '\0' '\n' < "$out" | sed -n 1p)
+    files=$(tr '\0' '\n' < "$out" | sed 1d); rm -f "$out"
+    workflow=$(g diff --name-only "$head" "$onto" -- .github/workflows | sed -n 1p)
+    # Every stack profile's dependency inputs: what its install reads, and the lock files it keeps.
+    deps='(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|uv\.lock|poetry\.lock|pyproject\.toml|requirements[^/]*\.txt|pipfile|pipfile\.lock|[^/]+\.(cs|fs|vb)proj|[^/]+\.slnx?|packages\.lock\.json|directory\.packages\.props|directory\.build\.(props|targets)|nuget\.config|dotnet-tools\.json|global\.json|firebase\.json)$'
+    dependency=$(printf '%s\n' "$files" | grep -iE "$deps" | sed -n 1p || true)
+    # What the PR brings to the default branch, as git merges it: switch --merge's own protected-path rule, on the tree.
+    protected=$(g diff --name-only -z "$onto" "$tree" | python3 -I -c '
+import sys; sys.path.insert(0, sys.argv[1]); import implement_guard as g
+infrastructure = g.fallback_paths()
+bad = [p for p in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0") if p and (
+       g.refused(p, infrastructure) or (sys.argv[2] == "doc" and not p.startswith(g.DOC_STAGE_PATHS)))]
+print(bad[0] if bad else "")' "$here" "$stage")
+    count=$(printf '%s\n' "$files" | grep -c . || true)
+    if [ -n "$workflow" ]; then echo "workflows $workflow"
+    elif [ -z "$files" ]; then echo manual
+    elif [ -n "$dependency" ]; then echo "dependency $dependency"
+    elif [ -n "$protected" ]; then echo "protected $protected"
+    elif [ "$count" -gt "$MAX_CONFLICTS" ]; then echo "many $count"
+    else echo conflicts; fi
     ;;
 
   push)

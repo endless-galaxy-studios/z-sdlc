@@ -20,6 +20,7 @@ import unittest
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 import gates  # noqa: E402
+import markers  # noqa: E402
 
 APP = json.loads((FACTORY / "factory.json").read_text())["app"]
 APP_USER_ID = APP["user_id"]
@@ -56,7 +57,8 @@ FAKE_GH = textwrap.dedent("""\
     log = open(os.environ["FAKE_GH_LOG"], "a")
     if args[:2] in (["issue", "edit"], ["workflow", "run"]):
         log.write(json.dumps({"call": args, "token": os.environ.get("GH_TOKEN")}) + "\\n")
-        sys.exit(0)
+        # A dispatch GitHub refuses, when the case names its workflow.
+        sys.exit(1 if args[:3] == ["workflow", "run", os.environ.get("FAKE_GH_REFUSE", "")] else 0)
     if args[:2] == ["issue", "view"]:
         issue = json.load(open(os.environ["FAKE_GH_FIXTURE"]))["issue"]
         jq = args[args.index("-q") + 1]
@@ -84,9 +86,14 @@ FAKE_GH = textwrap.dedent("""\
     if method != "GET":
         log.write(json.dumps({"method": method, "path": path, "fields": fields,
                               "token": os.environ.get("GH_TOKEN")}) + "\\n")
-        print("{}")
+        # What GitHub answers a new comment with, through the caller's --jq (reply_act.py reads its ID).
+        print(subprocess.run(["jq", "-r", jq], input='{"id": 4242}', capture_output=True, text=True,
+                             check=True).stdout.strip() if jq else "{}")
         sys.exit(0)
     data = json.load(open(os.environ["FAKE_GH_FIXTURE"]))
+    if path not in data and path and "?" in path:
+        # A fixture names a path without its query (per_page=100, state=open) unless it needs one.
+        path = path.split("?")[0]
     if path not in data:
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         sys.exit(1)
@@ -135,6 +142,13 @@ class ReviseGate(unittest.TestCase):
         # The factory directory, with an empty catalog.
         self.factory = self.root / "factory"
         shutil.copytree(FACTORY, self.factory, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        # reply_state.py's requests has its own tests (test_reply_state.py); here it's a stub that logs its call and
+        # gives the requests the case sets.
+        self.rs_log = self.root / "reply_state.log"
+        (self.factory / "reply_state.py").write_text(
+            "import json, os, sys\n"
+            "open(os.environ['FAKE_RS_LOG'], 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "print(os.environ['FAKE_REQUESTS'])\n")
         (self.factory / "production").mkdir(exist_ok=True)
         (self.factory / "production" / "ops.json").write_text('{"operations": {}}\n')
         bin_dir = self.root / "bin"
@@ -150,13 +164,15 @@ class ReviseGate(unittest.TestCase):
                     "FAKE_GH_FIXTURE": str(self.fixture), "PR": "5", "REQUESTER": "cd", "RUN_URL": RUN_URL,
                     "GH_REPO": "o/r", "GH_TOKEN": "read-token", "APP_TOKEN": "app-token",
                     "RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.output),
-                    "GITHUB_STEP_SUMMARY": str(self.summary)}
+                    "GITHUB_STEP_SUMMARY": str(self.summary), "FAKE_RS_LOG": str(self.rs_log),
+                    "FAKE_REQUESTS": json.dumps({"requests": [{"kind": "review", "id": 9}], "ids": {"review": [9]},
+                                                 "cutoff": "2026-12-14T10:00:00Z"})}
         self.fresh()
 
     def fresh(self):
         """A new case: no calls logged, no outputs, the default fixture (an open factory code PR, one
         earlier revision by the App, and markers by others that don't count)."""
-        for f in (self.log, self.output, self.summary):
+        for f in (self.log, self.output, self.summary, self.rs_log):
             f.write_text("")
         self.data = {
             "repos/o/r/pulls/5": {"head": {"ref": "factory/7-impl", "sha": "a" * 40, "repo": {"full_name": "o/r"}},
@@ -210,9 +226,69 @@ class Code(ReviseGate):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         # Only the App's own markers count: one earlier revision.
         self.assertEqual(self.outputs(), {"proceed": "true", "issue": "7", "branch": "factory/7-impl",
-                                          "base": "a" * 40, "revision": "2", "plan": "", "next_gate": ""})
+                                          "base": "a" * 40, "revision": "2", "plan": "", "next_gate": "",
+                                          "requests": "review:9", "cutoff": "2026-12-14T10:00:00Z",
+                                          "merge_first": "no"})
         self.assertEqual(self.summary.read_text(), "Revision 2 of 3 for PR #5 (issue #7)\n")
         self.assertEqual(self.writes(), [])
+        # The requests by ID, read once, with the cutoff capped at now.
+        self.assertEqual([json.loads(l) for l in self.rs_log.read_text().splitlines()],
+                         [["requests", "5", "--cap", "now"]])
+
+    def test_a_revision_into_the_default_branch_merges_it_first_unless_the_factory_carries_it_on(self):
+        self.env["DEFAULT_BRANCH"] = "main"
+        self.data["repos/o/r/pulls/5"]["base"] = {"ref": "main"}
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs()["merge_first"], "yes")
+        # Its head is where implement carries it on from (the newest unfinished record's): a merge would strand that.
+        record = markers.marker("unfinished", {"v": 1, "pr": 5, "head": "a" * 40, "run": 9, "left": "the rest"})
+        self.fresh()
+        self.env["DEFAULT_BRANCH"] = "main"
+        self.data["repos/o/r/pulls/5"]["base"] = {"ref": "main"}
+        self.data["repos/o/r/issues/7/comments"].append(comment(record + "\nUnfinished."))
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs()["merge_first"], "continuation")
+        # An execution whose plan can't be read: whether its head is a finished gate's isn't known.
+        self.fresh()
+        self.env["DEFAULT_BRANCH"] = "main"
+        self.data["repos/o/r/pulls/5"]["base"] = {"ref": "main"}
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")], on_main=())
+        r = self.run_gate("code", 3)
+        self.assertEqual((r.returncode, self.outputs()["merge_first"]), (0, "continuation"), r.stdout + r.stderr)
+        # Into another branch: the default branch's commits don't belong there.
+        self.fresh()
+        self.data["repos/o/r/pulls/5"]["base"] = {"ref": "release"}
+        r = self.run_gate("code", 3)
+        self.assertEqual((r.returncode, self.outputs()["merge_first"]), (0, "no"), r.stdout + r.stderr)
+
+    def test_the_handlers_claim_is_what_it_answers(self):
+        self.env["CLAIM"] = "901"
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([json.loads(l) for l in self.rs_log.read_text().splitlines()],
+                         [["requests", "5", "--claim", "901", "--cap", "now"]])
+
+    def test_nothing_left_to_revise_says_so_and_starts_nothing(self):
+        # CD's factory:revise after the reply handler already revised for the same comment: no failure, one line.
+        self.env["FAKE_REQUESTS"] = json.dumps({"requests": [], "ids": {}, "cutoff": "2026-12-14T10:00:00Z"})
+        self.data["repos/o/r/issues/7"] = {"labels": [{"name": "factory:pause"}]}
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs(), {"proceed": "false"})
+        self.assertIn("Nothing new to revise on PR #5", self.summary.read_text())
+        # The label comes off and the PR hears why, once; the halt stays, since nothing started.
+        writes = self.writes()
+        self.assertEqual([(w.get("method"), w.get("path")) for w in writes],
+                         [("DELETE", "repos/o/r/issues/5/labels/factory:revise"), ("POST", "repos/o/r/issues/5/comments")])
+        self.assertIn("Nothing to revise", writes[1]["fields"]["body"])
+
+    def test_a_failed_read_of_the_requests_fails_the_gate(self):
+        (self.factory / "reply_state.py").write_text("import sys\nsys.exit(2)\n")
+        r = self.run_gate("code", 3)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.outputs(), {"proceed": "false"})
 
     def test_an_execution_pr_names_the_plan_its_result_doc_belongs_to(self):
         for result, plan, reserved in [
@@ -269,6 +345,18 @@ class Code(ReviseGate):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.outputs()["plan"], tracker)
 
+    def test_a_comment_with_a_line_separator_doesnt_hide_the_tracker(self):
+        # jq prints U+2028, U+0085 and U+2029 as they are: CD's comment is one comment, and the tracker still names the
+        # plan (once, the read failed and the result doc's sibling stood in for it).
+        tracker = "docs/current_work/planning/d20_x_plan.md"
+        self.data["repos/o/r/issues/5/comments"] += [
+            comment("first\u2028second\u0085third\u2029fourth", 1, "User", "cd"),
+            comment('<!-- factory-gate-tracker: {"issue":7,"plan":"%s"} -->\n### Production gates' % tracker)]
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")], [LITE_PLAN, tracker])
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs()["plan"], tracker)
+
     def test_the_next_gate_is_the_first_this_pr_hasnt_passed(self):
         cases = [([], "G1"),
                  (passed("G1"), "G2"),
@@ -285,13 +373,16 @@ class Code(ReviseGate):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual((self.outputs()["plan"], self.outputs()["next_gate"]), (LITE_PLAN, next_gate))
         # A plan without gates, or whose gates don't parse: the plan, no gate.
-        for text in ("# D19: X\n\n### Phase 1: Code\n", PLAN.replace("### Gate G2", "### Gate G3")):
+        for text, unknown in (("# D19: X\n\n### Phase 1: Code\n", None),
+                              (PLAN.replace("### Gate G2", "### Gate G3"), "yes")):
             with self.subTest(text=text[:40]):
                 self.fresh()
                 self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")], text=text)
                 r = self.run_gate("code", 3)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual((self.outputs()["plan"], self.outputs()["next_gate"]), (LITE_PLAN, ""))
+                # Gates it couldn't read: whether one is left isn't known, so a carry-on never marks the PR ready.
+                self.assertEqual(self.outputs().get("gates_unknown"), unknown)
 
     def test_no_gate_without_a_production_tier(self):
         # A project with no production tier has no operations catalog: no gate can run there.
@@ -299,8 +390,8 @@ class Code(ReviseGate):
         self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
         r = self.run_gate("code", 3)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual((self.outputs()["proceed"], self.outputs()["plan"], self.outputs()["next_gate"]),
-                         ("true", LITE_PLAN, ""))
+        self.assertEqual((self.outputs()["proceed"], self.outputs()["plan"], self.outputs()["next_gate"],
+                          self.outputs().get("gates_unknown")), ("true", LITE_PLAN, "", None))
 
     def test_no_plan_without_exactly_one_added_result_doc_whose_plan_is_on_main(self):
         for files, on_main in [
@@ -367,6 +458,24 @@ class Code(ReviseGate):
                                      "token": "app-token"})
         self.assertIn("you asked for a revision of #5. What it held won't run", writes[1]["fields"]["body"])
 
+    def test_a_claimed_revision_holds_under_a_newer_halt(self):
+        # The reply handler claimed CD's reply, then CD stopped the issue: an older reply never lifts a newer halt.
+        # The revision is held (lifting the halt re-runs it), and the halt stays.
+        self.env.update(CLAIM="901", GITHUB_RUN_ID="4444")
+        self.data["repos/o/r/issues/7"] = {"labels": [{"name": "factory:stop"}]}
+        r = self.run_gate("code", 3)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs(), {"proceed": "false"})
+        writes = self.writes()
+        # On the issue, with the marker the lift reads; and on the PR, where CD's reply and the claim are (nothing waits
+        # in silence, CD, 2026-12-15).
+        self.assertEqual([(w["method"], w["path"]) for w in writes], [("POST", "repos/o/r/issues/7/comments"),
+                                                                      ("POST", "repos/o/r/issues/5/comments")])
+        self.assertIn('factory-held: {"workflow":"factory-revise.yml","item":5,"run":4444}', writes[0]["fields"]["body"])
+        self.assertIn("Held: `factory-revise.yml` for this PR didn't start, since #7 is under `factory:stop`.",
+                      writes[1]["fields"]["body"])
+        self.assertIn("Held: #7 is under factory:stop.", self.summary.read_text())
+
     def test_a_failed_check_fails_the_gate(self):
         # Neither a yes nor a no: nothing runs, and nothing tells the requester they aren't CD.
         self.data["users/cd"] = "not a user"
@@ -396,7 +505,8 @@ class Doc(ReviseGate):
         self.assertEqual(self.outputs(), {
             "proceed": "true", "issue": "7", "branch": "factory/7-plan", "base": "a" * 40, "revision": "2",
             "stage": "plan", "document": "docs/current_work/sdlc-lite/d12_rate_limits_plan.md",
-            "deliverable": "D12", "skill": "sdlc-lite-plan"})
+            "deliverable": "D12", "skill": "sdlc-lite-plan", "requests": "review:9",
+            "cutoff": "2026-12-14T10:00:00Z", "merge_first": "no"})
         self.assertEqual(self.summary.read_text(), "Revision 2 of 5 for plan PR #5 (issue #7, "
                          "docs/current_work/sdlc-lite/d12_rate_limits_plan.md, /sdlc-lite-plan)\n")
 
@@ -524,6 +634,289 @@ class Stopped(ReviseGate):
         self.refused("PR #5 isn't an open factory code PR")
 
 
+class Resolve(ReviseGate):
+    """revise_gate.sh resolve (process/factory.md § Resolving conflicts): a code PR to merge the default branch into, with
+    no requester and no revision counted, unless a hold applies: a production gate to pass, a halt, another revise run
+    of the PR. A hold posts one notice per PR head and reason, with a factory-resolve marker; --check posts nothing."""
+
+    RUNS = "repos/o/r/actions/workflows/factory-revise.yml/runs"
+
+    def setUp(self):
+        super().setUp()
+        # The gate job's checkout of the default branch: the notice names its head.
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "main"],
+                       cwd=self.root, check=True)
+        self.main = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True,
+                                   check=True).stdout.strip()
+        self.data[self.RUNS] = {"workflow_runs": [{"id": 1, "display_title": "factory-revise: PR #5 claim-resolve"}]}
+        self.data["repos/o/r/pulls/5"]["base"] = {"ref": "main"}
+        self.env.update(GITHUB_RUN_ID="1", DEFAULT_BRANCH="main", RESOLVE_KIND="code")
+        # No requester: the dispatch is the request.
+        self.env.pop("REQUESTER")
+        del self.data["repos/o/r/collaborators/cd/permission"]
+
+    def run_resolve(self, *flags):
+        self.fixture.write_text(json.dumps(self.data))
+        return subprocess.run(["bash", str(self.factory / "revise_gate.sh"), "resolve", *flags],
+                              env={**self.env, "REVISION_LIMIT": "3"}, cwd=self.root, capture_output=True, text=True)
+
+    def held(self, why):
+        r = self.run_resolve()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs(), {"proceed": "false"})
+        (write,) = self.writes()
+        self.assertEqual((write["method"], write["path"], write["token"]), ("POST", "repos/o/r/issues/5/comments",
+                                                                          "app-token"))
+        body = write["fields"]["body"]
+        self.assertEqual(markers.read(comment(body), "resolve", APP_USER_ID),
+                         {"v": 1, "head": HEAD, "merged": self.main, "status": "held", "why": why})
+        self.assertIn(f"Held PR #5 ({why})", self.summary.read_text())
+        return body
+
+    def test_proceeds_with_no_requester_and_no_revision(self):
+        r = self.run_resolve()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs(), {"proceed": "true", "issue": "7", "branch": "factory/7-impl", "base": HEAD,
+                                          "revision": "", "requests": "", "cutoff": "", "plan": "", "next_gate": ""})
+        self.assertEqual(self.writes(), [])
+        # No requests read, and no one's permission checked.
+        self.assertEqual(self.rs_log.read_text(), "")
+        self.assertIn("Resolve PR #5", self.summary.read_text())
+
+    def test_an_execution_with_a_gate_to_pass_is_held(self):
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
+        body = self.held("gate")
+        self.assertIn("production gate G1 to pass", body)
+        self.assertIn("merging `main` in now", body)
+
+    def test_an_execution_whose_gates_cant_be_read_is_held(self):
+        # Its plan isn't readable on the default branch: whether a gate is left isn't known.
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")], on_main=())
+        body = self.held("gate")
+        self.assertIn("could not be read", body)
+
+    def test_an_execution_named_by_its_tracker_whose_plan_cant_be_read_is_held(self):
+        # The plan comes from the gate tracker, and isn't readable on the default branch.
+        self.data["repos/o/r/issues/5/comments"].append(
+            comment('<!-- factory-gate-tracker: {"issue":7,"plan":"%s"} -->\n### Production gates' % LITE_PLAN))
+        self.held("gate")
+
+    def test_a_tracker_that_cant_be_read_is_held_never_no_plan(self):
+        # An execution with no result doc yet, which only its tracker names: a failed read of the tracker was "no
+        # tracker", a direct fix with no gate, and the resolve went ahead mid-plan.
+        tracker = comment('<!-- factory-gate-tracker: {"issue":7,"plan":"%s"} -->\n### Production gates' % LITE_PLAN)
+        cases = {
+            # The App's tracker names no plan, or its marker doesn't parse.
+            "no plan": lambda: self.data["repos/o/r/issues/5/comments"].append(
+                comment('<!-- factory-gate-tracker: {"issue":7} -->\n### Production gates')),
+            "unparsed": lambda: self.data["repos/o/r/issues/5/comments"].append(
+                comment('<!-- factory-gate-tracker: {"issue":7,"plan": -->\n### Production gates')),
+            # Named a tracker, written without the space the marker has: it's still the App's tracker.
+            "unspaced": lambda: self.data["repos/o/r/issues/5/comments"].append(
+                comment('<!-- factory-gate-tracker:{"issue":7,"plan":"%s"} -->\n### Production gates' % LITE_PLAN)),
+            # Named a tracker behind leading space, as markers.leading reads one.
+            "indented": lambda: self.data["repos/o/r/issues/5/comments"].append(
+                comment(' <!-- factory-gate-tracker: {"issue":7,"plan":"%s"} -->\n### Production gates' % LITE_PLAN)),
+            # The first tracker is the broker's (gates.tracker_of): a later one naming a plan doesn't stand in for it.
+            "first has none": lambda: self.data["repos/o/r/issues/5/comments"].extend([
+                comment('<!-- factory-gate-tracker: {"issue":7} -->\n### Production gates'),
+                comment('<!-- factory-gate-tracker: {"issue":7,"plan":"%s"} -->\n### Production gates' % LITE_PLAN)]),
+        }
+        saved = (self.factory / "json_lines.py").read_text()
+        for name, make in cases.items():
+            with self.subTest(case=name):
+                comments = list(self.data["repos/o/r/issues/5/comments"])
+                for f in (self.log, self.output, self.summary):
+                    f.write_text("")
+                make()
+                self.data["repos/o/r/pulls/5/files"] = []
+                self.data[f"repos/o/r/contents/{LITE_PLAN}"] = PLAN
+                try:
+                    body = self.held("gate")
+                    self.assertIn("could not be read", body)
+                finally:
+                    self.data["repos/o/r/issues/5/comments"] = comments
+                    (self.factory / "json_lines.py").write_text(saved)
+        # Comments that can't be read fail the gate as they're saved (json_lines.py ascii): nothing goes ahead.
+        unread = "def read(path):\n    raise ValueError('comments.ndjson: not JSON')\n\n\n"
+        main = saved.index('if __name__ == "__main__":')
+        try:
+            (self.factory / "json_lines.py").write_text(saved[:main] + unread + saved[main:])
+            for f in (self.log, self.output, self.summary):
+                f.write_text("")
+            r = self.run_resolve()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotEqual(self.outputs().get("proceed"), "true")
+            # And should the tracker's own read fail after that, it holds.
+            (self.factory / "json_lines.py").write_text(saved + "\n\n" + unread)
+            for f in (self.log, self.output, self.summary):
+                f.write_text("")
+            self.assertIn("could not be read", self.held("gate"))
+        finally:
+            (self.factory / "json_lines.py").write_text(saved)
+        # No tracker of the App's is a direct fix's answer: no hold. A person's copy of one isn't the App's.
+        for f in (self.log, self.output, self.summary):
+            f.write_text("")
+        self.data["repos/o/r/issues/5/comments"].append({**tracker, "user": {"id": 1, "type": "User", "login": "cd"}})
+        r = self.run_resolve()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs()["proceed"], "true")
+
+    def test_the_brokers_tracker_is_the_first_that_parses(self):
+        # gates.tracker_of skips a tracker that doesn't parse: the later one names the plan, whose gate is still to pass.
+        self.data["repos/o/r/issues/5/comments"] += [
+            comment('<!-- factory-gate-tracker: {"issue":7,"plan": -->\n### Production gates'),
+            comment('<!-- factory-gate-tracker: {"issue":7,"plan":"%s"} -->\n### Production gates' % LITE_PLAN)]
+        self.execution([], [LITE_PLAN])
+        body = self.held("gate")
+        self.assertIn("production gate G1 to pass", body)
+
+    def test_an_unread_tracker_falls_back_to_the_result_doc(self):
+        # As before the tracker was read here: the result doc the PR adds names the plan, whose gate is still to pass.
+        self.data["repos/o/r/issues/5/comments"].append(
+            comment('<!-- factory-gate-tracker: {"issue":7,"plan": -->\n### Production gates'))
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
+        body = self.held("gate")
+        self.assertIn("production gate G1 to pass", body)
+
+    def test_a_tracker_beside_a_line_separator_holds_at_its_gate(self):
+        # The real reader: CD's comment with U+2028, U+0085 and U+2029 beside the tracker of an execution with no result
+        # doc yet. A failed read made it a direct fix, resolved mid-plan.
+        self.data["repos/o/r/issues/5/comments"] += [
+            comment("first\u2028second\u0085third\u2029fourth", 1, "User", "cd"),
+            comment('<!-- factory-gate-tracker: {"issue":7,"plan":"%s"} -->\n### Production gates' % LITE_PLAN)]
+        self.execution([], [LITE_PLAN])
+        body = self.held("gate")
+        self.assertIn("production gate G1 to pass", body)
+
+    def test_an_execution_whose_gates_dont_parse_is_held(self):
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
+        (self.factory / "gates.py").write_text(
+            "import sys\nclass Invalid(Exception):\n    pass\n"
+            "def pr_state(*a):\n    return {}\n"
+            "def parse_gates(text):\n    raise Invalid('bad')\n"
+            "def gate_status(*a):\n    return ('done',)\n"
+            "TRACKER = 'factory-gate-tracker'\n"
+            "def tracker_of(*a):\n    return None\n")
+        self.held("gate")
+
+    def test_a_head_an_unfinished_run_left_is_held(self):
+        # implement's continue_pr carries the PR on from the newest unfinished record's head: a push there strands it.
+        record = markers.marker("unfinished", {"v": 1, "pr": 5, "head": HEAD, "run": 9, "left": "the rest"})
+        self.data["repos/o/r/issues/7/comments"].append(comment(record + "\nUnfinished."))
+        body = self.held("continuation")
+        self.assertIn("carries this PR on from its current head", body)
+        # A record for an older head doesn't hold it.
+        self.data["repos/o/r/issues/7/comments"][-1] = comment(
+            markers.marker("unfinished", {"v": 1, "pr": 5, "head": "c" * 40, "run": 9, "left": "x"}))
+        self.fresh_writes()
+        self.assertEqual(self.run_resolve().returncode, 0)
+        self.assertEqual(self.outputs()["proceed"], "true")
+
+    def test_an_execution_whose_reservation_doesnt_match_is_held(self):
+        # The result doc names D19, but the issue reserved nothing: its plan isn't identified, so neither are its gates.
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
+        self.data["repos/o/r/issues/7/comments"] = []
+        self.held("gate")
+
+    def test_a_spec_or_plan_pr_is_resolved_by_revise_doc(self):
+        # A document PR: its document, deliverable and skill for revise-doc's resolve, and its revise-doc runs hold it.
+        for ref, doc, stage in (("factory/7-spec", "docs/current_work/specs/d12a_feeds_spec.md", "spec"),
+                                ("factory/7-plan", "docs/current_work/sdlc-lite/d12_rate_limits_plan.md", "plan")):
+            with self.subTest(stage=stage):
+                self.fresh_writes()
+                self.doc_pr(ref, [(doc, "modified")])
+                self.data["repos/o/r/actions/workflows/factory-revise-doc.yml/runs"] = {"workflow_runs": []}
+                # Only revise-doc resolves it: factory-revise.yml's agent and guard are a code PR's.
+                r = self.run_resolve()
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("which factory-revise-doc.yml resolves", r.stdout)
+                self.fresh_writes()
+                self.env["RESOLVE_KIND"] = "doc"
+                r = self.run_resolve()
+                self.env["RESOLVE_KIND"] = "code"
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                out = self.outputs()
+                self.assertEqual((out["proceed"], out["stage"], out["document"], out["revision"], out["requests"]),
+                                 ("true", stage, doc, "", ""))
+                self.assertNotIn("plan", out)
+                # Another revise-doc run of the PR holds it; a code revise run of another PR's doesn't.
+                self.fresh_writes()
+                self.data["repos/o/r/actions/workflows/factory-revise-doc.yml/runs"] = {"workflow_runs": [
+                    {"id": 2, "display_title": "factory-revise-doc: PR #5 claim-901"}]}
+                r = self.run_resolve("--check")
+                self.assertEqual((r.returncode, r.stdout), (0, "busy\n"), r.stderr)
+                del self.data["repos/o/r/actions/workflows/factory-revise-doc.yml/runs"]
+
+    def test_a_pr_into_another_branch_isnt_resolved(self):
+        self.data["repos/o/r/pulls/5"]["base"] = {"ref": "release"}
+        r = self.run_resolve()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("isn't into the default branch", r.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_halted_issue_is_held(self):
+        self.data["repos/o/r/issues/7"] = {"labels": [{"name": "factory:pause"}]}
+        self.held("halt")
+
+    def test_another_revise_run_of_the_pr_holds_it(self):
+        self.data[self.RUNS]["workflow_runs"].append({"id": 2, "display_title": "factory-revise: PR #5 claim-901"})
+        self.held("busy")
+
+    def test_runs_of_other_prs_and_its_own_dont_hold_it(self):
+        self.data[self.RUNS]["workflow_runs"].append({"id": 2, "display_title": "factory-revise: PR #51 claim-none"})
+        r = self.run_resolve()
+        self.assertEqual(self.outputs()["proceed"], "true", r.stdout + r.stderr)
+
+    def test_a_held_notice_isnt_repeated_for_the_same_head_and_reason(self):
+        self.data["repos/o/r/issues/7"] = {"labels": [{"name": "factory:pause"}]}
+        posted = self.held("halt")
+        self.data["repos/o/r/issues/5/comments"].append(comment(posted))
+        self.fresh_writes()
+        r = self.run_resolve()
+        self.assertEqual((r.returncode, self.writes()), (0, []), r.stdout + r.stderr)
+        # Started (or held for another reason) since: the newest record isn't this hold, so the notice comes again, and
+        # the head's record says held, which the sweep tries once the hold clears.
+        started = markers.marker("resolve", {"v": 1, "head": HEAD, "merged": self.main, "status": "started"})
+        self.data["repos/o/r/issues/5/comments"].append(comment(started + "\nResolving."))
+        self.fresh_writes()
+        self.run_resolve()
+        self.assertEqual(len(self.writes()), 1)
+        self.data["repos/o/r/issues/5/comments"].pop()
+        # Someone else's copy of the marker doesn't count.
+        self.data["repos/o/r/issues/5/comments"][-1] = comment(posted, 1, "User")
+        self.fresh_writes()
+        self.run_resolve()
+        self.assertEqual(len(self.writes()), 1)
+
+    def fresh_writes(self):
+        for f in (self.log, self.output, self.summary):
+            f.write_text("")
+
+    def test_check_says_the_hold_and_posts_nothing(self):
+        r = self.run_resolve("--check")
+        self.assertEqual((r.returncode, r.stdout), (0, "none\n"), r.stderr)
+        self.data["repos/o/r/issues/7"] = {"labels": [{"name": "factory:stop"}]}
+        r = self.run_resolve("--check")
+        self.assertEqual((r.returncode, r.stdout), (0, "halt\n"), r.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_failed_read_of_the_runs_fails_the_gate(self):
+        del self.data[self.RUNS]
+        r = self.run_resolve()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("::error::the PR's revise runs couldn't be read", r.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_only_a_code_pr(self):
+        self.doc_pr("factory/7-plan", [(LITE_PLAN, "added")])
+        self.assertEqual(self.run_resolve().returncode, 1)
+        r = subprocess.run(["bash", str(self.factory / "revise_gate.sh"), "code", "--check"], env=self.env,
+                           cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+
 class StopAtGate(ReviseGate):
     """gate_stop.sh: the stop-at-gate job of factory-revise.yml, after the revision comment."""
 
@@ -649,7 +1042,8 @@ class ReportLabels(unittest.TestCase):
                 step, calls = self.run_step("factory-revise.yml", revision, status)
                 self.assertEqual(calls, want)
         # Only a revision that pushed commits counts: not a failed one, nor an answer that changed nothing.
-        self.assertEqual(step["if"], "needs.revise.outputs.bundle == 'yes'")
+        # A resolve isn't a revision: it marks nothing.
+        self.assertEqual(step["if"], "needs.revise.outputs.bundle == 'yes' && !inputs.resolve")
 
     def test_a_failed_label_never_fails_the_report(self):
         # The revision comment is already up: failing here would skip the gate stop and say it didn't count.
@@ -664,13 +1058,16 @@ class ReportLabels(unittest.TestCase):
             with self.subTest(revision=revision):
                 step, calls = self.run_step("factory-revise-doc.yml", revision, limit="5")
                 self.assertEqual(calls, want)
-        self.assertEqual(step["if"], "needs.revise.outputs.status != 'failed'")
+        # A resolve isn't a revision, and one that stopped at its merge revised nothing.
+        self.assertEqual(step["if"], "needs.revise.outputs.status != 'failed' && !inputs.resolve && "
+                                     "needs.revise.outputs.stopped != 'yes'")
 
 
 class ReportComment(unittest.TestCase):
     """factory-revise.yml's "Post the revision comment" step, run as GitHub runs the rendered step, from a checkout of
     the factory: a revision with commits posts the guard's comment, a failed one its reason, and one done with no
-    commit (agent_job.sh bundle's 'done?', PR #204's question) its answer, checked and escaped, with no marker."""
+    commit (agent_job.sh bundle's 'done?', PR #204's question) its answer, checked and escaped, with the ledger's
+    marker and no count."""
 
     # PR #204's revision: CD asked whether a test covers the edge, and it did.
     ANSWER = {"status": "done", "gate": "", "reason": "",
@@ -680,12 +1077,13 @@ class ReportComment(unittest.TestCase):
                              "action": "done",
                              "note": "Yes. TestBenchmarkTimestamp.test_timestamp_tolerance (test_validators.py:140-155), "
                                      "case '+5s' expects True; '+5s+1us' expects False."}],
-              "verification": ["Read api/common/tests/test_validators.py lines 136-160."], "findings": [],
+              "verification": [{"what": "Read api/common/tests/test_validators.py lines 136-160.", "state": "verified",
+                                "note": "The +5s case is there."}], "findings": [],
               "follow_ups": [], "orchestrator": {"review_rounds": 0, "agents": []}}
     POST = "api repos/o/r/issues/5/comments"
     UNLABEL = "api -X DELETE repos/o/r/issues/5/labels/factory:revise"
 
-    def run_step(self, status, result, bundle="", comment=""):
+    def run_step(self, status, result, bundle="", comment="", knowledge=None, **extra):
         import yaml
         jobs = yaml.safe_load((FACTORY.parent / "workflows" / "factory-revise.yml").read_text())["jobs"]
         step = [s for s in jobs["writer"]["steps"] if s.get("name") == "Post the revision comment"][0]
@@ -711,7 +1109,12 @@ class ReportComment(unittest.TestCase):
             (d / "calls").write_text("")
             env = {**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}", "GH_REPO": "o/r", "PR": "5",
                    "GH_TOKEN": "t", "RUN_URL": RUN_URL, "RUNNER_TEMP": str(d / "temp"), "STATUS": status,
-                   "BUNDLE": bundle, "COMMENT": comment, "RESULT": json.dumps(result)}
+                   "BUNDLE": bundle, "COMMENT": comment, "RESULT": json.dumps(result),
+                   "REQUESTS": "review:21,comment:13", "CUTOFF": "2026-12-14T10:00:00Z", "CLAIM": "",
+                   "GITHUB_RUN_ID": "555"}
+            if knowledge is not None:
+                env["KNOWLEDGE"] = knowledge
+            env.update(extra)
             r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], env=env,
                                cwd=d / "ws", capture_output=True, text=True)
             calls = (d / "calls").read_text().splitlines()
@@ -720,17 +1123,83 @@ class ReportComment(unittest.TestCase):
             self.assertFalse({"result.json", "answer.md"} & {f.name for f in (d / "ws").iterdir()})
             return r, calls, bodies
 
-    def test_an_answer_with_no_commit_is_posted_without_a_marker(self):
+    LEDGER = ('<!-- factory-replies: {"v":1,"from":"2026-12-14T10:00:00Z","action":"revise",'
+              '"replies":{"review":[21],"comment":[13]},"run":555,"done":true} -->')
+
+    def test_an_answer_that_didnt_merge_a_conflicted_pr_first_says_why(self):
+        r, calls, bodies = self.run_step("done", self.ANSWER, MERGE_SKIPPED="dependency")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("\n\n**Not merged first:** this PR conflicts with the default branch, but a dependency file would "
+                      "be in conflict", bodies[0])
+        self.assertTrue(bodies[0].startswith(self.LEDGER))
+
+    def test_a_revision_that_stopped_at_its_merge_says_so_and_keeps_the_requests(self):
+        res = {**self.ANSWER, "status": "escalated", "reason": "Keeping both would drop main's retry.", "resolve": [],
+               "findings": [{"severity": "major", "location": "api/a.py", "summary": "Decision for CD: which retry?"}]}
+        r, calls, bodies = self.run_step("escalated", res, STOPPED="yes", BASE="a" * 40, MERGED="b" * 40,
+                                         DEFAULT_BRANCH="main")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, [f"{self.POST} -f body", self.UNLABEL])
+        # CD's requests are kept for the next revision (a stopped ledger line: consumed, never answered); the head's
+        # record makes it tried.
+        self.assertEqual(markers.find(bodies[0], "replies"),
+                         {"v": 1, "from": "2026-12-14T10:00:00Z", "action": "stopped",
+                          "replies": {"comment": [13], "review": [21]}, "run": 555, "done": True})
+        self.assertEqual(markers.find(bodies[0], "resolve"), {"v": 1, "head": "a" * 40, "merged": "b" * 40,
+                                                              "status": "escalated"})
+        self.assertIn("**Not revised: the merge stopped.** Keeping both", bodies[0])
+        self.assertIn("Decision for CD", bodies[0])
+        self.assertIn("factory revise · [run]", bodies[0])
+        # It says the requests are kept and what's needed, never to say them again.
+        self.assertIn("Your requests are kept: reply with the decision above (or request changes with it, or add "
+                      "`factory:revise`), and the next revision merges `main` first and answers them.", bodies[0])
+        self.assertNotIn("again what you asked", bodies[0])
+        # A check that wouldn't pass is no decision: the way on is continue, once its cause is gone.
+        check = {**res, "findings": [{"severity": "major", "location": "api/a.py", "summary": "The API tests fail."}]}
+        r, calls, bodies = self.run_step("escalated", check, STOPPED="yes", BASE="a" * 40, MERGED="b" * 40,
+                                         DEFAULT_BRANCH="main")
+        self.assertIn("Your requests are kept: once the cause is gone, ask for the revision again (request changes, add "
+                      "`factory:revise`, or reply that the factory should continue)", bodies[0])
+        # A run that didn't pass its requests (an older post step) can't keep them, and says so.
+        r, calls, bodies = self.run_step("escalated", res, STOPPED="yes", BASE="a" * 40, MERGED="b" * 40,
+                                         DEFAULT_BRANCH="main", REQUESTS="")
+        self.assertIsNone(markers.find(bodies[0], "replies"))
+        self.assertIn("the factory couldn't keep them", bodies[0])
+
+    def test_an_answer_with_no_commit_is_posted_without_a_count(self):
+        # No factory-revise marker, so it isn't counted; the ledger's marker opens it, so what it answered is
+        # consumed (R4).
         r, calls, bodies = self.run_step("done", self.ANSWER)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(calls, [f"{self.POST} -F body", self.UNLABEL])
-        self.assertEqual(bodies[0], (
+        self.assertEqual(bodies[0], self.LEDGER + "\n" + (
             "**The revision made no change.** No change was needed. The exact +5 second edge is already tested, so "
             "this revision adds no commit.\n\n"
             "1. **Does the benchmark-tick test cover a timestamp exactly 5 seconds ahead? Say which test; if none, add "
             "one.**: Done. Yes. TestBenchmarkTimestamp.test_timestamp_tolerance (test_validators.py:140-155), case "
             "'+5s' expects True; '+5s+1us' expects False.\n\n"
             f"<sub>factory revise · [run]({RUN_URL}) · no commit: not counted toward the revision limit</sub>\n"))
+
+    def test_a_failed_revision_carries_the_runs_knowledge_record(self):
+        failed = dict(self.ANSWER, status="failed", reason="Nothing could change: the request needs a schema change.")
+        r, calls, bodies = self.run_step("failed", failed, knowledge="")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(bodies[0], "**The revision made no change.** Nothing could change: the request needs a schema change."
+                                    "\n\n**Knowledge opened:** not recorded (the agent job recorded nothing).\n\n "
+                                    f"<sub>factory revise · [run]({RUN_URL})</sub>")
+        _, _, bodies = self.run_step("failed", failed)
+        self.assertEqual(bodies[0], "**The revision made no change.** Nothing could change: the request needs a schema change. "
+                                    f"<sub>factory revise · [run]({RUN_URL})</sub>")
+
+    def test_the_answer_carries_the_runs_knowledge_record(self):
+        # knowledge_record.py's dropdown, above the footer; a record the agent job didn't make is one line.
+        r, calls, bodies = self.run_step("done", self.ANSWER, knowledge="")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(bodies[0].endswith(
+            "'+5s' expects True; '+5s+1us' expects False.\n\n"
+            "**Knowledge opened:** not recorded (the agent job recorded nothing).\n\n"
+            f"<sub>factory revise · [run]({RUN_URL}) · no commit: not counted toward the revision limit</sub>\n"),
+            bodies[0])
 
     def test_the_answers_agent_text_is_escaped(self):
         answer = json.loads(json.dumps(self.ANSWER))
@@ -741,6 +1210,7 @@ class ReportComment(unittest.TestCase):
         r, calls, bodies = self.run_step("done", answer)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         lines = bodies[0].splitlines()
+        self.assertEqual(lines.pop(0), self.LEDGER)
         # Nothing the agent wrote opens the comment with a marker, mentions anyone or links an issue.
         self.assertEqual(lines[0], "**The revision made no change.** &lt;!-- factory-revise: 9 --> Asked @\u200bcd "
                                    "about #\u200b12.")
@@ -761,6 +1231,21 @@ class ReportComment(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("::error::revise output contains a credential-like string; not posting", r.stdout)
                 self.assertEqual(calls, [])
+
+    def test_a_done_answer_with_a_failed_check_is_not_posted(self):
+        # A failing check belongs to an escalated revision (implement_guard.py check_failed); with no commit, the
+        # guard never saw it, so this step refuses it before the ledger line consumes the requests.
+        answer = json.loads(json.dumps(self.ANSWER))
+        answer["verification"].append({"what": "`pytest -q api/common`", "state": "failed", "note": "1 failed."})
+        for status, bundle in (("done", ""), ("awaiting-approval", "yes")):
+            with self.subTest(status=status, bundle=bundle):
+                r, calls, _ = self.run_step(status, dict(answer, status=status), bundle=bundle, comment="Y29tbWVudA==")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"::error::a {status} revision lists a failed check", r.stdout)
+                self.assertEqual(calls, [])
+        # Escalated, or one whose checks all ran clean, posts as before.
+        r, calls, _ = self.run_step("done", self.ANSWER)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_token_shaped_failed_reason_is_not_posted(self):
         failed = {**self.ANSWER, "status": "failed", "reason": "The run printed ghp_" + "A" * 36 + "."}

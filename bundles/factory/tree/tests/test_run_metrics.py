@@ -35,7 +35,7 @@ class Record(unittest.TestCase):
             "v": 1, "stage": "spec", "issue": 47, "workflow": "factory-plan", "run_id": 123, "run_attempt": 2,
             "status": "awaiting-approval", "end": "success", "lost": None, "cost": 4.25, "turns": 40, "duration_ms": 9000,
             "models": ["claude-haiku-5-5", "claude-opus-5-5"], "denials": 1,
-            "inputs": {"tier": "full", "advisor": "auto", "model": "claude-opus-5-5"}})
+            "inputs": {"tier": "full", "advisor": "auto", "model": "claude-opus-5-5"}, "knowledge": None})
         self.assertNotIn("agent words", json.dumps(r))
         self.assertNotIn("words", json.dumps(r))
 

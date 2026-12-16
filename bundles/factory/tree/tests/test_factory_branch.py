@@ -170,6 +170,215 @@ class Switch(FactoryBranch):
         self.assertIn("S .claude/settings.json", git("ls-files", "-v", ".claude", cwd=self.ws))
 
 
+class SwitchMerge(FactoryBranch):
+    """switch --merge (a resolve): the job merges the default branch into the PR's head, so the files sandboxed Bash
+    can't write (a root package.json, .claude/) land, and the agent is left only the conflicted files."""
+
+    def setUp(self):
+        super().setUp()
+        # The PR changes api/a.py and adds api/b.py; main then changes api/a.py the other way, a root package.json and
+        # .claude/, and adds a file of its own.
+        self.add_to_branch({"api/a.py": "a from the PR\n"})
+        git("checkout", "-q", "main", cwd=self.src)
+        write(self.src, {"api/a.py": "a from main\n", "package.json": '{"private": true, "v": 2}\n',
+                         ".claude/settings.json": '{"v": "newer"}\n', "web/new.ts": "export {}\n"})
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", "main moves again", cwd=self.src)
+        git("push", "-q", str(self.remote), "main", cwd=self.src)
+        git("pull", "-q", "--ff-only", cwd=self.ws)
+        self.merged = git("rev-parse", "HEAD", cwd=self.ws)
+        self.conflicts = self.temp / "conflicts"
+
+    def merge(self):
+        self.assertEqual(self.run_script("fetch", self.BRANCH).returncode, 0)
+        return self.run_script("switch", self.head, "--merge", self.merged, str(self.conflicts))
+
+    def test_the_default_branchs_files_land_and_only_the_conflict_is_left(self):
+        r = self.merge()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.conflicts.read_text(), "api/a.py\0")
+        self.assertEqual(git("rev-parse", "MERGE_HEAD", cwd=self.ws), self.merged)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.ws), self.head)
+        # Merged by the job: the root package.json and main's new file, staged; the PR's own file still there.
+        self.assertEqual((self.ws / "package.json").read_text(), '{"private": true, "v": 2}\n')
+        self.assertEqual((self.ws / "web/new.ts").read_text(), "export {}\n")
+        self.assertEqual((self.ws / "api/b.py").read_text(), "b\n")
+        self.assertIn("<<<<<<<", (self.ws / "api/a.py").read_text())
+        self.assertIn("|||||||", (self.ws / "api/a.py").read_text())  # diff3: the merge base's lines too
+        unmerged = git("diff", "--name-only", "--diff-filter=U", cwd=self.ws).splitlines()
+        self.assertEqual(unmerged, ["api/a.py"])
+        # The configuration is main's, hidden from git after the merge, and still main's in the index.
+        self.assertEqual((self.ws / ".claude/settings.json").read_text(), '{"v": "newer"}\n')
+        self.assertIn("S .claude/settings.json", git("ls-files", "-v", ".claude", cwd=self.ws))
+        # The agent's part: resolve, add, commit. The merge commit's tree carries main's configuration and package.json.
+        write(self.ws, {"api/a.py": "a from both\n"})
+        git("add", "api/a.py", cwd=self.ws)
+        git(*IDENTITY, "commit", "-q", "-m", "chore: merge main", cwd=self.ws)
+        self.assertEqual(git("log", "-1", "--format=%P", cwd=self.ws).split(), [self.head, self.merged])
+        self.assertEqual(git("show", "HEAD:.claude/settings.json", cwd=self.ws), '{"v": "newer"}')
+        self.assertEqual(git("show", "HEAD:package.json", cwd=self.ws), '{"private": true, "v": 2}')
+        self.assertEqual(git("status", "--porcelain", cwd=self.ws), "")
+
+    def test_a_clean_merge_is_left_staged_with_no_conflicts(self):
+        write(self.src, {"api/a.py": "a from the PR\n"})  # main now agrees with the PR
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", "main agrees", cwd=self.src)
+        git("push", "-q", str(self.remote), "main", cwd=self.src)
+        git("pull", "-q", "--ff-only", cwd=self.ws)
+        self.merged = git("rev-parse", "HEAD", cwd=self.ws)
+        r = self.merge()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.conflicts.read_bytes(), b"")
+        self.assertEqual(git("rev-parse", "MERGE_HEAD", cwd=self.ws), self.merged)
+
+    def test_a_merge_that_carries_the_prs_edit_into_a_protected_path_stops_before_the_install(self):
+        # main moves api/tool.py to .claude/ while the PR edits it: git carries the edit there cleanly, beside the
+        # conflict in api/a.py. The install would run from that tree, so the merge stops here.
+        git("checkout", "-q", "main", cwd=self.src)
+        write(self.src, {"api/tool.py": "".join(f"line {i}\n" for i in range(30))})
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", "a tool", cwd=self.src)
+        git("checkout", "-q", "-B", self.BRANCH, "main", cwd=self.src)
+        write(self.src, {"api/a.py": "a from the PR\n",
+                         "api/tool.py": "".join(f"line {i}\n" for i in range(29)) + "line 29 from the PR\n"})
+        git(*IDENTITY, "commit", "-q", "-am", "the PR edits the tool", cwd=self.src)
+        git("push", "-q", "--force", str(self.remote), self.BRANCH, cwd=self.src)
+        self.head = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "main", cwd=self.src)
+        git("mv", "api/tool.py", ".claude/tool.py", cwd=self.src)
+        write(self.src, {"api/a.py": "a from main, again\n"})
+        git(*IDENTITY, "commit", "-q", "-am", "main moves the tool", cwd=self.src)
+        git("push", "-q", str(self.remote), "main", cwd=self.src)
+        git("pull", "-q", "--ff-only", cwd=self.ws)
+        self.merged = git("rev-parse", "HEAD", cwd=self.ws)
+        r = self.merge()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(".claude/tool.py", r.stderr)
+        self.assertIn("a path the factory never changes", r.stderr)
+        self.assertEqual(subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=self.ws).returncode, 1)
+
+    def test_a_pr_that_has_the_default_branch_already_has_nothing_to_merge(self):
+        # A repeat dispatch after a resolve: the PR's head contains the default branch's.
+        self.assertEqual(self.run_script("fetch", self.BRANCH).returncode, 0)
+        r = self.run_script("switch", self.merged, "--merge", self.merged, str(self.conflicts))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.conflicts.read_bytes(), b"")
+        self.assertEqual(subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=self.ws).returncode, 1)
+
+    def test_a_merge_that_cant_start_fails(self):
+        self.assertEqual(self.run_script("fetch", self.BRANCH).returncode, 0)
+        r = self.run_script("switch", self.head, "--merge", "0" * 40, str(self.conflicts))
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.run_script("switch", self.head, "--merge", "main", str(self.conflicts)).returncode, 2)
+
+
+from test_resolve import git_at_least  # noqa: E402
+
+
+@unittest.skipUnless(git_at_least(2, 38), "needs git 2.38 or later (merge-tree --write-tree)")
+class TestMerge(SwitchMerge):
+    """test-merge: whether merging the default branch's head into the PR's conflicts, and whether the factory may merge
+    it, from git's merge on objects. The resolve and a revision that merges first both ask it."""
+
+    def verdict(self, head=None):
+        self.assertEqual(self.run_script("fetch", self.BRANCH).returncode, 0)
+        r = self.run_script("test-merge", head or self.head, self.merged)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Nothing is checked out or merged.
+        self.assertEqual(subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=self.ws).returncode, 1)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.ws), self.merged)
+        return r.stdout
+
+    def main_moves(self, files):
+        git("checkout", "-q", "main", cwd=self.src)
+        write(self.src, files)
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", "main moves once more", cwd=self.src)
+        git("push", "-q", str(self.remote), "main", cwd=self.src)
+        git("pull", "-q", "--ff-only", cwd=self.ws)
+        self.merged = git("rev-parse", "HEAD", cwd=self.ws)
+
+    def test_a_conflict_to_resolve(self):
+        # main's root package.json and .claude/ merge cleanly: only api/a.py conflicts.
+        self.assertEqual(self.verdict(), "conflicts\n")
+
+    def test_a_clean_merge_and_a_pr_that_has_it_already(self):
+        self.main_moves({"api/a.py": "a from the PR\n"})
+        self.assertEqual(self.verdict(), "clean\n")
+        self.assertEqual(self.verdict(self.merged), "clean\n")
+
+    def test_a_workflow_the_merge_brings_in_is_cds(self):
+        self.main_moves({".github/workflows/ci.yml": "on: push\n"})
+        self.assertEqual(self.verdict(), "workflows .github/workflows/ci.yml\n")
+
+    def test_a_dependency_file_in_conflict_is_cds(self):
+        for path in ("package.json", "web/package-lock.json", "api/requirements-dev.txt", "pyproject.toml",
+                     "src/App/App.csproj", "src/Lib/Lib.fsproj", "App.sln", "src/App.slnx", "uv.lock",
+                     "pnpm-workspace.yaml",
+                     ".config/dotnet-tools.json", "firebase.json", "NuGet.Config", "src/nuget.config",
+                     "Directory.Build.targets", "Directory.Packages.props"):
+            with self.subTest(path=path):
+                self.add_to_branch({"api/a.py": "a from the PR\n", path: "from the PR\n"})
+                self.main_moves({path: f"from main {path}\n"})
+                self.assertEqual(self.verdict(), f"dependency {path}\n")
+
+    def test_a_file_named_like_one_isnt_a_dependency(self):
+        for path in ("docs/package.json.md", "web/src/package.ts", "api/a_requirements.py"):
+            with self.subTest(path=path):
+                self.add_to_branch({"api/a.py": "a from the PR\n", path: "from the PR\n"})
+                self.main_moves({path: f"from main {path}\n"})
+                self.assertEqual(self.verdict(), "conflicts\n")
+
+    def test_more_conflicted_files_than_a_result_notes_is_cds(self):
+        many = {f"api/m{i}.py": "from the PR\n" for i in range(41)}
+        self.add_to_branch({"api/a.py": "a from the PR\n", **many})
+        self.main_moves({p: f"from main {p}\n" for p in many})
+        self.assertEqual(self.verdict(), "many 42\n")
+
+    def test_a_merge_that_carries_the_prs_edit_into_a_protected_path_is_cds(self):
+        # switch --merge's own refusal (its test above), found on objects first: a revision then answers CD unmerged.
+        git("checkout", "-q", "main", cwd=self.src)
+        write(self.src, {"api/tool.py": "".join(f"line {i}\n" for i in range(30))})
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", "a tool", cwd=self.src)
+        git("checkout", "-q", "-B", self.BRANCH, "main", cwd=self.src)
+        write(self.src, {"api/a.py": "a from the PR\n",
+                         "api/tool.py": "".join(f"line {i}\n" for i in range(29)) + "line 29 from the PR\n"})
+        git(*IDENTITY, "commit", "-q", "-am", "the PR edits the tool", cwd=self.src)
+        git("push", "-q", "--force", str(self.remote), self.BRANCH, cwd=self.src)
+        self.head = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "main", cwd=self.src)
+        git("mv", "api/tool.py", ".claude/tool.py", cwd=self.src)
+        self.main_moves({"api/a.py": "a from main, again\n"})
+        self.assertEqual(self.verdict(), "protected .claude/tool.py\n")
+
+    def test_a_document_prs_edit_carried_out_of_its_paths_is_cds(self):
+        # A spec or plan PR (doc): main moves a document the PR edits out of docs/, beside a conflict, and git carries
+        # the PR's edit to the new path. Any stage's merge would take it; a planning stage's may not.
+        plan = "docs/current_work/planning/d1_x_plan.md"
+        lines = "".join(f"line {i}\n" for i in range(30))
+        git("checkout", "-q", "main", cwd=self.src)
+        write(self.src, {plan: lines, "docs/_index.md": "| D1 | x | Draft |\n"})
+        git("add", "-A", cwd=self.src)
+        git(*IDENTITY, "commit", "-q", "-m", "a longer plan", cwd=self.src)
+        git("checkout", "-q", "-B", self.BRANCH, "main", cwd=self.src)
+        write(self.src, {"docs/_index.md": "| D1 | x | Draft |\n| D2 | y | Draft |\n",
+                         plan: lines.replace("line 29\n", "line 29 from the PR\n")})
+        git(*IDENTITY, "commit", "-q", "-am", "the PR edits the plan", cwd=self.src)
+        git("push", "-q", "--force", str(self.remote), self.BRANCH, cwd=self.src)
+        self.head = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "main", cwd=self.src)
+        git("mv", plan, "api/plan.md", cwd=self.src)
+        self.main_moves({"docs/_index.md": "| D1 | x | Draft |\n| D3 | z | Draft |\n"})
+        self.assertEqual(self.verdict(), "conflicts\n")
+        self.assertEqual(self.run_script("test-merge", self.head, self.merged, "doc").stdout, "protected api/plan.md\n")
+        self.assertEqual(self.run_script("test-merge", self.head, self.merged, "spec").returncode, 1)
+
+    def test_bad_arguments(self):
+        self.assertEqual(self.run_script("test-merge", "main", self.merged).returncode, 1)
+        self.assertEqual(self.run_script("test-merge", self.head, "0" * 40).returncode, 1)
+
+
 class Push(FactoryBranch):
     def setUp(self):
         super().setUp()

@@ -1,0 +1,206 @@
+# Factory conflict sweep (process/factory.md § Resolving conflicts, D7 rule 7). A push to the default branch (a merge,
+# almost always), the daily schedule, or CD's dispatch: a hosted job with no agent tests each open factory code PR
+# against the default branch's head (open_work.py conflicts, git merge-tree on objects, running no PR's code). A clean
+# PR is left alone, even behind. A conflicted one whose head the factory hasn't tried yet (one try per PR head: the
+# App's factory-resolve markers), and that nothing holds (revise_gate.sh resolve --check), is resolved: the writer
+# posts its start, with a started marker, and dispatches factory-revise.yml with resolve, two at most a sweep, oldest
+# first. A held PR gets one notice per head and reason: one the check found, one held at its dispatch, and one past the
+# sweep's resolves, which waits its turn. CD's dispatch with a PR retries that one, tried or not.
+name: factory-conflicts
+run-name: "factory-conflicts${{ inputs.pr && format(' for PR {0}', inputs.pr) || '' }}"
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # A backstop, should a push's run not start. GitHub delays or drops scheduled runs.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: One PR to try again, whether its head was tried or not (empty for every factory PR)
+        type: string
+        default: ""
+
+permissions: {}
+
+# One sweep at a time: a newer push replaces a waiting sweep, which reads the default branch's head when it starts.
+concurrency:
+  group: factory-conflicts
+
+jobs:
+  check:
+    # The default branch's own pushes only (a schedule runs on it too).
+    if: github.ref_name == (github.event.repository.default_branch || github.ref_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Read-only: it reads the PRs, their comments and the issues' halts and runs, and writes nothing.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+    outputs:
+      found: ${{ steps.check.outputs.found }}
+      # Whether the writer has anything to do: a resolve to start or a hold to post.
+      act: ${{ steps.check.outputs.act }}
+    steps:
+      # The default branch's head as the job starts (never an older event's commit), with its whole history, so the
+      # merge test needs no merge base from the API.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test each factory PR against the default branch
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # A schedule's event can leave the repository out: its ref is the default branch then.
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PR" ]; then
+            [[ $PR =~ ^[1-9][0-9]*$ ]] || { echo "::error::pr isn't a PR number"; exit 1; }
+            python3 -I .github/factory/open_work.py conflicts "$RUNNER_TEMP/conflicts.json" --pr "$PR"
+          else
+            python3 -I .github/factory/open_work.py conflicts "$RUNNER_TEMP/conflicts.json"
+          fi
+          # What the writer acts on, bounded: the PRs to resolve and the held, each with at most 10 conflicted files, and
+          # those past this sweep's resolves, which wait their turn (their notice: the PR and its head alone).
+          echo "found=$(jq -c '{merged, resolve: [.resolve[] | .conflicted |= .[0:10]], held: [.held[] | .conflicted |= .[0:10]],
+                                waiting: [.waiting[] | {pr, head}]}' \
+            "$RUNNER_TEMP/conflicts.json")" >> "$GITHUB_OUTPUT"
+          echo "act=$(jq -r 'if (.resolve | length) + (.held | length) + (.waiting | length) > 0 then "yes" else "no" end' \
+            "$RUNNER_TEMP/conflicts.json")" >> "$GITHUB_OUTPUT"
+          jq -r '"Default branch at \(.merged[0:12]): resolve \([.resolve[].pr]), held \([.held[] | "\(.pr) (\(.why))"]), waiting \([.waiting[].pr]), errors \([.errors[] | "\(.pr): \(.why)"])"' \
+            "$RUNNER_TEMP/conflicts.json" >> "$GITHUB_STEP_SUMMARY"
+
+  writer:
+    needs: check
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.check.outputs.act == 'yes'
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 10
+    permissions:
+      # Dispatches each resolve (D1 rule 2: dispatch advances), and reads the PR's runs again just before.
+      actions: write
+      # resolve_notice.py and the revise gate's check, from the default branch.
+      contents: read
+      # The gate's check, again just before each dispatch: the PR, its issue and their comments.
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
+          persist-credentials: false
+
+      # Comments on a PR, as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Start each resolve and post each hold
+        env:
+          FOUND: ${{ needs.check.outputs.found }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # CD's dispatch for one PR: it tries that PR's head again, tried or not.
+          ONE_PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$FOUND" > "$RUNNER_TEMP/found.json"
+          # A PR's head now, while it's open into the default branch; empty otherwise (closed, retargeted, unreadable).
+          live_head() { gh api "repos/$GH_REPO/pulls/$1" \
+                          --jq "select(.state == \"open\" and .base.ref == \"$DEFAULT_BRANCH\") | .head.sha" 2> /dev/null || true; }
+          merged=$(jq -r .merged "$RUNNER_TEMP/found.json")
+          failed=0
+          # Each resolve: dispatched first, then its start posted (a started marker, which makes the head tried however
+          # the run ends). A dispatch that fails leaves the head untried, for the next sweep.
+          while IFS= read -r entry; do
+            pr=$(jq -r .pr <<< "$entry") head=$(jq -r .head <<< "$entry") workflow=$(jq -r .workflow <<< "$entry")
+            jq -c .conflicted <<< "$entry" > "$RUNNER_TEMP/conflicted.json"
+            # A re-run of this job after its dispatch finds the head's started record: never a second resolve. CD's
+            # dispatch for one PR asks for a try, tried or not: only a start this run posted counts then (--run), so a
+            # re-run of it after its dispatch finds that, and one whose dispatch failed tries. Records that can't be
+            # read start nothing: only the word untried dispatches, and the next sweep reads them again.
+            tried=$(python3 -I .github/factory/resolve_notice.py tried "$pr" "$head" ${ONE_PR:+--run "$GITHUB_RUN_ID"}) \
+              || tried=unknown
+            if [ "$tried" = tried ]; then
+              echo "PR #$pr's head was tried already: not dispatching again" >> "$GITHUB_STEP_SUMMARY"; continue
+            elif [ "$tried" != untried ]; then
+              echo "::error::PR #$pr's resolve records couldn't be read: not dispatching"; failed=1; continue
+            fi
+            # The holds again, just before the dispatch: a revision that started (and another queued) since the check
+            # would be displaced by a resolve joining its concurrency group.
+            code=0
+            why=$(PR="$pr" GH_TOKEN="$ACTIONS_TOKEN" bash .github/factory/revise_gate.sh resolve --check | tail -n 1) || code=$?
+            if [ "$code" != 0 ] || [ "${why%% *}" != none ]; then
+              echo "PR #$pr: held at dispatch (${why:-the check failed}); the next sweep tries again" >> "$GITHUB_STEP_SUMMARY"
+              # Nothing waits in silence (CD, 2026-12-15): a hold that came up since the check gets its notice, once per
+              # head and reason, as one the check found does. A check that failed has no reason to give, a PR pushed
+              # since gets none for its old head, and a head another resolve tried meanwhile keeps its outcome as the
+              # newest record (what tried and the handler read).
+              if [ "$code" = 0 ] && [ "$(live_head "$pr")" = "$head" ] \
+                 && [ "$(python3 -I .github/factory/resolve_notice.py tried "$pr" "$head" 2> /dev/null)" = untried ]; then
+                reason=${why%% *} gate=""
+                if [ "$reason" = gate ] && [ "$why" != gate ]; then gate=${why#gate }; fi
+                python3 -I .github/factory/resolve_notice.py held "$pr" "$head" "$merged" "$reason" ${gate:+"$gate"} \
+                  || failed=1
+              fi
+              continue
+            fi
+            if GH_TOKEN="$ACTIONS_TOKEN" gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f pr="$pr" \
+                 -f requester=factory-conflicts -f resolve=true; then
+              python3 -I .github/factory/resolve_notice.py started "$pr" "$head" "$merged" "$RUNNER_TEMP/conflicted.json" \
+                || failed=1
+              echo "Resolving PR #$pr ($workflow)" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::couldn't dispatch $workflow for PR #$pr"; failed=1
+            fi
+          done < <(jq -c '.resolve[]' "$RUNNER_TEMP/found.json")
+          # Each hold: its notice, once per head and reason.
+          while IFS= read -r entry; do
+            pr=$(jq -r .pr <<< "$entry") head=$(jq -r .head <<< "$entry") why=$(jq -r .why <<< "$entry")
+            gate=$(jq -r '.gate // ""' <<< "$entry")
+            python3 -I .github/factory/resolve_notice.py held "$pr" "$head" "$merged" "$why" ${gate:+"$gate"} || failed=1
+          done < <(jq -c '.held[]' "$RUNNER_TEMP/found.json")
+          # Each one past this sweep's resolves: its notice that it waits its turn, once per head. A notice only (no
+          # resolve record): it changes nothing a sweep or resolve reads. Not for a PR a re-run of this job finds closed,
+          # retargeted or pushed since (it reuses the check's list), nor a head tried since, which no sweep tries again;
+          # and none once the default branch has moved past what the check merged, whose own sweep checks them again.
+          # With the job's token: the App's has no contents permission, and the commits API needs it on a private repo.
+          # Read only when a PR waits; a read that fails says nothing either way: the notices wait for the next sweep,
+          # and the job says why.
+          base_now=""
+          if [ "$(jq '.waiting // [] | length' "$RUNNER_TEMP/found.json")" != 0 ] \
+             && ! base_now=$(GH_TOKEN="$ACTIONS_TOKEN" gh api "repos/$GH_REPO/commits/$DEFAULT_BRANCH" --jq .sha); then
+            echo "::error::the default branch's head couldn't be read: no turn notices this sweep"; failed=1; base_now=""
+          fi
+          if [ "$base_now" = "$merged" ]; then
+            jq -c '.waiting[]?' "$RUNNER_TEMP/found.json" > "$RUNNER_TEMP/waiting.json"
+          else
+            : > "$RUNNER_TEMP/waiting.json"
+          fi
+          while IFS= read -r entry; do
+            pr=$(jq -r .pr <<< "$entry") head=$(jq -r .head <<< "$entry")
+            [ "$(live_head "$pr")" = "$head" ] || continue
+            tried=$(python3 -I .github/factory/resolve_notice.py tried "$pr" "$head") || tried=unknown
+            [ "$tried" = untried ] || continue
+            python3 -I .github/factory/resolve_notice.py turn "$pr" "$head" || failed=1
+          done < "$RUNNER_TEMP/waiting.json"
+          exit "$failed"

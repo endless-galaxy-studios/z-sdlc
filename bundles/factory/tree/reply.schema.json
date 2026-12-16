@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "action",
+    "answer",
+    "replies"
+  ],
+  "properties": {
+    "action": {
+      "description": "One of the actions the context's allowed list holds; unclear when CD's meaning is",
+      "type": "string",
+      "enum": [
+        "answer",
+        "continue",
+        "revise",
+        "carry-on",
+        "unclear"
+      ]
+    },
+    "answer": {
+      "description": "What the factory says back, in words, for CD: the answer, what it does next, or the question that would make the reply clear",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1500
+    },
+    "replies": {
+      "description": "The replies your action is for, as kind:id from the context's replies (comment:123): every one of them, unless some are about something else (a PR comment unrelated to the question the issue waits on, say), which the factory then reads again on their own",
+      "type": "array",
+      "maxItems": 300,
+      "items": {
+        "type": "string",
+        "pattern": "^(comment|review|inline):[1-9][0-9]*$",
+        "maxLength": 40
+      }
+    }
+  }
+}

@@ -1,38 +1,50 @@
-# Factory resume (phase 1b). When CD replies on an issue waiting in `factory:needs-input`,
-# restart the stage named by the latest `<!-- factory-stage: X -->` question comment, with
-# the whole thread as context (F7). Restart = workflow_dispatch of factory-X.yml with GITHUB_TOKEN
-# (dispatch is the one event it may trigger; the App has no actions permission). Labels and
-# comments go out as the factory App, like every other factory writer job.
+# Factory resume (phase 1b). CD replied on an issue waiting in `factory:needs-input`, and the reply handler
+# (factory-reply.yml) read it as "continue": it claimed the reply and dispatches this, which restarts the stage named
+# by the latest `<!-- factory-stage: X -->` question comment, with the whole thread as context (F7) and the claim, whose
+# replies (on the issue or a PR) the stage reads as CD's answer (process/factory.md D1 rule 7). Restart =
+# workflow_dispatch of factory-X.yml with GITHUB_TOKEN (dispatch is the one event it may trigger; the App has no
+# actions permission). Labels and comments go out as the factory App, like every other factory writer job. The
+# claim is in the title, which is how the handler's sweep finds the run a claim started.
 # Stage contract (marker grammar, who may post markers): .github/factory/README.md.
 name: factory-resume
+run-name: "factory-resume #${{ inputs.issue_number }} claim-${{ inputs.claim }}"
 
 on:
-  issue_comment:
-    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: The issue waiting in factory:needs-input
+        type: number
+        required: true
+      claim:
+        description: The reply handler's claim comment, whose replies this acts on
+        type: string
+        required: true
+      requester:
+        description: Who wrote the claimed reply (the handler checked it's CD; checked again here)
+        type: string
+        required: true
 
 permissions: {}
 
+env:
+  ISSUE_NUMBER: ${{ inputs.issue_number }}
+
 jobs:
   resume:
-    # Issues only (issue_comment also fires on PRs); waiting on CD; never a bot. Whether the author is CD
-    # is people.py's check, the first step: never author_association, which the workflow token reads as
-    # CONTRIBUTOR for a private organization member.
-    if: >-
-      !github.event.issue.pull_request &&
-      github.event.issue.state == 'open' &&
-      contains(github.event.issue.labels.*.name, 'factory:needs-input') &&
-      github.event.comment.user.type != 'Bot'
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}
     timeout-minutes: 5
     concurrency:
-      group: factory-resume-${{ github.event.issue.number }}
+      group: factory-resume-${{ inputs.issue_number }}
     permissions:
       actions: write
       contents: read
-      # Only the failure report's fallback, if the App token can't be made.
+      # The failure report's fallback, if the App token can't be made; and the issue's comments (wait_notice.py).
       issues: write
+      # The item's PRs and their comments, which the recheck reads as the reply handler does (reply_state.py).
+      pull-requests: read
     steps:
       # people.py, from the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,20 +52,22 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      # Before the App token: a reply that isn't CD's restarts nothing.
+      # Before the App token: the handler checked the reply is CD's at intake; the requester check runs here too, as
+      # at every start, and a reply that isn't CD's restarts nothing.
       - name: Is the reply CD's
         id: cd
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          AUTHOR: ${{ github.event.comment.user.login }}
-          AUTHOR_TYPE: ${{ github.event.comment.user.type }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          AUTHOR: ${{ inputs.requester }}
+          CLAIM: ${{ inputs.claim }}
         run: |
           set -euo pipefail
-          # 0: CD; 1: not CD, a plain no; anything else: the check failed, which fails the step.
+          [[ $CLAIM =~ ^[1-9][0-9]*$ ]] || { echo "::error::not a claim: $CLAIM"; exit 1; }
+          # 0: CD; 1: not CD, a plain no; anything else: the check failed, which fails the step. A dispatch's
+          # requester is a login alone, so people.py looks its type up.
           code=0
-          python3 -I .github/factory/people.py is-cd --login "$AUTHOR" --type "$AUTHOR_TYPE" || code=$?
+          python3 -I .github/factory/people.py is-cd --login "$AUTHOR" || code=$?
           case $code in
             0) echo "cd=true" >> "$GITHUB_OUTPUT" ;;
             1) echo "cd=false" >> "$GITHUB_OUTPUT"
@@ -79,9 +93,11 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           DISPATCH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
           # gh would otherwise look the default branch up via GraphQL, which needs contents access.
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CLAIM: ${{ inputs.claim }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           # The event's label snapshot can be stale (two quick replies): re-check live,
@@ -89,16 +105,59 @@ jobs:
           waiting=$(gh issue view "$ISSUE_NUMBER" --json labels,state \
             -q '.state == "OPEN" and any(.labels[]; .name == "factory:needs-input")')
           if [ "$waiting" != true ]; then
+            # Something moved it on since CD's reply (another start, a close): the recheck says what waits now (a newer
+            # question, what going on would start, a run working, or nothing). Else its stage reads CD's answer in the
+            # thread, whatever restarted it: nothing to ask CD again.
+            # Never handing the reply back (--no-hand-back): a run working was started by what moved it on, and reads
+            # CD's answer in the thread.
+            again=$(GH_TOKEN="$DISPATCH_TOKEN" \
+                    python3 -I .github/factory/reply_act.py recheck "$ISSUE_NUMBER" "$CLAIM" --no-hand-back) || again=""
+            note=$(tail -n +2 <<< "$again")
+            grep -q '^Not ' <<< "$note" \
+              || note="Not restarted: this issue isn't waiting on its question any more (something else moved it on since your reply), so nothing ran twice."
+            gh issue comment "$ISSUE_NUMBER" --body "$note <sub>factory resume · [run]($RUN_URL)</sub>" || true
             echo "#$ISSUE_NUMBER is closed or no longer waiting; nothing to do" >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          # No work is done twice (CD, 2026-12-15): this run may have waited in a queue, so the stage the claim restarts
+          # is checked again: a run of it since the claim, or a newer question since, and nothing restarts.
+          # A stage run working hands the claim back instead (as the App: APP_TOKEN), and the note is empty. APP_TOKEN
+          # first: bash assigns a command's prefix left to right, so one after GH_TOKEN's would read the new value.
+          check=$(APP_TOKEN="$GH_TOKEN" GH_TOKEN="$DISPATCH_TOKEN" \
+                  python3 -I .github/factory/reply_act.py recheck "$ISSUE_NUMBER" "$CLAIM")
+          if [ "$(head -n 1 <<< "$check")" != go ]; then
+            note=$(tail -n +2 <<< "$check")
+            if [ -n "$note" ]; then
+              gh issue comment "$ISSUE_NUMBER" --body "$note <sub>factory resume · [run]($RUN_URL)</sub>"
+            fi
+            echo "Skipped: ${note:-a stage run is working, so the reply was handed back}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           # Markers count only on line 1 of a comment posted by a factory writer job: the App's bot
           # user, by ID (its login's case varies between API responses), whose key only
           # default-branch jobs in %{environments.writer} can use.
           marker=$(gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --paginate \
-            --jq '.[] | select(.user.type == "Bot" and .user.id == %{app.user_id}) | .body
-                  | capture("\\A<!-- factory-stage: (?<s>[a-z-]+)(?<kv>( [^>]*)?) -->")? | "\(.s)\t\(.kv)"' | tail -n 1)
+            --jq '.[] | select(.user.type == "Bot" and .user.id == %{app.user_id}) | .id as $id | .body
+                  | capture("\\A<!-- factory-stage: (?<s>[a-z-]+)(?<kv>( [^>]*)?) -->")? | "\($id)\t\(.s)\t\(.kv)"' | tail -n 1)
+          cid=${marker%%$'\t'*}
+          marker=${marker#*$'\t'}
           stage=${marker%%$'\t'*}
           kv=${marker#*$'\t'}
+          # The question the recheck checked is the one this restarts from: a newer one asked since gets its own answer.
+          checked=$(sed -n 3p <<< "$check")
+          if [ -n "$checked" ] && [ "$checked" != "$cid" ]; then
+            # The recheck, read again, names the newer question with its options (reply_act.py question_note); one that
+            # handed the reply back (a run working) said so itself.
+            again=$(APP_TOKEN="$GH_TOKEN" GH_TOKEN="$DISPATCH_TOKEN" \
+                    python3 -I .github/factory/reply_act.py recheck "$ISSUE_NUMBER" "$CLAIM") || again=""
+            note=$(tail -n +2 <<< "$again")
+            if [ "$(head -n 1 <<< "$again")" != skip ] || [ -n "$note" ]; then
+              grep -q '^Not ' <<< "$note" \
+                || note="Not restarted: the factory asked a newer question while your reply waited, and your reply was to the one before it, so it isn't taken as this one's answer. It waits for your answer there."
+              gh issue comment "$ISSUE_NUMBER" --body "$note <sub>factory resume · [run]($RUN_URL)</sub>"
+            fi
+            echo "Skipped: a newer question since the recheck" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # The workflow that restarts the stage, the label that shows it in flight, and its dispatch inputs, from
           # stages.json (stages.py): an execute marker's plan and PR are each checked whole.
           if ! restart=$(python3 -I .github/factory/stages.py resume "$stage" "$kv" 2> "$RUNNER_TEMP/resume-refused"); then
@@ -112,18 +171,26 @@ jobs:
           # Claim: swap to the stage's label so the issue always shows it's in flight (stage
           # workflows ignore labels set by a bot; the stage's writer job replaces it).
           gh issue edit "$ISSUE_NUMBER" --add-label "$label" --remove-label factory:needs-input
-          if ! GH_TOKEN="$DISPATCH_TOKEN" gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER" "${extra[@]}"; then
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          # The claim goes with it: the stage reads its replies, wherever CD posted them, as CD's answer.
+          if ! GH_TOKEN="$DISPATCH_TOKEN" gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER" \
+               -f claim="$CLAIM" "${extra[@]}"; then
             gh issue edit "$ISSUE_NUMBER" --add-label factory:needs-input --remove-label "$label"
             echo "::error::dispatch of $workflow failed; label restored"; exit 1
           fi
           echo "Restarted $stage for #$ISSUE_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+          # Nothing waits in silence (CD, 2026-12-15): a stage of this issue already queued or running holds the
+          # restarted run in the issue's concurrency group, where it can't say so. Said once on the issue, as the App
+          # (wait_notice.py: the job's token reads the runs); a failure here is the hourly sweep's to make up.
+          # APP_TOKEN first: a prefix assignment sees the ones before it, so it takes the App's before GH_TOKEN changes.
+          APP_TOKEN="$GH_TOKEN" GH_TOKEN="$DISPATCH_TOKEN" python3 -I .github/factory/wait_notice.py check "$ISSUE_NUMBER" \
+            --expect "$workflow" --since "$since" || echo "::warning::couldn't check whether $workflow waits its turn"
 
       - name: Report failure
         if: failure()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           STAGE_LABEL: ${{ steps.restart.outputs.label }}
           STAGE: ${{ steps.restart.outputs.stage }}

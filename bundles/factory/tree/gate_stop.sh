@@ -23,6 +23,8 @@ fi
 t=$RUNNER_TEMP
 GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/pulls/$PR" > "$t/pr.json"
 GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > "$t/comments.ndjson"
+# ASCII only, for gates.py (the broker's copy splits its input with splitlines()): json_lines.py.
+python3 -I "$here/json_lines.py" ascii "$t/comments.ndjson"
 GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/contents/$PLAN?ref=$DEFAULT_BRANCH" > "$t/plan.json"
 python3 -I "$here/gates.py" tracker --repo "$GH_REPO" --app-id "$app_id" --factory-dir "$here" --pr-json "$t/pr.json" \
   --comments "$t/comments.ndjson" --plan-meta "$t/plan.json" --plan "$PLAN" --stopped-at "$gate" --out "$t/tracker.md"

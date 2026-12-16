@@ -2,6 +2,8 @@
 writes its issue comment; the schema it shares with the agent; and the workflows that route an issue through it
 only when the project has the step."""
 
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -9,9 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
+import markers  # noqa: E402
 import reproduce_report as rr  # noqa: E402
 
 RUN = "https://github.com/acme/app/actions/runs/123"
@@ -85,11 +89,44 @@ class Comment(unittest.TestCase):
         self.assertIn("The project's CI runs a spec at that path.", body)
 
     def test_not_reproduced_asks_cd_with_a_stage_marker(self):
-        body = rr.comment(result(status="not-reproduced", reason="Which deck?", spec={"path": "", "content": ""}),
-                          "42", RUN)
-        self.assertTrue(body.startswith("<!-- factory-stage: reproduce -->\n\n"))
+        res = result(status="not-reproduced", reason="Which deck?", spec={"path": "", "content": ""})
+        body = rr.comment(res, "42", RUN)
+        first, second, third = body.split("\n")[:3]
+        self.assertEqual((first, third), ("<!-- factory-stage: reproduce -->", ""))
+        # The question is the writer's, in the same leading block: the summary is what it found, and it has no options.
+        app = {"user": {"id": 1}, "body": body}
+        self.assertEqual(markers.read(app, "questions", 1),
+                         {"v": 1, "stage": "reproduce", "questions": [
+                             {"id": "q1", "found": res["summary"], "ask": rr.ASK, "options": []}]})
         self.assertIn("**What would change it:** Which deck\\?", body)
         self.assertNotIn("### The reproducing spec", body)
+        self.assertNotIn(markers.LEFT_OUT, body)
+
+    def test_the_spec_goes_before_the_question_does(self):
+        # A long summary makes the question's marker longer than the line that says it was left out.
+        res = result(status="not-reproduced", reason="Which deck?", summary="Every step behaved. " * 50)
+
+        def post(cap):
+            with tempfile.TemporaryDirectory() as tmp:
+                pathlib.Path(tmp, "r.json").write_text(json.dumps(res))
+                with mock.patch.object(rr.guard, "MAX_POST", cap), \
+                        mock.patch.object(sys, "argv", ["x", f"{tmp}/r.json", "42", RUN, tmp]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    code = rr.main()
+                body = pathlib.Path(tmp, "comment.md").read_text() if code == 0 else ""
+                return code, body
+
+        _, full = post(60_000)
+        _, short = post(len(full.encode()) - 1)
+        _, bare = post(len(short.encode()) - 1)
+        self.assertIn("```ts", full)
+        self.assertNotIn("```ts", short)
+        self.assertIsNotNone(markers.find(short, "questions"))
+        self.assertNotIn(markers.LEFT_OUT, short)
+        self.assertIsNone(markers.find(bare, "questions"))
+        self.assertIn(markers.LEFT_OUT, bare)
+        self.assertTrue(bare.startswith("<!-- factory-stage: reproduce -->\n\n"), bare)
+        self.assertEqual(post(len(bare.encode()) - 1), (1, ""))
 
     def test_the_fence_outlasts_the_specs_backticks(self):
         content = "const s = `a ```` b`;\n"
@@ -141,6 +178,14 @@ class Comment(unittest.TestCase):
                                 str(pathlib.Path(tmp) / "out2")], capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
             self.assertIn("refused", r.stdout)
+
+
+class Knowledge(unittest.TestCase):
+    def test_the_dropdown_sits_above_the_footer(self):
+        lines = ["<details><summary>Knowledge opened: 0 of 0 mapped files</summary>", "", "</details>"]
+        body = rr.comment(result(), "42", RUN, knowledge=lines)
+        self.assertIn("\n\n" + "\n".join(lines) + "\n\n<sub>factory reproduce", body)
+        self.assertNotIn("Knowledge opened", rr.comment(result(), "42", RUN))
 
 
 class VideoFlag(unittest.TestCase):
@@ -196,7 +241,8 @@ class Routing(unittest.TestCase):
         dispatch = step("factory-triage.yml", "Start the next stage")
         write_settings = {"run": 'printf "%s" "$SETTINGS" > .github/factory/factory.json'}
         issue = {"user": {"id": 7}, "body": "", "labels": []}
-        data = {"issue": issue, "repos/o/r/issues/7": issue}
+        # No plan PR open (open_work.py planning, read with the job's token).
+        data = {"issue": issue, "repos/o/r/issues/7": issue, "repos/o/r/pulls": []}
         for host, stages, flagged, state, want in (
                 (None, [], True, "ready-to-plan", "plan"), ("", ["reproduce"], True, "ready-to-plan", "plan"),
                 ("10.0.0.5", ["implement"], True, "ready-to-plan", "plan"),
@@ -208,12 +254,18 @@ class Routing(unittest.TestCase):
                 result = {"state": state, "tier": "direct" if want == "implement" else "lite", "advisor": "none", "needs_repro": flagged,
                           "comment": "Example", "advisor_reason": "", "questions": [],
                           "estimate": {"validity": "high", "correctness": "high", "effort": "light"}}
-                results, _, writes = Steps().run_steps(data, {"ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main"},
-                    (write_settings, {"SETTINGS": json.dumps(settings)}), (apply, {"RESULT": json.dumps(result)}),
+                # The rest of the settings as they are (the App, which the open-PR check reads), browser aside.
+                rest = {k: v for k, v in json.loads((FACTORY / "factory.json").read_text()).items() if k != "browser"}
+                results, _, writes = Steps().run_steps(data, {"ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main",
+                                                              "GITHUB_RUN_ID": "555", "GITHUB_RUN_ATTEMPT": "1",
+                                                              "READ_TOKEN": "read"},
+                    (write_settings, {"SETTINGS": json.dumps({**rest, **settings})}), (apply, {"RESULT": json.dumps(result)}),
                     (dispatch, lambda out: {"REPRO": out["repro"], "STATE": out["state"]}))
                 self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
                 stage = "implement" if want == "reproduce" else want
-                args = ["workflow", "run", f"factory-{stage}.yml", "--ref", "main", "-f", "issue_number=7"]
+                # The factory's own continuation: held while CD's replies wait (factory-implement and -plan's start).
+                args = ["workflow", "run", f"factory-{stage}.yml", "--ref", "main", "-f", "issue_number=7",
+                        "-f", "continuation=555.1"]
                 if want == "reproduce":
                     args.extend(["-f", "reproduce=true"])
                 self.assertEqual([v["call"] for v in writes if v.get("call", [])[:2] == ["workflow", "run"]], [args])

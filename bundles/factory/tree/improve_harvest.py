@@ -37,6 +37,8 @@ import zipfile
 
 # The factory App's bot user, from this repository's factory.json (beside this file).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import json_lines  # noqa: E402
+import markers  # noqa: E402
 import people  # noqa: E402
 import settings as factory_settings  # noqa: E402
 
@@ -63,7 +65,11 @@ FILED = re.compile(r"^- #[0-9]+ \(F[0-9]{1,2}\): filed", re.M)
 UNCHECKED = re.compile(r"^Unchecked at merge, so not filed: (F[0-9]{1,2}(?:, F[0-9]{1,2})*)\.$", re.M)
 COST = re.compile(r"\*\*Models and cost:\*\* (claude-[a-z0-9.-]+(?:, claude-[a-z0-9.-]+)*); \$([0-9]+\.[0-9]{2}) at API rates"
                   r"(?:; ([0-9]+) turns)?")
-QUESTION_ITEM = re.compile(r"^[0-9]{1,2}\. ", re.M)
+# A question in a stop comment's words, for one with no factory-questions marker: `**1. ` now (its marker left out for
+# size; an option's line and what was found start `- `), `1. ` before questions had options. The Discovery notes
+# aren't read.
+QUESTION_ITEM = re.compile(r"^\*\*[0-9]{1,2}\. ", re.M)
+LEGACY_QUESTION_ITEM = re.compile(r"^[0-9]{1,2}\. ", re.M)
 RUN_ISSUE = re.compile(r"#([0-9]{1,7})\b")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 TRIAGE_STATES = {"ready-for-dispatch", "ready-to-plan", "needs-input", "wait"}
@@ -89,7 +95,7 @@ DECISIONS = {"accept": "accepted", "reject": "rejected", "defer": "deferred"}
 CLAUSE = re.compile(r"^(accept|reject|defer)(?:ed)?\b[\s:]*([0-9]{1,3}(?:\s*(?:,|and|&|\s)\s*[0-9]{1,3})*)\b\s*[:,.\-–—]?\s*(.*)$",
                     re.I)
 METRIC_KEYS = {"v", "stage", "issue", "workflow", "run_id", "run_attempt", "status", "end", "lost", "cost", "turns",
-               "duration_ms", "models", "denials", "inputs"}
+               "duration_ms", "models", "denials", "inputs", "knowledge"}
 
 
 def iso(value):
@@ -126,6 +132,12 @@ def clauses(body):
             numbers = [int(n) for n in re.findall(r"[0-9]{1,3}", m.group(2))]
             out.append((DECISIONS[m.group(1).lower()], numbers, cap(m.group(3), 300)))
     return out
+
+
+def unclaused(body):
+    """A reply on a report without its decisions: the parts clauses() doesn't read, each on its own line."""
+    return "\n".join(part.strip() for part in re.split(r"[\n;·]+", body or "")
+                     if part.strip() and not CLAUSE.match(part.strip().strip("`*_ ")))
 
 
 def report_marker(body):
@@ -365,12 +377,21 @@ class Harvest:
                        and within(c["created_at"])), None)
         body = comment.get("body") or ""
         rounds = body.split("### Questions", 1)
+        # The marker's questions when there is one (the comment is the App's: issue_signals read it so).
+        asked = markers.find(body, "questions")
+        if asked and isinstance(asked.get("questions"), list):
+            count = len(asked["questions"])
+        elif len(rounds) > 1:
+            words = rounds[1].split("<details>", 1)[0]
+            count = len(QUESTION_ITEM.findall(words)) or len(LEGACY_QUESTION_ITEM.findall(words))
+        else:
+            count = None
         hours = None
         if answer:
             hours = round((iso(answer["created_at"]) - iso(comment["created_at"])).total_seconds() / 3600, 1)
         return {"id": f"question:{comment['id']}", "kind": "question", "at": comment["created_at"], "issue": n,
                 "url": comment.get("html_url"), "stage": marker.group(1), "pr": int(params["pr"]) if params.get("pr", "").isdigit() else None,
-                "questions": len(QUESTION_ITEM.findall(rounds[1])) if len(rounds) > 1 else None,
+                "questions": count,
                 "answered_at": answer["created_at"] if answer else None, "hours_to_answer": hours,
                 "answer_url": answer.get("html_url") if answer else None,
                 "text": cap(LEADING_MARKERS.sub("", body), 800), "answer_text": cap(answer.get("body")) if answer else ""}
@@ -547,7 +568,7 @@ class GhApi:
 
     def list(self, path, key=None):
         jq = f".{key}[] | tojson" if key else ".[] | tojson"
-        return [json.loads(line) for line in self._run(["--paginate", path, "--jq", jq]).splitlines() if line]
+        return json_lines.parse(self._run(["--paginate", path, "--jq", jq]))
 
     def raw(self, path):
         return self._run([path], binary=True)

@@ -122,6 +122,22 @@ class Filters(Report):
     def test_unmark_only_escapes_markers(self):
         self.assertEqual(self.jq("unmark", self.TEXT), self.TEXT.replace("<!--", "&lt;!--") + "\n")
 
+    def test_unmention_keeps_refs(self):
+        # Triage's comment: no one notified, and the issues and PRs it names still link (D7 rule 4).
+        self.assertEqual(self.jq("unmark | unmention", self.TEXT),
+                         self.TEXT.replace("<!--", "&lt;!--").replace("@cd", f"@{ZWSP}cd") + "\n")
+
+    def test_triage_posts_its_text_unmarked_and_unmentioned(self):
+        import yaml
+        step = next(s for s in yaml.safe_load((FACTORY.parent / "workflows" / "factory-triage.yml").read_text())
+                    ["jobs"]["apply"]["steps"] if s.get("name") == "Apply label and comment")["run"]
+        for field in (".comment", ".advisor_reason"):
+            self.assertIn(f"{field} | unmark | unmention", step)
+        self.assertNotRegex(step, r"unmark'|unmark\)|unmark \| gsub")
+        # The questions are questions.py's, which posts them literal: no marker, mention or issue link
+        # (test_questions.Render.test_agent_text_cant_mark_mention_or_link).
+        self.assertIn("questions.py render triage", step)
+
 
 class Labels(Report):
     def labels(self, names, *args):
@@ -168,6 +184,29 @@ class Labels(Report):
                     copies += 1
                     self.assertEqual(re.findall(r'"([^"]+)"', m.group(1)), want, path.name)
         self.assertEqual(copies, 1, "factory-plan.yml's failure report")
+
+    def test_an_open_code_prs_state_stays(self):
+        # A start that found the issue's own code PR open starts nothing: its in-flight label and a wait it moved past
+        # go; the PR's own state (factory:review-capped, factory:gate), a question still waiting on CD (a continued
+        # execution's, which resume needs the label for) and the properties stay.
+        self.fixture.write_text(json.dumps({"issue": {"labels": [{"name": n} for n in (
+            "factory:triage", "factory:ready-for-dispatch", "factory:wait", "factory:needs-input",
+            "factory:review-capped", "factory:gate", "factory:advisor", "bug")]}}))
+        r = self.run_script("pr-labels")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = [w["call"][2:] for w in map(json.loads, self.log.read_text().splitlines())]
+        self.assertEqual(calls, [["7", "--remove-label", "factory:triage,factory:ready-for-dispatch,factory:wait"]])
+        # Every state but the PR's own and a question: reply_state's list, less review-capped, gate and needs-input.
+        import sys
+        sys.path.insert(0, str(FACTORY))
+        import reply_state
+        self.assertEqual(set(reply_state.STATES) - {"factory:review-capped", "factory:gate", "factory:needs-input"},
+                         set(re.findall(r'"(factory:[a-z-]+)"', SCRIPT.read_text().split("pr-labels)")[1].split(";;")[0])))
+        # Nothing to drop: no call.
+        self.log.write_text("")
+        self.fixture.write_text(json.dumps({"issue": {"labels": [{"name": "factory:review-capped"}]}}))
+        self.assertEqual(self.run_script("pr-labels").returncode, 0)
+        self.assertEqual(self.log.read_text(), "")
 
     def test_unknown_advisor(self):
         self.fixture.write_text(json.dumps({"issue": {"labels": []}}))

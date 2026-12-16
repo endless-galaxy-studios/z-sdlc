@@ -8,9 +8,17 @@
 # open for CD stops before its plan's next production gate (awaiting-approval, design rule D4), as execute
 # does: stop-at-gate (gate_stop.sh) posts the gate tracker and asks factory-gate.yml for the gate run
 # CD approves, on the commit the revision pushed (factory-gate-stop.yml does it again if that job didn't run).
+# Resolve mode (resolve: process/factory.md § Resolving conflicts): no request, no revision counted. The gate checks
+# the holds (revise_gate.sh resolve); the agent job merges the default branch into the PR's head (factory_branch.sh
+# switch --merge) and the agent resolves the conflicted files, verifies and has the resolution reviewed; the guard
+# checks the merge against git's own (implement_guard.py, MERGED) and the writer posts what the resolution chose. A
+# resolve that stops pushes nothing.
 # Stage contract: .github/factory/README.md.
 name: factory-revise
-run-name: "factory-revise: PR #${{ inputs.pr }}"
+# The claim is always a word of the title (claim-none without one): the reply handler's sweep finds the run a claim
+# started by it, and a halt and the handler match the title whole (stages.py). A resolve the sweep or CD dispatched says
+# so in that word (claim-resolve); one CD's reply asked for carries the handler's claim, as a revision does.
+run-name: "factory-revise: PR #${{ inputs.pr }} claim-${{ inputs.claim || inputs.resolve && 'resolve' || 'none' }}"
 
 on:
   workflow_dispatch:
@@ -20,13 +28,24 @@ on:
         type: number
         required: true
       requester:
-        description: Who asked (the reviewer or labeller); needs write access
+        description: Who asked (the reviewer or labeller); needs write access. A resolve has none (its dispatch is the request)
         type: string
         required: true
+      claim:
+        description: The reply handler's claim, when CD's reply asked for this revision; its replies are the requests
+        type: string
+        default: ""
+      resolve:
+        description: Merge the default branch into the PR and resolve its conflicts (no request; counts toward no revision limit)
+        type: boolean
+        default: false
 
 permissions: {}
 
-# One revision per PR at a time; a second review while one runs queues behind it.
+# One revision per PR at a time; a second review while one runs queues behind it. A resolve shares the group: a revision
+# CD asks for while it works queues behind it and starts from the resolved head (its gate holds a resolve that finds a
+# revision waiting). Dispatching a resolve while a revision runs and another waits would displace the waiting one, which
+# GitHub cancels when a third joins: a resolve is dispatched only when the PR has none in flight (the sweep's --check).
 concurrency:
   group: factory-revise-${{ inputs.pr }}
 
@@ -47,15 +66,25 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
+      # A resolve holds while another revise run of the PR is queued or running.
+      actions: read
     outputs:
       proceed: ${{ steps.gate.outputs.proceed }}
       issue: ${{ steps.gate.outputs.issue }}
       branch: ${{ steps.gate.outputs.branch }}
       base: ${{ steps.gate.outputs.base }}
       revision: ${{ steps.gate.outputs.revision }}
+      # What this revision answers, by reply ID (kind:id words), and the ledger's cutoff its marker carries (R4).
+      requests: ${{ steps.gate.outputs.requests }}
+      cutoff: ${{ steps.gate.outputs.cutoff }}
       # The plan an execution PR executes, and its next gate this PR hasn't passed; empty for a direct fix.
       plan: ${{ steps.gate.outputs.plan }}
       next_gate: ${{ steps.gate.outputs.next_gate }}
+      # yes when an execution's plan or gates couldn't be read: whether a gate is left isn't known.
+      gates_unknown: ${{ steps.gate.outputs.gates_unknown }}
+      # A revision: whether it merges the default branch first when they conflict (yes), the PR is into another branch
+      # (no), or its head is where the factory carries it on from (continuation).
+      merge_first: ${{ steps.gate.outputs.merge_first }}
     steps:
       # The gate check comes from the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,7 +108,11 @@ jobs:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           REQUESTER: ${{ inputs.requester }}
-        run: .github/factory/revise_gate.sh code
+          CLAIM: ${{ inputs.claim }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # A resolve here is a code PR's: the gate refuses a spec or plan PR's (factory-revise-doc.yml's).
+          RESOLVE_KIND: code
+        run: .github/factory/revise_gate.sh ${{ inputs.resolve && 'resolve' || 'code' }}
 
   # Test fixtures whose source needs a secret (D2 rule 7; factory.json's fixtures): made on a
   # GitHub-hosted runner from the default branch and handed to the agent job as an artifact, so the agent
@@ -170,16 +203,28 @@ jobs:
     outputs:
       result: ${{ steps.claude.outputs.structured_output }}
       prepared: ${{ steps.prepare.outcome }}
+      # A resolve: the default branch's commit the job merged in, whether it merged cleanly (nothing to resolve), and what
+      # stopped it before the agent: a workflow the merge brings in, or a conflicted dependency file.
+      merged: ${{ steps.prepare.outputs.merged }}
+      # A revision of a conflicted PR that couldn't merge first (workflows or dependency), which its comment says.
+      merge-skipped: ${{ steps.prepare.outputs.merge-skipped }}
+      clean: ${{ steps.prepare.outputs.clean }}
+      workflows: ${{ steps.prepare.outputs.workflows }}
+      dependency: ${{ steps.prepare.outputs.dependency }}
       ran: ${{ steps.claude.outcome }}
       packaged: ${{ steps.package.outcome }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
+      # A revision that merged first and stopped at the merge: nothing to push, and the writer says why.
+      stopped: ${{ steps.package.outputs.stopped }}
       # The browser evidence evidence.py packed, and the artifacts it went up as (the writer job links them).
       evidence: ${{ steps.evidence.outputs.manifest }}
       evidence-report: ${{ steps.evidence-report.outputs.artifact-id }}
       evidence-video: ${{ steps.evidence-video.outputs.artifact-id }}
       evidence-trace: ${{ steps.evidence-trace.outputs.artifact-id }}
       stats: ${{ steps.stats.outputs.stats }}
+      # Which knowledge files the agents opened (knowledge_record.py), for the writer's dropdown.
+      knowledge: ${{ steps.knowledge.outputs.record }}
       # Why the agent step ended with no result, and whether its transcripts were kept.
       lost: ${{ steps.lost.outputs.why }}
       lost-log: ${{ steps.lost.outputs.saved }}
@@ -195,11 +240,16 @@ jobs:
       CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
       CHECKS: /__w/_temp/factory-checks
       ISSUE_NUMBER: ${{ needs.gate.outputs.issue }}
+      # The requests the gate read, by ID: agent_job.sh revise-context reads exactly these.
+      REQUESTS: ${{ needs.gate.outputs.requests }}
+      CLAIM: ${{ inputs.claim }}
       BRANCH: ${{ needs.gate.outputs.branch }}
       BASE: ${{ needs.gate.outputs.base }}
       REVISION: ${{ needs.gate.outputs.revision }}
       PLAN: ${{ needs.gate.outputs.plan }}
       NEXT_GATE: ${{ needs.gate.outputs.next_gate }}
+      RESOLVE: ${{ inputs.resolve }}
+      MERGE_FIRST: ${{ needs.gate.outputs.merge_first }}
     steps:
       - name: Clean workspace
         shell: bash
@@ -218,6 +268,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           # Everything this job runs comes from main, frozen before the switch: the PR's branch has main's
@@ -228,12 +279,75 @@ jobs:
           # branch must change no owned path: this job loads its agent configuration and runs its dependency
           # manifests (pip install, npm ci below).
           merge_base=$(READ_TOKEN="$GH_TOKEN" "$CHECKS/factory_branch.sh" check "$BRANCH" "$BASE" code)
-          # main's agent configuration (sdlc-revise among it) and CODEOWNERS laid over the PR's older copy.
-          "$CHECKS/factory_branch.sh" switch "$BASE"
-
-          # CD's review since the last revision, for the agent.
-          "$CHECKS/agent_job.sh" revise-context "$merge_base"
+          if [ "${RESOLVE:-}" = true ] || [ "${MERGE_FIRST:-no}" != no ]; then
+            # git's own merge, on objects, says whether the default branch's head (as this job checked it out) conflicts,
+            # and whether the factory may merge it, before anything is switched to (factory_branch.sh test-merge).
+            merged=$(git rev-parse HEAD)
+            verdict=$("$CHECKS/factory_branch.sh" test-merge "$BASE" "$merged")
+          fi
+          if [ "${RESOLVE:-}" = true ]; then
+            # A resolve: the job, never the agent, merges the default branch's head (the agent's sandbox can't write
+            # what the default branch changed at the root or in .github and .claude), then lays main's agent
+            # configuration over the merged tree. The agent is left the conflicted files.
+            echo "merged=$merged" >> "$GITHUB_OUTPUT"
+            case $verdict in
+              clean)
+                # The default branch moved on and the conflict is gone: nothing to resolve, nothing to push.
+                echo "clean=yes" >> "$GITHUB_OUTPUT"
+                echo "PR #$PR merges cleanly with $merged now: nothing to resolve." >> "$GITHUB_STEP_SUMMARY"
+                exit 0 ;;
+              workflows\ *)
+                # A workflow the default branch changed since this PR left it: the merge brings it in, and GitHub
+                # refuses the App's push of a commit that changes a workflow (no workflows permission, D2 rule 6).
+                echo "workflows=${verdict#* }" >> "$GITHUB_OUTPUT"
+                echo "PR #$PR's merge brings in a workflow change (${verdict#* }), which the App can't push: CD's to merge." >> "$GITHUB_STEP_SUMMARY"
+                exit 0 ;;
+              dependency\ *)
+                # A conflicted dependency file: the install below reads it with conflict markers in it, and a lock file
+                # is regenerated, never merged by hand, which sandboxed Bash can't do at the root (D2 rule 2).
+                echo "dependency=${verdict#* }" >> "$GITHUB_OUTPUT"
+                echo "PR #$PR's merge leaves a dependency file in conflict (${verdict#* }): CD's to merge." >> "$GITHUB_STEP_SUMMARY"
+                exit 0 ;;
+              protected\ *|many\ *)
+                # The merge would carry this PR's edit into a path the factory never changes, or leave more conflicted
+                # files than a result notes: CD's to merge.
+                echo "::error::PR #$PR's merge stops here ($verdict): CD's to merge"; exit 1 ;;
+            esac
+            # Conflicts (or none git can name, which switch --merge refuses: CD's to merge).
+            "$CHECKS/factory_branch.sh" switch "$BASE" --merge "$merged" "$RUNNER_TEMP/conflicts"
+            # What it resolves: the conflicted files, and the default branch's commits that touched each (data).
+            "$CHECKS/agent_job.sh" resolve-context "$merged" "$RUNNER_TEMP/conflicts"
+          else
+            # A revision of a PR the default branch conflicts with merges it first (process/factory.md § Resolving
+            # conflicts), then answers CD's requests on top. Not one into another branch (MERGE_FIRST no, the gate's),
+            # and not at a head the factory carries on from (continuation), or when the factory may not merge it: then
+            # it answers CD without merging and says why. A PR that merges cleanly, or is only behind, merges nothing.
+            if [ "${MERGE_FIRST:-no}" = continuation ] && [ "${verdict:-clean}" != clean ]; then verdict=continuation; fi
+            case ${verdict:-clean} in
+              conflicts)
+                merging=yes
+                echo "merged=$merged" >> "$GITHUB_OUTPUT"
+                "$CHECKS/factory_branch.sh" switch "$BASE" --merge "$merged" "$RUNNER_TEMP/conflicts"
+                "$CHECKS/agent_job.sh" resolve-context "$merged" "$RUNNER_TEMP/conflicts"
+                echo "PR #$PR conflicts with $merged: the revision merges it first." >> "$GITHUB_STEP_SUMMARY" ;;
+              *)
+                # main's agent configuration (sdlc-revise among it) and CODEOWNERS laid over the PR's older copy.
+                "$CHECKS/factory_branch.sh" switch "$BASE"
+                case ${verdict:-clean} in
+                  clean) ;;
+                  *) echo "merge-skipped=${verdict%% *}" >> "$GITHUB_OUTPUT" ;;
+                esac ;;
+            esac
+            # What this revision answers: the requests the gate read, by reply ID (R4), with their bodies.
+            "$CHECKS/agent_job.sh" revise-context "$merge_base"
+          fi
+          # Each agent's mapped knowledge with what each file covers, for the knowledge every dispatch names (after the switch:
+          # a file the checkout doesn't have is left out).
+          "$CHECKS/agent_job.sh" knowledge-map
           gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json number,title,body,url > "$GITHUB_WORKSPACE/.factory/issue-context.json"
+          # What else is in flight (D7), as .factory/open-work.json: a request whose change would undo or fight another
+          # open PR's is CD's call (sdlc-revise step 2). No claim check: this PR is the effort.
+          "$CHECKS/agent_job.sh" open-work
 
           # The stack profile's test services (its profiles/<profile>/services) on the container's loopback; sandboxed Bash
           # reaches them through /opt/factory/with-test-services. Their settings go in the project's env file.
@@ -244,12 +358,21 @@ jobs:
           git remote remove origin
 
           "$CHECKS/agent_job.sh" schema revise
+          context=revise-context
+          if [ "${RESOLVE:-}" = true ]; then context=resolve-context; fi
           {
-            echo "FACTORY_REVISE_CONTEXT=$GITHUB_WORKSPACE/.factory/revise-context.json"
+            echo "FACTORY_REVISE_CONTEXT=$GITHUB_WORKSPACE/.factory/$context.json"
+            if [ "${merging:-}" = yes ]; then
+              echo "FACTORY_MERGE=This revision starts mid-merge: the factory merged the default branch in, and $GITHUB_WORKSPACE/.factory/resolve-context.json lists the conflicted files to resolve before CD's requests (sdlc-revise, A revision of a conflicted PR). "
+            fi
             # No advisor for code stages (the comparison runs on #14, #18 and #19).
             echo "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1"
             # The run is killed at AGENT_MINUTES; stopping before then keeps the work (headless-mode.md).
-            echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, answer each request not reached as needs-your-call, and stop with status escalated and one major finding whose summary starts Unfinished and says what is left."
+            if [ "${RESOLVE:-}" = true ]; then
+              echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new, and stop with status escalated and one major finding whose summary starts Unfinished and says what is left: a resolve that stops pushes nothing."
+            else
+              echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, answer each request not reached as needs-your-call with a note that it was not reached (the factory keeps every request for the next revision), and stop with status escalated and one major finding whose summary starts Unfinished and says what is left."
+            fi
           } >> "$GITHUB_ENV"
 
       # The fixtures job's artifact (factory.json's fixtures), into the gitignored path it fills.
@@ -260,6 +383,10 @@ jobs:
           path: %{fixtures.path?}
 
       - name: Write MCP config
+        # Agent setup: not for a resolve that stopped before the agent (its prepare made no .factory/).
+        if: >-
+          steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.workflows == '' &&
+          steps.prepare.outputs.dependency == ''
         shell: bash
         run: |
           cfg=$("$CHECKS/agent_job.sh" mcp)
@@ -280,6 +407,10 @@ jobs:
 
       - name: Revise
         id: claude
+        # A resolve that merged cleanly, or stopped at a workflow or a dependency file, has nothing for the agent.
+        if: >-
+          steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.workflows == '' &&
+          steps.prepare.outputs.dependency == ''
         timeout-minutes: ${{ fromJSON(env.AGENT_MINUTES) }}
         # Execution service credential slots (services.py masks them in the sandbox; unused slots are empty).
         env:
@@ -294,7 +425,7 @@ jobs:
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
-          prompt: "/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ${{ env.FACTORY_BUDGET }}"
+          prompt: "/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ${{ env.FACTORY_MERGE }}${{ env.FACTORY_BUDGET }}"
           claude_args: >-
             --model %{models.revise}
             --advisor opus
@@ -314,21 +445,49 @@ jobs:
         shell: bash
         env:
           RESULT: ${{ steps.claude.outputs.structured_output }}
+          MERGED: ${{ steps.prepare.outputs.merged }}
         run: |
           set -euo pipefail
           # Nothing the agent started may outlive its step, and git runs only on a repository that checks out.
           "$CHECKS/agent_job.sh" quiesce
-          # Only a revision of an execution PR stops at a gate, and only before the plan's next one. The schema itself
-          # (fields, types, statuses, caps) the agent step enforces with --json-schema.
+          # Only a revision of an execution PR stops at a gate, and only before the plan's next one; a resolve answers no
+          # request, stops at no gate, and lists its resolutions; a revision that merged first lists them unless it
+          # stopped (escalated or failed), and one that didn't lists none. The schema itself (fields, types, statuses,
+          # caps) the agent step enforces with --json-schema.
           printf '%s' "$RESULT" | jq -e '
             ((.status == "awaiting-approval") == (.gate | test("^G[1-9][0-9]?$")))
             and (.status != "awaiting-approval" or (env.PLAN != "" and .gate == env.NEXT_GATE))
+            and (if env.RESOLVE == "true" then .gate == "" and (.responses | length) == 0
+                 elif env.MERGED != "" then (.resolve | length) > 0 or .status == "failed" or .status == "escalated"
+                 else (.resolve | length) == 0 end)
           ' > /dev/null || { echo "::error::the agent's result breaks the output rules"; exit 1; }
           status=$(printf '%s' "$RESULT" | jq -r .status)
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          # A revision that changed something needs commits on the PR's head, and nothing uncommitted. done may come
-          # back with none: a review that only asked a question, or asked for what's already true, gets its answer.
-          "$CHECKS/agent_job.sh" bundle "$BASE" "$RUNNER_TEMP/revise/revise.bundle" "$status" 'done?' escalated awaiting-approval
+          if [ "${RESOLVE:-}" != true ] && [ -n "${MERGED:-}" ] && { [ "$status" = failed ] || { [ "$status" = escalated ] \
+               && { [ "$(printf '%s' "$RESULT" | jq '.responses | length')" = 0 ] \
+                    || [ "$(git -c core.hooksPath=/dev/null rev-list --min-parents=2 --count HEAD "^$BASE" "^$MERGED")" = 0 ]; }; }; }; then
+            # A revision that merged first and stopped in its resolution (a decision for CD, or a check that wouldn't
+            # pass): escalated before answering any request, or before committing the merge (nothing could publish
+            # then); or failed. Nothing is pushed, the PR stays conflicted, and none of CD's requests was acted on.
+            # The writer says why, with a factory-resolve record for this head (resolve_notice.py).
+            echo "stopped=yes" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${RESOLVE:-}" = true ]; then
+            # A resolve publishes only when it's done: the merge and any fixes after it, bundled without the default
+            # branch's own commits (MERGED). Escalated or failed pushes nothing, and the PR stays conflicted.
+            "$CHECKS/agent_job.sh" bundle "$BASE" "$RUNNER_TEMP/revise/revise.bundle" "$status" done
+          else
+            # A revision that changed something needs commits on the PR's head, and nothing uncommitted. done may come
+            # back with none: a review that only asked a question, or asked for what's already true, gets its answer. One
+            # that merged first (MERGED) has the merge to publish, whatever else it did: it bundles the merge and what
+            # follows, without the default branch's own commits.
+            if [ -n "${MERGED:-}" ]; then
+              "$CHECKS/agent_job.sh" bundle "$BASE" "$RUNNER_TEMP/revise/revise.bundle" "$status" done escalated awaiting-approval
+            else
+              "$CHECKS/agent_job.sh" bundle "$BASE" "$RUNNER_TEMP/revise/revise.bundle" "$status" 'done?' escalated awaiting-approval
+            fi
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.package.outputs.bundle == 'yes'
@@ -398,6 +557,18 @@ jobs:
           EXEC: ${{ steps.claude.outputs.execution_file }}
         run: |
           "$CHECKS/agent_job.sh" stats
+
+      # Which knowledge files the run's agents opened (knowledge_record.py): from the runtime's own record of the
+      # step, never the workspace (D2 rule 4). Types, paths and numbers, for the writer's dropdown and the metrics.
+      - name: Record the knowledge its agents opened
+        id: knowledge
+        if: always() && steps.claude.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          "$CHECKS/agent_job.sh" knowledge
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.claude.outputs.execution_file != ''
@@ -473,6 +644,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      # The open PRs, for the revision's overlaps (open_work.py, D7), and the PR's comments, for its stop records.
+      pull-requests: read
+      # The issue's comments, for the stop records of the head this run started from (unfinished.py head-state).
+      issues: read
     outputs:
       # The commit pushed to the PR's branch: a gate stop asks for the gate on it.
       head: ${{ steps.check.outputs.head }}
@@ -482,6 +657,9 @@ jobs:
     env:
       BRANCH: ${{ needs.gate.outputs.branch }}
       BASE: ${{ needs.gate.outputs.base }}
+      RESOLVE: ${{ inputs.resolve }}
+      # A resolve's merge: the default branch's commit the agent job merged in (never the agent's say).
+      MERGED: ${{ needs.revise.outputs.merged }}
     steps:
       # The guard, CODEOWNERS and the review rules come from the default branch; the PR's head is fetched
       # beside it. No stored credentials: checkout's saved auth header would override the App token on push.
@@ -504,6 +682,7 @@ jobs:
         env:
           RESULT: ${{ needs.revise.outputs.result }}
           STATS: ${{ needs.revise.outputs.stats }}
+          KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
           ISSUE: ${{ needs.gate.outputs.issue }}
           REVISION: ${{ needs.gate.outputs.revision }}
           PLAN: ${{ needs.gate.outputs.plan }}
@@ -513,12 +692,54 @@ jobs:
           EVIDENCE_VIDEO: ${{ needs.revise.outputs.evidence-video }}
           EVIDENCE_TRACE: ${{ needs.revise.outputs.evidence-trace }}
           READ_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REQUESTS: ${{ needs.gate.outputs.requests }}
+          CUTOFF: ${{ needs.gate.outputs.cutoff }}
+          CLAIM: ${{ inputs.claim }}
+          MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
         run: |
           set -euo pipefail
           .github/factory/factory_branch.sh fetch "$BRANCH" > /dev/null
+          # A run that merged the default branch in pushes it only to a PR still into the default branch (retargeted
+          # while it ran, the default branch's commits don't belong there).
+          if [ -n "${MERGED:-}" ] && [ "$(GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref)" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::PR #$PR isn't into $DEFAULT_BRANCH any more: not pushing the merge"; exit 1
+          fi
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           printf '%s' "${STATS:-null}" > "$RUNNER_TEMP/stats.json"
-          python3 -I .github/factory/implement_guard.py "$RUNNER_TEMP/in/revise.bundle" "$BASE" \
+          if [ "${RESOLVE:-}" = true ]; then
+            # A resolve answers no request and counts toward no revision limit: no ledger line, no revision. The guard
+            # checks the merge against git's own merge of the PR's head and MERGED, which this checkout has (its whole
+            # history), and renders what the resolution chose.
+            unset REVISION
+          else
+            # The comment's second line: the requests this revision answered, by ID, which it consumes (R4).
+            REVISION_LEDGER=$(python3 -I .github/factory/reply_state.py ledger-line "$REQUESTS" "$CUTOFF" "$GITHUB_RUN_ID" \
+              ${CLAIM:+"$CLAIM"})
+            export REVISION_LEDGER
+            # The open PRs this revision's files overlap, and whether the PR would merge with each (D7): the comment lists
+            # them. Never fails the step. A revision that merged first counts its own files from git's own merge of the
+            # PR's head and MERGED (its tree), never the default branch's files the merge brought in.
+            since=$BASE
+            if [ -n "${MERGED:-}" ]; then
+              tree=$(git -c core.hooksPath=/dev/null merge-tree --write-tree --no-messages "$BASE" "$MERGED") || [ $? = 1 ] \
+                || tree=""
+              since=${tree%%$'\n'*}
+            fi
+            GH_TOKEN="$READ_TOKEN" GH_REPO="$GITHUB_REPOSITORY" python3 -I .github/factory/open_work.py overlaps \
+              "$RUNNER_TEMP/in/revise.bundle" "$since" "$BRANCH" "$RUNNER_TEMP/overlaps.json" --continued \
+              || echo "::warning::the open PRs this revision overlaps weren't checked"
+          fi
+          # Whether the head this run started from had work left (unfinished.py head-state, from the item's records): a
+          # revision or a resolve never finishes an execution's work, so the head it pushes carries that on, and its
+          # comment records it for carry-on (CD, 2026-12-15: nothing is marked ready that isn't).
+          { GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" --paginate --jq '.[]'
+            GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq '.[]'
+          } > "$RUNNER_TEMP/item-comments.ndjson"
+          STOPPED_BASE=$(python3 -I .github/factory/unfinished.py head-state %{app.user_id} "$PR" "$BASE" \
+            < "$RUNNER_TEMP/item-comments.ndjson")
+          export STOPPED_BASE STOPPED_PR=$PR
+          OVERLAPS="$RUNNER_TEMP/overlaps.json" python3 -I .github/factory/implement_guard.py "$RUNNER_TEMP/in/revise.bundle" "$BASE" \
             "$RUNNER_TEMP/result.json" "$ISSUE" "$RUN_URL" "$RUNNER_TEMP/out" revise "$RUNNER_TEMP/stats.json"
           echo "comment=$(base64 -w0 "$RUNNER_TEMP/out/comment.md")" >> "$GITHUB_OUTPUT"
           echo "head=$(cat "$RUNNER_TEMP/out/head")" >> "$GITHUB_OUTPUT"
@@ -560,14 +781,47 @@ jobs:
           STATUS: ${{ needs.revise.outputs.status }}
           BUNDLE: ${{ needs.revise.outputs.bundle }}
           RESULT: ${{ needs.revise.outputs.result }}
+          REQUESTS: ${{ needs.gate.outputs.requests }}
+          CUTOFF: ${{ needs.gate.outputs.cutoff }}
+          CLAIM: ${{ inputs.claim }}
+          KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
+          CLEAN: ${{ needs.revise.outputs.clean }}
+          DEPENDENCY: ${{ needs.revise.outputs.dependency }}
+          WORKFLOWS: ${{ needs.revise.outputs.workflows }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          STOPPED: ${{ needs.revise.outputs.stopped }}
+          MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
         run: |
           set -euo pipefail
+          if [ "${RESOLVE:-}" = true ] || [ "${STOPPED:-}" = yes ]; then
+            # A resolve's comment: what the resolution chose (the guard's), or why it pushed nothing. Each carries a
+            # factory-resolve marker for this PR head, which makes the head tried (one try per head), but a clean merge,
+            # which tried nothing. A revision that stopped at its merge (STOPPED) says so the same way, and keeps CD's
+            # requests for the next revision (a stopped ledger line: consumed, never answered).
+            python3 -I .github/factory/resolve_notice.py
+            if [ "${STOPPED:-}" = yes ]; then
+              gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/factory:revise" > /dev/null 2>&1 || true
+            fi
+            exit 0
+          fi
+          # A check that ran and still fails belongs to an escalated revision, never to one that says done or stops at
+          # a gate (implement_guard.py check_failed, which checks a revision with commits): refused here before the
+          # writer branches on them, so an answer with no commit doesn't post, or consume the requests, either.
+          if [ "$STATUS" = done ] || [ "$STATUS" = awaiting-approval ]; then
+            if ! printf '%s' "$RESULT" | jq -e '[.verification[]? | objects | select(.state == "failed")] | length == 0' \
+                 > /dev/null; then
+              echo "::error::a $STATUS revision lists a failed check (that is escalated, with the failure as a finding); not posting"
+              exit 1
+            fi
+          fi
           if [ "$STATUS" = failed ]; then
             # Nothing token-shaped (D2 rule 3), as for every post of agent text.
             printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
             .github/factory/report.sh check revise "$RUNNER_TEMP/result.json" '[.reason]'
             reason=$(printf '%s' "$RESULT" | jq -r '.reason | gsub("<!--"; "&lt;!--") | gsub("@(?=[A-Za-z0-9])"; "@\u200b") | gsub("#(?=[0-9])"; "#\u200b")')
-            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="**The revision made no change.** $reason <sub>factory revise · [run]($RUN_URL)</sub>" > /dev/null
+            # With the run's knowledge record (knowledge_record.py), when there is one.
+            k=$(python3 -I .github/factory/knowledge_record.py render --room "${#reason}" || true) nl=$'\n'
+            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="**The revision made no change.** $reason${k:+$nl$k$nl$nl} <sub>factory revise · [run]($RUN_URL)</sub>" > /dev/null
           elif [ "$BUNDLE" = yes ]; then
             printf '%s' "$COMMENT" | base64 -d > comment.md
             gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
@@ -577,13 +831,25 @@ jobs:
             # Nothing token-shaped (D2 rule 3), and agent text one line each, with no markers, mentions or #refs.
             printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
             .github/factory/report.sh check revise "$RUNNER_TEMP/result.json" '[.summary, .responses[]]'
+            # Its first line: the requests it answered, by ID, which it consumes (R4).
+            python3 -I .github/factory/reply_state.py ledger-line "$REQUESTS" "$CUTOFF" "$GITHUB_RUN_ID" ${CLAIM:+"$CLAIM"} \
+              > "$RUNNER_TEMP/answer.md"
             jq -L .github/factory -r --arg run "$RUN_URL" 'include "report";
               def one: clean | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ");
               {"done": "Done", "declined": "Declined", "needs-your-call": "Needs your call"} as $act
               | ["**The revision made no change.** \(.summary | one)", ""]
                 + [.responses | to_entries[] | "\(.key + 1). **\(.value.request | one)**: \($act[.value.action]). \(.value.note | one)"]
-                + ["", "<sub>factory revise · [run](\($run)) · no commit: not counted toward the revision limit</sub>"]
-              | join("\n")' "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/answer.md"
+              | join("\n")' "$RUNNER_TEMP/result.json" >> "$RUNNER_TEMP/answer.md"
+            # A conflicted PR it didn't merge first (a workflow, a dependency file, a merge git can't name, a head the
+            # factory carries on from): the PR still needs that merge.
+            if [ -n "${MERGE_SKIPPED:-}" ]; then
+              { echo; python3 -I .github/factory/resolve_notice.py skipped "$MERGE_SKIPPED"; } >> "$RUNNER_TEMP/answer.md"
+            fi
+            # Which knowledge files the run's agents opened (knowledge_record.py), as far as the answer has room for it.
+            python3 -I .github/factory/knowledge_record.py render --room "$(wc -c < "$RUNNER_TEMP/answer.md")" \
+              >> "$RUNNER_TEMP/answer.md" || true
+            printf '\n<sub>factory revise · [run](%s) · no commit: not counted toward the revision limit</sub>\n' "$RUN_URL" \
+              >> "$RUNNER_TEMP/answer.md"
             gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@"$RUNNER_TEMP/answer.md" > /dev/null
           else
             echo "::error::status $STATUS with no commits to publish"; exit 1
@@ -595,7 +861,8 @@ jobs:
       # that succeeded clears the issue's factory:review-capped. Only one that pushed commits counts: a failed one
       # and an answer that changed nothing post no factory-revise marker, and mark nothing here.
       - name: Mark the revision limit
-        if: needs.revise.outputs.bundle == 'yes'
+        # A resolve isn't a revision: it counts toward no limit, and marks nothing.
+        if: needs.revise.outputs.bundle == 'yes' && !inputs.resolve
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
@@ -662,6 +929,115 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: .github/factory/gate_stop.sh
 
+  # CD said carry on (its claim names this PR as carry_on, reply_act.py), and carry on means finish it (CD, 2026-12-16):
+  # a revision it started that finished with nothing left marks the draft ready, as carry-on does. Nothing is marked
+  # ready that isn't: the PR moved on from the revision's head, a request kept or a response that asks CD, a merge left
+  # undone, a newer reply or another run, a halt, a head whose record leaves work, or a gate, a held segment or an
+  # unfinished execution carry-on would see to first, and it stays a draft (reply_act.py finish-carry-on). Its own job,
+  # after the revision comment: a failure here never touches what the writer published, and never fails the run (which
+  # would make the sweep hand CD's reply back); re-running it checks again.
+  finish-carry-on:
+    needs: [gate, revise, writer]
+    if: >-
+      !cancelled() && needs.writer.result == 'success' && needs.revise.outputs.status == 'done'
+      && inputs.claim != '' && !inputs.resolve
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    # Reads the item as the reply handler does, its runs included (reply_state.py).
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      # reply_act.py comes from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Is CD's carry-on finished
+        id: finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CLAIM: ${{ inputs.claim }}
+          RUN_ID: ${{ github.run_id }}
+          # The commit the revision left: the one it pushed, or the PR head it started from when it answered alone.
+          HEAD_SHA: ${{ needs.writer.outputs.head || needs.gate.outputs.base }}
+          RESULT: ${{ needs.revise.outputs.result }}
+          MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
+          # A production gate this run's gate found left, or couldn't tell: never ready.
+          NEXT_GATE: ${{ needs.gate.outputs.next_gate }}
+          GATES_UNKNOWN: ${{ needs.gate.outputs.gates_unknown }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
+          out=$(python3 -I .github/factory/reply_act.py finish-carry-on "$PR" "$CLAIM" --head "$HEAD_SHA" \
+                --result "$RUNNER_TEMP/result.json")
+          echo "Carry-on: $(tr '\n' ' ' <<< "$out")" >> "$GITHUB_STEP_SUMMARY"
+          case "$(head -n 1 <<< "$out")" in
+            finished) echo "ready=yes" >> "$GITHUB_OUTPUT" ;;
+            # CD's carry-on that can't finish: said on the PR, so its draft never waits in silence (CD, 2026-12-15).
+            "not finished") echo "say=yes" >> "$GITHUB_OUTPUT"; { echo "why<<WHY_END"; tail -n +2 <<< "$out"; echo "WHY_END"; } >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        if: steps.finish.outputs.ready == 'yes' || steps.finish.outputs.say == 'yes'
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          # Comments on a PR need the pull-requests permission too.
+          permission-pull-requests: write
+
+      # Marking a draft ready is GraphQL's markPullRequestReadyForReview, which needs contents write too: made only for
+      # a finished carry-on, and used only to mark ready (factory-reply.yml's READY_TOKEN).
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: ready
+        if: steps.finish.outputs.ready == 'yes'
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Mark the carried-on draft ready
+        if: steps.finish.outputs.ready == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          READY_TOKEN: ${{ steps.ready.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          CLAIM: ${{ inputs.claim }}
+          RUN_ID: ${{ github.run_id }}
+          HEAD_SHA: ${{ needs.writer.outputs.head || needs.gate.outputs.base }}
+          RESULT: ${{ needs.revise.outputs.result }}
+          MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
+          # A production gate this run's gate found left, or couldn't tell: never ready.
+          NEXT_GATE: ${{ needs.gate.outputs.next_gate }}
+          GATES_UNKNOWN: ${{ needs.gate.outputs.gates_unknown }}
+        run: |
+          set -euo pipefail
+          # Checked again with the PR as it is now, then marked ready and said on the PR.
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
+          out=$(python3 -I .github/factory/reply_act.py finish-carry-on "$PR" "$CLAIM" --head "$HEAD_SHA" \
+                --result "$RUNNER_TEMP/result.json" --mark)
+          echo "Carry-on: $(tr '\n' ' ' <<< "$out")" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Say why the carried-on draft stays a draft
+        if: steps.finish.outputs.say == 'yes'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          WHY: ${{ steps.finish.outputs.why }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/issues/$PR/comments" -f body="**Not marked ready:** $WHY, so #$PR stays a draft. The factory marks it ready when you say to carry on once that's settled, or mark it ready yourself. <sub>factory revise · [run]($RUN_URL)</sub>" > /dev/null
+
   report-failure:
     needs: [gate, fixtures, revise, writer, stop-at-gate]
     if: failure()
@@ -693,6 +1069,11 @@ jobs:
           CHECKED: ${{ needs.writer.outputs.checked }}
           PUSHED: ${{ needs.writer.outputs.pushed }}
           STOP: ${{ needs.stop-at-gate.result }}
+          RESOLVE: ${{ inputs.resolve }}
+          BASE: ${{ needs.gate.outputs.base }}
+          MERGED: ${{ needs.revise.outputs.merged }}
+          # A resolve that found a clean merge tried nothing: its failure to say so records no try.
+          CLEAN: ${{ needs.revise.outputs.clean }}
         run: |
           if [ "$STOP" = failure ]; then
             gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory revise: the revision is posted, but stopping at the production gate failed ([run]($RUN_URL)): the gate tracker, the issue's label or the gate request; the run says which. Fix the cause, then re-run the run's failed jobs." > /dev/null
@@ -700,7 +1081,7 @@ jobs:
           fi
           if [ "$GATE" = failure ]; then why="This PR can't be revised by the factory."
           elif [ "$FIXTURES" = failure ]; then why="The fixtures job failed (factory.json's fixtures: restoring or making the test fixtures, or they held the secret)."
-          elif [ "$PREPARED" != success ]; then why="Preparing failed: no review comments since the last revision, the branch changes agent configuration, or the test services."
+          elif [ "$PREPARED" != success ]; then why="Preparing failed: the requests the gate gave couldn't be read, the branch changes agent configuration, or the test services."
           elif [ "$RAN" != success ] && [ -n "$LOST" ]; then
             why="The revise agent $LOST."
             if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (revise-session-log)."; fi
@@ -709,5 +1090,56 @@ jobs:
           elif [ "$CHECKED" = failure ]; then why="The commits were refused (a protected path, a size cap, a token-like string)."
           elif [ "$PUSHED" = failure ]; then why="The commits couldn't be pushed (the branch moved since the revision started)."
           else why="The revision comment couldn't be posted."; fi
-          gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory revise failed ([run]($RUN_URL)). $why This attempt doesn't count toward the revision limit; request changes again to retry." > /dev/null
+          if [ "${RESOLVE:-}" = true ]; then
+            # Only a PR the gate found to be a factory code PR hears about it: a dispatch naming anyone else's PR, or an
+            # issue, posts nothing there (D7 Forbids 2); the run page says why.
+            if [ "$GATE" = failure ]; then exit 0; fi
+            # A try the agent job started (both heads known) is recorded as failed for this PR head (one try per head).
+            record=""
+            if [ "${CLEAN:-}" != yes ] && [[ $BASE =~ ^[0-9a-f]{40}$ ]] && [[ $MERGED =~ ^[0-9a-f]{40}$ ]]; then
+              # Its own line, before the text: command substitution drops printf's trailing newlines.
+              record=$(printf '<!-- factory-resolve: {"v":1,"head":"%s","merged":"%s","status":"failed"} -->' "$BASE" "$MERGED")$'\n\n'
+            fi
+            if [ "$PUSHED" = success ]; then
+              # The merge is on the branch; only its comment is missing.
+              gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory resolve ([run]($RUN_URL)): the merge is pushed to this PR, but its comment couldn't be posted. Re-run the run's failed jobs to post it." > /dev/null
+            else
+              # A reply's continue resolves again only from a recorded try (the reply handler's conflicted row).
+              again="dispatch the resolve again"
+              if [ -n "$record" ]; then again="reply on this PR that the factory should continue, and it resolves again (or dispatch the resolve yourself)"; fi
+              gh api "repos/$GH_REPO/issues/$PR/comments" -f body="${record}Factory resolve failed ([run]($RUN_URL)). $why Nothing was pushed, and the PR is still conflicted. Fix the cause, then $again." > /dev/null
+            fi
+            exit 0
+          fi
+          # A revision that merged first and failed before pushing: its merge is a try for this PR head (one try per
+          # head), so the conflict sweep doesn't send a resolve after it.
+          record=""
+          if [ "$PUSHED" != success ] && [[ ${BASE:-} =~ ^[0-9a-f]{40}$ ]] && [[ ${MERGED:-} =~ ^[0-9a-f]{40}$ ]]; then
+            record=$(printf '<!-- factory-resolve: {"v":1,"head":"%s","merged":"%s","status":"failed"} -->' "$BASE" "$MERGED")$'\n\n'
+          fi
+          gh api "repos/$GH_REPO/issues/$PR/comments" -f body="${record}Factory revise failed ([run]($RUN_URL)). $why This attempt doesn't count toward the revision limit; request changes again to retry." > /dev/null
           gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/factory:revise" > /dev/null 2>&1 || true
+
+  drain:
+    # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
+    # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
+    # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
+    needs: [gate, fixtures, revise, writer, stop-at-gate, finish-carry-on, report-failure]
+    if: always() && needs.gate.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A failed dispatch never fails the stage's run (a lift re-runs a paused run that failed): the hourly sweep
+      # hands the replies over instead.
+      - name: Hand CD's waiting replies to the reply handler
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ITEM: pr-${{ inputs.pr }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          gh workflow run factory-reply.yml --ref "$DEFAULT_BRANCH" -f item="$ITEM" -f source=drain -f finished_run="$RUN_ID"

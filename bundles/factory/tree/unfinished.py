@@ -19,10 +19,36 @@ Implement's continue_pr carries on from a PR's head when the newest record for t
 from the head the last finished gate ran on: a push since either wasn't part of the stop. A run that continued and
 pushed nothing (it failed early) leaves the head where the record has it, so retrying it is accepted.
 
+Every stop that pushed to a code PR also records the head it stopped at, and whether work is left there (CD,
+2026-12-15: "Nothing is marked ready that isn't"):
+
+  <!-- factory-stopped: {"v":1,"pr":45,"head":"<sha>","run":123,"work":"execution"} -->
+
+implement's writer puts it in its comment on the issue for every stop that pushed (done, escalated, unfinished, a gate
+stop), and a revision's or a resolve's comment on the PR carries it too. work is what's left at that head: "execution"
+(an unfinished stop, a gate stop or production gates still to pass, an implement run's "Unfinished" finding, or the
+execution work left at the head a revision or resolve started from, which neither finishes), "revision" (a revision's
+own "Unfinished" finding: a revision out of time, which keeps CD's requests for the next revision of the PR, as
+reply_state.py's ledger says (kept); a resolve, which answers none, carries it on, and the next revision, which takes
+them, records its own), or "done". A resolve of a head no record covers records nothing: a merge never says a push it
+didn't make is done.
+Carry-on marks a draft ready only when its current head has no work left (head_state): a run that carried the work on
+and stopped escalated moves the head past its unfinished record, and only this record tells a head that's done from
+one that isn't.
+
   marker <result.json> <pr> <head> <run> [plan]
                                            the record's line when the result is an unfinished stop; nothing otherwise
   find <app_id> <pr> < comments.ndjson     the newest record for that PR among the issue's comments (the App's, in
                                            their leading block), as JSON; {} when there's none
+  stopped <result.json> <pr> <head> <run> [--base <state>] [--gates-left]
+                                           the stop record's line for a run that pushed head; --base is head-state's
+                                           for the head a revision or resolve started from, --gates-left says an
+                                           execution's plan has gates still to pass (gates-left)
+  head-state <app_id> <pr> <head> < comments.ndjson
+                                           what work is left at head (HEAD_STATES)
+  gates-left <plan file> <app_id> <pr> < pr-comments.ndjson
+                                           yes when an execution's plan has a production gate its PR hasn't passed;
+                                           no without the production tier, reading nothing
 """
 
 import json
@@ -34,6 +60,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import markers  # noqa: E402
 
 NAME = "unfinished"
+STOPPED = "stopped"
 SHA = re.compile(r"[0-9a-f]{40}")
 # What implement's plan input takes (factory-implement.yml, stages.json's execute marker).
 PLAN = re.compile(r"docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\.md")
@@ -84,6 +111,104 @@ def newest(comments, app_id, pr):
     return found
 
 
+WORK = ("done", "execution", "revision")
+
+
+def result_work(result, gates_left=False):
+    """What work a run's own result leaves at the head it pushed: "revision" for a revision that ran out of time
+    (escalated, with a major finding that starts "Unfinished"), which keeps CD's requests for the next revision (the
+    ledger's kept, which carry-on reads first, so execution work outranks it here); "execution" for an unfinished stop, a gate stop, an execution with
+    production gates still to pass (gates_left), or an implement run's finding that starts "Unfinished"; "done"
+    otherwise."""
+    if not isinstance(result, dict):
+        return "done"
+    # The time budget's stop: escalated, with a major finding whose summary starts "Unfinished" (a minor finding that
+    # happens to start so, on a run that finished, is no stop).
+    unfinished = result.get("status") == "escalated" and any(
+        isinstance(f, dict) and f.get("severity") in ("critical", "major") and isinstance(f.get("summary"), str)
+        and f["summary"].lstrip().startswith("Unfinished") for f in result.get("findings") or [])
+    if result.get("status") in ("unfinished", "awaiting-approval") or gates_left:
+        return "execution"
+    if unfinished:
+        return "revision" if "responses" in result else "execution"
+    return "done"
+
+
+def carried(own, base, resolve=False):
+    """The work left at a head a revision or resolve pushed: the more of its own and its base's (execution, then
+    revision, then done). Neither finishes an execution's work. A revision out of time kept CD's requests for the next
+    revision of the PR (reply_state.py's kept, which carry-on reads first), which takes every one, so a revision's own
+    result decides that part; a resolve answers none, so it stays. A base with no record (unrecorded, unknown) adds
+    nothing."""
+    rank = {"done": 0, "revision": 1, "execution": 2}
+    if base == "revision" and not resolve:
+        base = "done"
+    return max(own, base if base in rank else "done", key=rank.__getitem__)
+
+
+def stopped(pr, head, run, work):
+    """The stop record's payload: the head a run pushed and what work is left there."""
+    if not (isinstance(pr, int) and pr > 0 and SHA.fullmatch(head or "") and isinstance(run, int) and run > 0
+            and work in WORK):
+        raise ValueError("a stop record needs a PR number, a commit, a run ID and what work is left")
+    return {"v": 1, "pr": pr, "head": head, "run": run, "work": work}
+
+
+def stopped_valid(data):
+    return (isinstance(data, dict) and data.get("v") == 1 and isinstance(data.get("pr"), int) and data["pr"] > 0
+            and isinstance(data.get("head"), str) and bool(SHA.fullmatch(data["head"])) and data.get("work") in WORK)
+
+
+# What head_state says of a code PR's commit: work of a kind left there, done, unrecorded (the factory recorded stops
+# for this PR, none for this head: a push no stop covers, whose writer may never have reported), or unknown (no stop
+# record for this PR at all: one from before these records).
+HEAD_STATES = ("execution", "revision", "done", "unrecorded", "unknown")
+
+
+def head_state(comments, app_id, pr, head):
+    """What work is left at head, a code PR's commit (HEAD_STATES). The comments are the issue's and its PRs' (any
+    order: they're read oldest first). The newest stop record for head decides, and an unfinished record at head means
+    execution work. With neither, the PR's newest stop does: one that left execution work means head moved past it with
+    no record that the work got done, so it's left there too; otherwise it's unrecorded when the PR has stop records,
+    and unknown when it has none. CD's requests a revision kept are the ledger's (reply_state.py's kept), which carry-on reads
+    first: a later run's stop that never took them (an execution's segment) doesn't settle them."""
+    at, last, recorded = None, None, False
+    for c in sorted(comments, key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):
+        rec = markers.read(c, STOPPED, app_id)
+        if stopped_valid(rec) and rec["pr"] == pr:
+            recorded, last = True, rec["work"]
+            if rec["head"] == head:
+                at = rec["work"]
+        old = markers.read(c, NAME, app_id)
+        if valid(old) and old["pr"] == pr:
+            last = "execution"
+            if old["head"] == head and at is None:
+                at = "execution"
+    if at is not None:
+        return at
+    # Only execution work carries past a head no record covers: a revision's is the ledger's kept, and a push no stop
+    # covers is unrecorded however its requests were settled.
+    if last == "execution":
+        return "execution"
+    return "unrecorded" if recorded else "unknown"
+
+
+def production_tier(factory_dir):
+    """Whether the project has the production tier (its operations catalog), without which no gate can run."""
+    return (pathlib.Path(factory_dir) / "production" / "ops.json").is_file()
+
+
+def gates_left(plan_text, comments, app_id, pr):
+    """Whether an execution's plan has a production gate its PR hasn't passed (gates.py, as revise's gate reads its next
+    gate). True when the plan's gates can't be read. Only with the production tier (production_tier)."""
+    import gates  # noqa: E402 (the production tier's: only an execution's stop reads it)
+    state = gates.pr_state(comments, app_id, pr)
+    try:
+        return any(gates.gate_status(state, g["id"])[0] != "done" for g in gates.parse_gates(plan_text))
+    except gates.Invalid:
+        return True
+
+
 def main(argv):
     if len(argv) in (5, 6) and argv[0] == "marker":
         result = json.loads(pathlib.Path(argv[1]).read_text())
@@ -94,6 +219,33 @@ def main(argv):
     if len(argv) == 3 and argv[0] == "find":
         comments = [json.loads(line) for line in sys.stdin if line.strip()]
         print(json.dumps(newest(comments, int(argv[1]), int(argv[2])) or {}))
+        return 0
+    if len(argv) >= 5 and argv[0] == "stopped":
+        result = json.loads(pathlib.Path(argv[1]).read_text())
+        opts, base, left = argv[5:], "", False
+        while opts:
+            if opts[0] == "--base" and len(opts) > 1 and opts[1] in HEAD_STATES:
+                base, opts = opts[1], opts[2:]
+            elif opts[0] == "--gates-left":
+                left, opts = True, opts[1:]
+            else:
+                raise ValueError(f"not an option: {opts[0]}")
+        work = carried(result_work(result, left), base)
+        print(markers.marker(STOPPED, stopped(int(argv[2]), argv[3], int(argv[4]), work)))
+        return 0
+    if len(argv) == 4 and argv[0] == "head-state":
+        if not SHA.fullmatch(argv[3]):
+            raise ValueError("not a commit")
+        comments = [json.loads(line) for line in sys.stdin if line.strip()]
+        print(head_state(comments, int(argv[1]), int(argv[2]), argv[3]))
+        return 0
+    if len(argv) == 4 and argv[0] == "gates-left":
+        # No production tier: no gate can run, so none is left, and neither the plan nor the comments are read.
+        if not production_tier(pathlib.Path(__file__).resolve().parent):
+            print("no")
+            return 0
+        comments = [json.loads(line) for line in sys.stdin if line.strip()]
+        print("yes" if gates_left(pathlib.Path(argv[1]).read_text(), comments, int(argv[2]), int(argv[3])) else "no")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

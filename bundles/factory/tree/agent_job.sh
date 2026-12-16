@@ -6,7 +6,8 @@
 # Before the agent:
 #   freeze [file ...]   copy the factory's scripts, guards, schemas, factory.json, defaults.json and stages.json (and
 #                       production/config.json, when there is one), plus the named files (a stage's sandbox
-#                       settings), to $CHECKS. Run from .github/factory/
+#                       settings), to $CHECKS, with the default branch's knowledge file list and map
+#                       ($CHECKS/knowledge, for the knowledge record). Run from .github/factory/
 #                       before anything can switch the workspace away from the default branch; every
 #                       later call runs the frozen copy in $CHECKS.
 #   mcp                 write the MCP config (Context7), set FACTORY_MCP_CONFIG for the next steps and
@@ -32,14 +33,31 @@
 #                       always counts), add the browser host's front end for the project's Playwright to
 #                       the frozen sandbox settings and write /opt/factory/browser.conf for with-browser,
 #                       which workspace installed. Run after workspace (it reads the installed client).
+#   knowledge-map       the orchestrator's shortcut to the knowledge each dispatch names (Part 1 of z-sdlc's
+#                       knowledge-record design): each agent's mapped files on the default branch with what each
+#                       covers, from freeze's snapshot, as .factory/knowledge.json, less any file the checkout
+#                       doesn't have (run it after a switch). Nothing when there's no map.
 #   issue-context <base> [deliverable]
-#                       the issue and its comments as .factory/issue-context.json (and $RUNNER_TEMP/issue.json)
-#   issue-comments      the issue's comments as JSON: id, author, cd (people.py), created_at, body; oldest first
+#                       the issue and its comments as .factory/issue-context.json (and $RUNNER_TEMP/issue.json), with
+#                       the question the factory is waiting on and CD's picks of its options (questions, answers)
+#   issue-comments [<file>]
+#                       the issue's comments as JSON: id, author, cd (people.py), created_at, body; oldest first. With
+#                       a file, the waiting question and CD's picks there too ({questions, answers})
+#   open-work [claim]   what else is in flight (process/factory.md D7): the open PRs into the default branch and the
+#                       issues the factory is working on, as .factory/open-work.json (open_work.py snapshot, with
+#                       ISSUE_NUMBER's claims). With claim, a fresh start stops here when another open PR says it
+#                       closes the issue: its number goes in the step output claimed_by, for the failure report
 #   schema <name>       check <name>.schema.json and set FACTORY_<NAME>_SCHEMA for --json-schema
 #   advisor <none|opus|fable>
 #                       set FACTORY_ADVISOR for --advisor; none switches the advisor tool off
+#   resolve-context <merged> <conflicts>
+#                       (a resolve) what the agent resolves, as .factory/resolve-context.json: the PR, the issue, the
+#                       PR head (BASE) and the default branch's commit merged into it, their merge base, and each file
+#                       <conflicts> (switch --merge's, NUL-separated) names, with the default branch's commits since the
+#                       merge base that touched it, by subject (the newest 10): data about the other side's intent
 #   revise-context <merge base> [<stage> <document> <deliverable>]
-#                       (revise stages) CD's review since the last revision, as .factory/revise-context.json
+#                       (revise stages) the requests the gate gave by ID (REQUESTS, CLAIM), with the PR's facts, as
+#                       .factory/revise-context.json
 #                       for the agent; fails when there is none. The document stage names its document;
 #                       a code PR that executes a plan names the plan and its next gate (PLAN and
 #                       NEXT_GATE, from the gate job).
@@ -47,29 +65,48 @@
 #   quiesce             no sandbox process may outlive the agent step, and git_guard.sh must pass
 #                       before the job runs git in the agent's repository again
 #   bundle <base> <bundle> <status> <publishing status> ...
-#                       count the commits since <base>; when <status> is one that publishes, require a
+#                       count the commits since <base> (and, with MERGED, a resolve's merge of the default branch's
+#                       commit, not since that either: HEAD ^base ^merged); when <status> is one that publishes, require a
 #                       commit, write <bundle>, remove the sandbox's empty placeholders at the root and
 #                       refuse uncommitted changes, but for $CHECKS/excludes. A publishing status written
 #                       with a trailing ? (quoted, so the shell doesn't glob it: revise's 'done?') may also
 #                       come back with no commit: then there is no bundle, and the same check of the tree.
 #   stats               the run's cost, turns and models (from EXEC, the execution file) as the step
 #                       output stats, for the agent record the publish guard checks
+#   knowledge           which knowledge files the run's agents opened (knowledge_record.py record: from EXEC, or
+#                       from the session files written since the agent's start when the step left no EXEC), as
+#                       $RUNNER_TEMP/knowledge.json and the step output record, for the writer's dropdown and
+#                       the metrics record. Paths and numbers only; it reads nothing in the workspace.
 #   lost <who>          an agent step that ended with no result: keep its session log (session_log.sh,
 #                       with OAUTH and GHTOKEN to refuse) and say why, as "the <who> agent ..."
 #   metrics <stage>     the run's metrics record for the improve loop (run_metrics.py, inputs in the
-#                       environment) at $RUNNER_TEMP/metrics/metrics.json
+#                       environment, the knowledge record's numbers included when knowledge made one) at
+#                       $RUNNER_TEMP/metrics/metrics.json
 # Tested in CI by tests/test_agent_job.py.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 # The issue's comments, oldest first, each with its ID and whether it's CD's (`cd`, people.py's check; never
 # author_association, which the workflow token reads as CONTRIBUTOR for a private organization member). From the REST
-# API, which gives each author's login and type. A failed check fails the pipeline rather than mislabel CD's words.
+# API, which gives each author's login, type and ID. A failed check fails the pipeline rather than mislabel CD's words.
+# With a path, also the question the factory is waiting on and CD's picks of its options there (questions.py context),
+# read from the same comments: a marker counts only from the App's, by its user ID, which the agent's copy leaves out.
 issue_comments() {
-  gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
-    --jq '.[] | {id, author: .user.login, created_at, body, user: (.user | {login, type})}' \
-    | jq -s . | GH_REPO="$GITHUB_REPOSITORY" python3 -I "$here/people.py" annotate \
-    | jq '[.[] | {id, author, cd, created_at, body}]'
+  local annotated
+  annotated=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+    --jq '.[] | {id, author: .user.login, created_at, body, user: (.user | {login, type, id})}' \
+    | jq -s . | GH_REPO="$GITHUB_REPOSITORY" python3 -I "$here/people.py" annotate)
+  if [ -n "${1:-}" ]; then
+    # CD's answers as the reply handler's ledger has them (process/factory.md D1 rule 7), wherever CD posted them: the
+    # continue that answered the waiting question gives the picks, on this run and every later one; a stage the handler
+    # restarted (REPLY_CLAIM) gets that claim's replies; CD's other answers on a PR go with them. A claim or a reply that
+    # can't be read fails here: a stage never starts on part of an answer.
+    [ -z "${REPLY_CLAIM:-}" ] || [[ $REPLY_CLAIM =~ ^[1-9][0-9]*$ ]] || { echo "::error::not a claim: $REPLY_CLAIM" >&2; exit 1; }
+    GH_REPO="$GITHUB_REPOSITORY" python3 -I "$here/reply_state.py" claimed "$ISSUE_NUMBER" ${REPLY_CLAIM:+"$REPLY_CLAIM"} \
+      > "$RUNNER_TEMP/claimed.json" || { echo "::error::CD's answers (the reply handler's claims${REPLY_CLAIM:+, claim $REPLY_CLAIM}) couldn't be read" >&2; exit 1; }
+    printf '%s' "$annotated" | python3 -I "$here/questions.py" context --claimed "$RUNNER_TEMP/claimed.json" > "$1"
+  fi
+  printf '%s' "$annotated" | jq '[.[] | {id, author, cd, created_at, body}]'
 }
 
 # The factory App's bot user (factory.json, frozen beside this script).
@@ -153,6 +190,10 @@ case "$cmd" in
     install -d -m 700 "$CHECKS/profiles/$profile"
     find "$here/profiles/$profile" -maxdepth 1 -type f -exec install -m 755 {} "$CHECKS/profiles/$profile/" \;
     for f in "$@"; do install -m 644 "$here/$f" "$CHECKS/"; done
+    # The default branch's knowledge files and map, for the knowledge record after the agent (D2 rule 4: it reads
+    # this copy, never the workspace). A project with no knowledge directory gets an empty list.
+    python3 -I "$here/knowledge_record.py" snapshot "$here/../.." "$CHECKS/knowledge" > /dev/null \
+      || echo "::warning::the knowledge record's snapshot failed; the run's knowledge won't be recorded"
     ;;
 
   services)
@@ -236,23 +277,57 @@ case "$cmd" in
       /opt/factory/browser.conf
     ;;
 
+  knowledge-map)
+    # Run after any switch to an older tree: a file the checkout doesn't have is left out.
+    python3 -I "$here/knowledge_record.py" shortcut "$CHECKS/knowledge" "$GITHUB_WORKSPACE" \
+      "$GITHUB_WORKSPACE/.factory/knowledge.json"
+    ;;
+
   issue-context)
     base=$1 id=${2:-}
     # The agent gets the issue as a file, so it needs no GitHub access of its own.
     gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
       --json number,title,body,author,labels,state,url > "$RUNNER_TEMP/issue.json"
-    issue_comments > "$RUNNER_TEMP/issue-comments.json"
+    issue_comments "$RUNNER_TEMP/asked.json" > "$RUNNER_TEMP/issue-comments.json"
     install -d "$GITHUB_WORKSPACE/.factory"
+    # questions: the question the factory is waiting on, with its options' codes (null when none, or from before
+    # questions carried options); answers: CD's picks of them since (questions.py context).
     jq --arg base "$base" --arg id "$id" --slurpfile comments "$RUNNER_TEMP/issue-comments.json" \
+       --slurpfile asked "$RUNNER_TEMP/asked.json" \
        '{repo: env.GITHUB_REPOSITORY, base: $base}
         + (if $id == "" then {} else {deliverable: $id} end)
         + {issue: {number, title, body, author: .author.login, labels: [.labels[].name], state, url},
-           comments: $comments[0]}' \
+           comments: $comments[0], questions: $asked[0].questions, answers: $asked[0].answers}
+        + ($asked[0] | with_entries(select(.key == "claimed" or .key == "accepted_unread" or .key == "earlier" or .key == "earlier_unread")))' \
       "$RUNNER_TEMP/issue.json" > "$GITHUB_WORKSPACE/.factory/issue-context.json"
     ;;
 
   issue-comments)
-    issue_comments
+    issue_comments "${1:-}"
+    ;;
+
+  open-work)
+    # The open PRs and the factory's issues, read with the job's read-only token before the agent starts, and given to
+    # it as data. A failed read fails the step, as the issue context's does: whether another PR claims the issue
+    # isn't known.
+    install -d "$GITHUB_WORKSPACE/.factory"
+    out="$GITHUB_WORKSPACE/.factory/open-work.json"
+    python3 -I "$here/open_work.py" snapshot "$out" --issue "$ISSUE_NUMBER"
+    if [ "${1:-}" = claim ]; then
+      # Not a second effort (Q2): the issue's own factory PRs don't count, and only a closing reference is a claim.
+      code=0
+      pr=$(python3 -I "$here/open_work.py" claim "$out") || code=$?
+      case $code in
+        0)
+          [[ $pr =~ ^[0-9]+$ ]] || { echo "::error::open_work.py claim printed no PR number"; exit 1; }
+          echo "claimed_by=$pr" >> "$GITHUB_OUTPUT"
+          echo "::error::PR #$pr says it fixes #$ISSUE_NUMBER, so the factory didn't start a second effort"
+          echo "Not started: PR #$pr says it fixes #$ISSUE_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+          exit 1 ;;
+        1) ;;
+        *) exit 1 ;;
+      esac
+    fi
     ;;
 
   schema)
@@ -275,44 +350,68 @@ case "$cmd" in
     esac
     ;;
 
+  resolve-context)
+    merged=$1 conflicts=$2
+    [[ $merged =~ ^[0-9a-f]{40}$ ]] || { echo "::error::resolve-context: <merged> isn't a commit"; exit 1; }
+    mb=$(git merge-base "$BASE" "$merged")
+    install -d "$GITHUB_WORKSPACE/.factory"
+    # One JSON object per file, from NUL-separated paths, each read whole (a name may hold a newline) and passed to git
+    # literally; the paths go through jq as strings, never through a shell word.
+    while IFS= read -r -d '' path; do
+      [ -n "$path" ] || continue
+      git -c core.hooksPath=/dev/null --literal-pathspecs log --no-merges -n 10 --format='%h%x09%s' "$mb..$merged" -- "$path" \
+        | jq -R -s --arg path "$path" '{path: $path, default_branch_commits: [split("\n")[] | select(. != "")
+                                         | split("\t") | {commit: .[0], subject: (.[1:] | join("\t"))}]}'
+    done < "$conflicts" > "$RUNNER_TEMP/conflicted.ndjson"
+    # The PR's description: what this PR set out to do, the resolution's guide to its side (data, as every PR text).
+    gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body > "$RUNNER_TEMP/body.md"
+    jq -s --arg pr "$PR" --arg issue "$ISSUE_NUMBER" --arg branch "$BRANCH" --arg head "$BASE" \
+          --arg merged "$merged" --arg mb "$mb" --arg default "${DEFAULT_BRANCH:-}" --rawfile body "$RUNNER_TEMP/body.md" \
+      '{mode: "resolve", pr: ($pr | tonumber), issue: ($issue | tonumber), branch: $branch, default_branch: $default,
+        head: $head, merged: $merged, merge_base: $mb, body: $body, conflicted: .}' "$RUNNER_TEMP/conflicted.ndjson" \
+      > "$GITHUB_WORKSPACE/.factory/resolve-context.json"
+    n=$(jq '.conflicted | length' "$GITHUB_WORKSPACE/.factory/resolve-context.json")
+    echo "Conflicted files to resolve: $n" >> "$GITHUB_STEP_SUMMARY"
+    [ "$n" -gt 0 ] || { echo "::error::resolve-context: no conflicted file"; exit 1; }
+    ;;
+
   revise-context)
     merge_base=$1 stage=${2:-} document=${3:-} deliverable=${4:-}
     app
-    # CD's review since the last revision: people.py's CD (never author_association, which the workflow token
-    # reads as CONTRIBUTOR for a private organization member), never bots, oldest first. Each item keeps its user
-    # until people.py has read it; a failed permission check fails the step rather than drop CD's words. The PR's
-    # conversation is read once: it gives both the last revision and CD's replies since.
-    gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq '.[]' > "$RUNNER_TEMP/pr-comments.ndjson"
-    since=$(jq -r --argjson app "$app_id" \
-            'select(.user.type == "Bot" and .user.id == $app and (.body | test("\\A<!-- factory-revise: "))) | .created_at' \
-            "$RUNNER_TEMP/pr-comments.ndjson" | sort | tail -1)
-    since=${since:-1970-01-01T00:00:00Z}
-    user='user: (.user | {login, type})'
-    {
-      gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
-        --jq ".[] | select((.submitted_at // \"\") > \"$since\" and (.body // \"\") != \"\")
-              | {kind: \"review\", state, author: .user.login, created_at: .submitted_at, body, $user}"
-      gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate \
-        --jq ".[] | select(.created_at > \"$since\")
-              | {kind: \"inline\", author: .user.login, created_at, path, line: (.line // .original_line), body, $user}"
-      jq -c "select(.created_at > \"$since\")
-             | {kind: \"comment\", author: .user.login, created_at, body, $user}" "$RUNNER_TEMP/pr-comments.ndjson"
-    } | jq -s . | GH_REPO="$GITHUB_REPOSITORY" python3 -I "$here/people.py" annotate \
-      | jq '[.[] | select(.cd) | del(.user, .cd)] | sort_by(.created_at)' > "$RUNNER_TEMP/requests.json"
+    # What this revision answers, by reply ID (R4): the gate's list (REQUESTS, kind:id words, and CLAIM when the reply
+    # handler started it), read again here with their bodies through reply_state.py, the one reader: people.py's CD
+    # (never author_association, which the workflow token reads as CONTRIBUTOR for a private organization member),
+    # never bots, oldest first. A failed permission check fails the step rather than drop CD's words. A reply posted
+    # since the gate read them isn't here: it stays pending, and the reply handler acts on it after this run.
+    [ -n "${REQUESTS:-}" ] || { echo "::error::the gate gave this revision no requests"; exit 1; }
+    python3 -I "$here/reply_state.py" requests "$PR" ${CLAIM:+--claim "$CLAIM"} --only "$REQUESTS" \
+      > "$RUNNER_TEMP/request-read.json"
+    jq '[.requests[] | {kind, id, state, author, created_at, body, path, line, kept} | with_entries(select(.value != null))]' \
+      "$RUNNER_TEMP/request-read.json" > "$RUNNER_TEMP/requests.json"
+    # The revisions that kept any of them (out of time, or stopped in their resolution): where each started and what it
+    # said of each request, which this revision reviews and never does twice.
+    jq '[.kept_from[]? | {base, answer} | with_entries(select(.value != null))]' "$RUNNER_TEMP/request-read.json" \
+      > "$RUNNER_TEMP/kept-from.json"
     n=$(jq length "$RUNNER_TEMP/requests.json")
-    echo "Requests since the last revision: $n" >> "$GITHUB_STEP_SUMMARY"
-    [ "$n" -gt 0 ] || { echo "::error::no review comments since the last revision"; exit 1; }
+    echo "Requests this revision answers: $n" >> "$GITHUB_STEP_SUMMARY"
+    [ "$n" -gt 0 ] || { echo "::error::none of the gate's requests can be read (deleted since?)"; exit 1; }
     install -d "$GITHUB_WORKSPACE/.factory"
-    gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body > "$RUNNER_TEMP/body.md"
+    # The PR's description, without its machine-readable copy of the brief (implement_guard.py's factory-brief, for
+    # the app), which says again what the prose does.
+    gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
+      --jq '(.body // "") | split("\n") | map(select(test("^<!-- factory-brief: .* -->\r?$") | not)) | join("\n")' \
+      > "$RUNNER_TEMP/body.md"
     jq -n --arg pr "$PR" --arg issue "$ISSUE_NUMBER" --arg branch "$BRANCH" --arg base "$BASE" \
           --arg merge_base "$merge_base" --arg revision "$REVISION" --arg limit "$REVISION_LIMIT" \
           --arg stage "$stage" --arg document "$document" --arg deliverable "$deliverable" --arg plan "${PLAN:-}" \
           --arg gate "${NEXT_GATE:-}" --rawfile body "$RUNNER_TEMP/body.md" --slurpfile requests "$RUNNER_TEMP/requests.json" \
+          --slurpfile kept "$RUNNER_TEMP/kept-from.json" \
       '{pr: ($pr | tonumber), issue: ($issue | tonumber)}
        + (if $plan == "" then {} else {plan: $plan} end) + (if $gate == "" then {} else {gate: $gate} end)
        + (if $stage == "" then {} else {stage: $stage, document: $document, deliverable: $deliverable} end)
        + {branch: $branch, base: $base, merge_base: $merge_base,
-          revision: ($revision | tonumber), limit: ($limit | tonumber), body: $body, requests: $requests[0]}' \
+          revision: ($revision | tonumber), limit: ($limit | tonumber), body: $body, requests: $requests[0]}
+       + (if ($kept[0] | length) == 0 then {} else {kept_from: $kept[0]} end)' \
       > "$GITHUB_WORKSPACE/.factory/revise-context.json"
     ;;
 
@@ -334,7 +433,14 @@ case "$cmd" in
     # frozen copy of the job's excludes, whatever .git/info/exclude now holds.
     g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.ignoreSubmodules=all "$@"; }
     gx() { g -c core.excludesFile="$CHECKS/excludes" "$@"; }
-    n=$(g rev-list --count "$base..HEAD")
+    # A resolve (MERGED, the default branch's commit the job merged in): its commits are the merge and what follows,
+    # never the default branch's own, which the publish job's checkout has already.
+    since=("$base..HEAD")
+    if [ -n "${MERGED:-}" ]; then
+      [[ $MERGED =~ ^[0-9a-f]{40}$ ]] || { echo "::error::MERGED isn't a commit"; exit 1; }
+      since=(HEAD "^$base" "^$MERGED")
+    fi
+    n=$(g rev-list --count "${since[@]}")
     echo "Commits since the base: $n" >> "$GITHUB_STEP_SUMMARY"
     publishes=no empty=no
     for s in "$@"; do
@@ -345,7 +451,7 @@ case "$cmd" in
     [ "$publishes" = yes ] || exit 0
     if [ "$n" -gt 0 ]; then
       install -d -m 700 "$(dirname "$bundle")"
-      g bundle create -q "$bundle" "$base..HEAD"
+      g bundle create -q "$bundle" "${since[@]}"
       # The bundle is uploaded either way, so the commits survive for CD; publish won't run.
       echo "bundle=yes" >> "$GITHUB_OUTPUT"
     elif [ "$empty" = no ]; then
@@ -377,6 +483,16 @@ case "$cmd" in
     echo "stats=$(jq -c '[.[] | select(.type == "result")] | last | {cost: .total_cost_usd, turns: .num_turns, models: (.modelUsage // {} | keys)}' "$EXEC")" >> "$GITHUB_OUTPUT"
     ;;
 
+  knowledge)
+    # The runtime's own account of the run, outside the workspace: the execution file, or the session files (a fresh
+    # session under HOME's projects directory; a resumed one beside the file it resumed from, in $CHECKS).
+    /usr/local/bin/python3 -I "$here/knowledge_record.py" record "$CHECKS/knowledge" "$RUNNER_TEMP/agent-start" \
+      "$GITHUB_WORKSPACE" /github/home/.claude/projects "$CHECKS" > "$RUNNER_TEMP/knowledge.json"
+    echo "record=$(cat "$RUNNER_TEMP/knowledge.json")" >> "$GITHUB_OUTPUT"
+    jq -r '"Knowledge record (\(.source)): \(.agents | map(.runs) | add // 0) subagent runs of \(.agents | length) types"' \
+      "$RUNNER_TEMP/knowledge.json" >> "$GITHUB_STEP_SUMMARY" || true
+    ;;
+
   lost)
     who=$1
     # The time limit, the turn limit or a crash leaves no execution file: the session files are all there is.
@@ -389,11 +505,13 @@ case "$cmd" in
 
   metrics)
     install -d "$RUNNER_TEMP/metrics"
-    /usr/local/bin/python3 -I "$here/run_metrics.py" "$1" "${ISSUE_NUMBER:-0}" "$RUNNER_TEMP/metrics/metrics.json"
+    # The knowledge record, when this job made one (agent_job.sh knowledge).
+    KNOWLEDGE_RECORD=${KNOWLEDGE_RECORD:-$RUNNER_TEMP/knowledge.json} \
+      /usr/local/bin/python3 -I "$here/run_metrics.py" "$1" "${ISSUE_NUMBER:-0}" "$RUNNER_TEMP/metrics/metrics.json"
     ;;
 
   *)
-    echo "usage: agent_job.sh freeze|mcp|services|workspace|excludes|browser|issue-context|issue-comments|schema|advisor|revise-context|quiesce|bundle|stats|lost|metrics ..." >&2
+    echo "usage: agent_job.sh freeze|mcp|services|workspace|excludes|browser|issue-context|issue-comments|open-work|schema|resolve-context|advisor|revise-context|knowledge-map|quiesce|bundle|stats|knowledge|lost|metrics ..." >&2
     exit 2
     ;;
 esac

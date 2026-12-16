@@ -18,6 +18,7 @@ FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 
 import halt  # noqa: E402
+import reply_state as halt_reply_state  # noqa: E402
 import markers  # noqa: E402
 from test_revise_gate import FAKE_GH  # noqa: E402
 
@@ -118,12 +119,81 @@ class Command(Halting):
                 self.assertEqual(self.halt(*args).returncode, 2)
 
     def test_hold(self):
+        held = ("held", {"workflow": "factory-implement.yml", "item": 7, "run": 991})
+        # Under an open halt (the listener's marker): the hold alone.
+        self.data[f"{R}/issues/7/comments?per_page=100"] = [
+            app_comment(1, '<!-- factory-halt: {"v":1,"label":"factory:stop"} -->\nStopped.')]
         r = self.halt("hold", "7", "factory-implement.yml", "7", "991")
         self.assertEqual(r.returncode, 0, r.stderr)
         body, = self.comments()
-        self.assertEqual(self.markers(body), [("held", {"workflow": "factory-implement.yml", "item": 7, "run": 991})])
+        self.assertEqual(self.markers(body), [held])
         self.assertIn("didn't start, since this issue is under `factory:stop`", body)
         self.assertEqual(self.writes()[0]["token"], "app")
+
+    def test_a_prs_hold_is_said_on_the_pr_too(self):
+        # A revision CD's reply asked for, held under a halt set since: CD's reply and the factory's "Revising" are on
+        # the PR, so the hold is said there too (nothing waits in silence, CD, 2026-12-15). The marker stays on the
+        # issue, where the lift reads it.
+        self.data[f"{R}/issues/7/comments?per_page=100"] = [
+            app_comment(1, '<!-- factory-halt: {"v":1,"label":"factory:stop"} -->\nStopped.')]
+        r = self.halt("hold", "7", "factory-revise.yml", "45", "992")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        posts = [w for w in self.writes() if w.get("method") == "POST"]
+        self.assertEqual([w["path"] for w in posts], [f"{R}/issues/7/comments", f"{R}/issues/45/comments"])
+        self.assertEqual(self.markers(posts[0]["fields"]["body"]),
+                         [("held", {"workflow": "factory-revise.yml", "item": 45, "run": 992})])
+        on_pr = posts[1]["fields"]["body"]
+        # Its own marker keeps it out of the reply ledger's history cutoff (reply_state.only_a_wait).
+        first, text = on_pr.split("\n", 1)
+        self.assertEqual(first, '<!-- factory-queued: {"v":1,"kind":"halt","workflow":"factory-revise.yml","item":45,'
+                                '"run":992} -->')
+        self.assertTrue(halt_reply_state.only_a_wait({"body": on_pr}))
+        self.assertTrue(text.startswith("Held: `factory-revise.yml` for this PR didn't start, since #7 is under "
+                                        "`factory:stop`. Taking the label off re-runs it. [The run]("
+                                        "https://github.com/o/r/actions/runs/992)."), on_pr)
+        self.assertIn("[run](https://run)", on_pr)
+        self.assertEqual(posts[1]["token"], "app")
+
+    def test_a_pr_notice_that_fails_never_fails_the_hold(self):
+        # The hold is on the issue already, where the lift reads it: the PR's line is a courtesy.
+        h = halt.Halt("o/r", 7, int(APP), "https://run")
+        h.halted = lambda: "factory:stop"
+        h.opened = lambda: ("factory:stop", [])
+        said = []
+        h.say = lambda markers, text: said.append(markers)
+        real = halt.gh
+
+        def gh(*args, actions=False):
+            raise halt.Failed("HTTP 502")
+        halt.gh = gh
+        try:
+            h.hold("factory-revise.yml", "45", "992")
+        finally:
+            halt.gh = real
+        self.assertEqual(said, [[("held", {"workflow": "factory-revise.yml", "item": 45, "run": 992})]])
+
+    def test_a_hold_before_the_listener_opens_the_halt(self):
+        # A start can see the label before the listener's marker: the hold opens the halt itself, so the lift reads
+        # it, and the listener's set (under the same label) keeps it.
+        self.data[f"{R}/issues/7/comments?per_page=100"] = []
+        r = self.halt("hold", "7", "factory-release.yml", "7", "991")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        body, = self.comments()
+        held = ("held", {"workflow": "factory-release.yml", "item": 7, "run": 991})
+        self.assertEqual(self.markers(body), [("halt", {"label": "factory:stop"}), held])
+        h = halt.Halt.__new__(halt.Halt)
+        h.markers = lambda: [("halt", {"label": "factory:stop"}, 1), (*held, 1)]
+        self.assertEqual(h.held(h.opened()[1]), [held[1]])
+
+    def test_no_hold_once_the_halt_is_lifted(self):
+        # Lifted between the caller's check and the hold: holding now would leave the run where no lift comes. The
+        # caller's step fails instead, and nothing is written.
+        self.data[f"{R}/issues/7"] = {"labels": [{"name": "factory:ready-for-dispatch"}]}
+        self.data[f"{R}/issues/45"] = {"labels": []}
+        r = self.halt("hold", "7", "factory-release.yml", "7", "991")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("isn't halted any more", r.stderr)
+        self.assertEqual(self.comments(), [])
 
     def test_drop_takes_it_off_everywhere(self):
         r = self.halt("drop", "7", "you added `factory:go`")
@@ -144,11 +214,11 @@ class Command(Halting):
         self.data.update(runs_by_status([
             run(101, "factory-implement #7", "factory-implement.yml", "in_progress"),   # the agent at work: cancelled
             run(102, "factory-triage #7", "factory-triage.yml", "queued"),              # queued: cancelled
-            run(104, "factory-revise: PR #45", "factory-revise.yml", "queued"),         # the issue's PR: cancelled
+            run(104, "factory-revise: PR #45 claim-none", "factory-revise.yml", "queued"),         # the issue's PR: cancelled
             run(105, "factory-gate #45", "factory-gate.yml", "waiting"),  # CD's to approve
             run(106, "factory-implement #8", "factory-implement.yml", "in_progress"),   # another issue's
             run(107, "factory-plan #7", "factory-plan.yml", "in_progress"),             # publishing: finishes
-            run(108, "factory-revise: PR #46", "factory-revise.yml", "queued"),         # another issue's PR
+            run(108, "factory-revise: PR #46 claim-901", "factory-revise.yml", "queued"),         # another issue's PR
             run(109, "factory-triage #7", "factory-resume.yml", "queued"),              # not the workflow its title names
             run(111, "factory-plan #7", "factory-plan.yml", "queued"),                  # CD's label's dispatch, queued
             run(112, "factory-plan #7", "factory-plan.yml", "in_progress"),             # under way: its start job checking
@@ -175,7 +245,12 @@ class Command(Halting):
         cancels = [w for w in self.writes() if w["path"].endswith("/cancel")]
         self.assertEqual([w["path"] for w in cancels], [f"{R}/actions/runs/{n}/cancel" for n in (102, 104, 111, 101, 112)])
         self.assertEqual({w["token"] for w in cancels}, {"job"}, "the job's token: the App has no actions permission")
-        body, = self.comments()
+        body, on_pr = self.comments()
+        # The PR's revision it cancelled is said on the PR too, where CD asked for it.
+        self.assertIn("Cancelled: `factory-revise.yml` for this PR stopped before it published, since #7 is under "
+                      "`factory:stop`.", on_pr)
+        self.assertEqual([w["path"] for w in self.writes() if w.get("method") == "POST" and w["path"].endswith(
+            "/comments")], [f"{R}/issues/7/comments", f"{R}/issues/45/comments"])
         self.assertEqual(self.markers(body), [
             ("halt", {"label": "factory:stop"}),
             ("held", {"workflow": "factory-triage.yml", "item": 7, "run": 102}),
@@ -186,6 +261,23 @@ class Command(Halting):
         self.assertIn("Left to finish, since stopping it would leave things half done: [`factory-plan.yml` for #7]", body)
         self.assertIn("Waiting for your approval, untouched: [`factory-gate.yml` for #45]", body)
         self.assertNotIn("#8", body)
+
+    def test_a_pr_hears_of_the_cancelled_run_the_lift_re_runs(self):
+        # Two revisions of one PR cancelled (one running, one waiting its turn): the lift re-runs the newest, so the PR
+        # hears of that one, once.
+        self.data.update(runs_by_status([
+            run(104, "factory-revise: PR #45 claim-none", "factory-revise.yml", "in_progress"),
+            run(114, "factory-revise: PR #45 claim-none", "factory-revise.yml", "pending")]))
+        self.data[f"{R}/actions/runs/104/jobs?per_page=100"] = {"jobs": [
+            {"name": "gate", "status": "completed", "conclusion": "success"},
+            {"name": "revise", "status": "in_progress", "conclusion": None}]}
+        r = self.halt("set", "7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        on_pr = [w["fields"]["body"] for w in self.writes()
+                 if w.get("method") == "POST" and w["path"] == f"{R}/issues/45/comments"]
+        self.assertEqual(len(on_pr), 1)
+        self.assertIn('"run":114', on_pr[0])
+        self.assertIn("[The run](https://github.com/o/r/actions/runs/114)", on_pr[0])
 
     def test_a_second_set_adds_to_the_open_halt(self):
         # The label on the issue and on its PR: two listener runs. The second keeps the first's held list.
@@ -242,6 +334,31 @@ class Command(Halting):
         self.assertEqual(self.markers(body), [("lift", {})])
         self.assertIn("Re-ran `factory-implement.yml` for #7, `factory-revise.yml` for #45.", body)
 
+    def test_lift_starts_the_conflict_sweep_only_for_an_issue_with_an_open_pr(self):
+        self.lifted()
+        self.data[f"{R}/issues/45"]["labels"] = []
+        self.data[f"{R}/issues/7/comments?per_page=100"] = [
+            app_comment(1, '<!-- factory-halt: {"v":1,"label":"factory:stop"} -->\nStopped.')]
+        r = self.halt("lift", "7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sweeps = [w for w in self.writes() if "call" in w]
+        self.assertEqual([(w["call"], w["token"]) for w in sweeps], [(["workflow", "run", "factory-conflicts.yml", "--ref", "main"], "job")])
+        body, = self.comments()
+        self.assertNotIn("conflict sweep", body)
+        # A sweep GitHub refuses to start is said, not lost on stderr.
+        self.env["FAKE_GH_REFUSE"] = "factory-conflicts.yml"
+        r = self.halt("lift", "7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        body, = self.comments()
+        self.assertIn("Couldn't start the conflict sweep", body)
+        del self.env["FAKE_GH_REFUSE"]
+        # No open PR of the issue's: nothing to resolve.
+        self.data[f"{R}/pulls?state=open&per_page=100"] = [
+            {"number": 46, "head": {"ref": "factory/8-impl", "repo": {"full_name": "o/r"}}}]
+        r = self.halt("lift", "7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([w for w in self.writes() if "call" in w], [])
+
     def test_lift_without_an_open_halt_does_nothing(self):
         self.lifted()
         self.data[f"{R}/issues/45"]["labels"] = []
@@ -251,6 +368,23 @@ class Command(Halting):
             app_comment(2, '<!-- factory-lift: {} -->\nLifted.')]
         r = self.halt("lift", "7")
         self.assertEqual((r.returncode, r.stdout, self.writes()), (0, "null\n", []), r.stderr)
+
+    def test_undo_takes_the_halt_off_then_lifts(self):
+        # CD's reply said to go on under the halt: the listener ignores the App's own label change, so this lifts too.
+        self.data[f"{R}/issues/7/comments?per_page=100"] = [
+            app_comment(1, '<!-- factory-halt: {"v":1,"label":"factory:stop"} -->\n'
+                           '<!-- factory-held: {"v":1,"workflow":"factory-plan.yml","item":7,"run":120} -->\nStopped.')]
+        self.data[f"{R}/actions/runs/120"] = {"status": "completed"}
+        self.data[f"{R}/issues/45"]["labels"] = [{"name": "factory:stop"}]
+
+        # The fake gh serves the fixture as written, so the label reads as still on after its DELETE: what this shows is
+        # that undo takes it off the issue and its PR (the lift itself is lift's tests').
+        self.data[f"{R}/issues/7"]["labels"] = [{"name": "factory:stop"}]
+        r = self.halt("undo", "7")
+        deletes = [w["path"] for w in self.writes() if w["method"] == "DELETE"]
+        self.assertIn(f"{R}/issues/7/labels/factory:stop", deletes)
+        self.assertIn(f"{R}/issues/45/labels/factory:stop", deletes)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_lift_while_still_halted_waits(self):
         r = self.halt("lift", "7")
@@ -343,7 +477,8 @@ class Pause(Halting):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([w["path"] for w in self.writes() if w["path"].endswith("/rerun")],
                          [f"{R}/actions/runs/303/rerun", f"{R}/actions/runs/301/rerun"])
-        self.assertEqual([w["call"][-1] for w in self.writes() if "call" in w], ["continue_pr=45"])
+        self.assertEqual([w["call"][-1] for w in self.writes() if "call" in w and "factory-conflicts.yml" not in w["call"]],
+                         ["continue_pr=45"])
         self.assertIn("Lifted `factory:stop`.", self.comments()[0])
 
     def test_lift_carries_on_what_the_pause_left_unfinished(self):
@@ -362,9 +497,10 @@ class Pause(Halting):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([w["path"] for w in self.writes() if w["path"].endswith("/rerun")], [f"{R}/actions/runs/303/rerun"])
         dispatches = [w for w in self.writes() if "call" in w]
+        # And the conflict sweep, for a resolve the halt held on the issue's PR (it tries nothing it tried already).
         self.assertEqual([w["call"] for w in dispatches], [
             ["workflow", "run", "factory-implement.yml", "--ref", "main", "-f", "issue_number=7", "-f", "continue_pr=45",
-             "-f", f"plan={PLAN}"]])
+             "-f", f"plan={PLAN}"], ["workflow", "run", "factory-conflicts.yml", "--ref", "main"]])
         self.assertEqual({w["token"] for w in dispatches}, {"job"})
         self.assertIn(f"{R}/issues/45/labels/factory:pause", [w["path"] for w in self.writes() if w["method"] == "DELETE"])
         body, = self.comments()
@@ -389,7 +525,8 @@ class Pause(Halting):
         r = self.halt("lift", "7")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([w["path"] for w in self.writes() if w["path"].endswith("/rerun")], [f"{R}/actions/runs/307/rerun"])
-        self.assertEqual([w["call"][-1] for w in self.writes() if "call" in w], ["continue_pr=45"])
+        self.assertEqual([w["call"][-1] for w in self.writes() if "call" in w and "factory-conflicts.yml" not in w["call"]],
+                         ["continue_pr=45"])
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")

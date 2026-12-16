@@ -38,6 +38,14 @@ on:
         description: The release PR whose merge asked for this (factory-advance), for a release gate; empty otherwise
         type: string
         default: ""
+      claim:
+        description: The reply handler's claim, when CD's reply asked for this (carry-on); empty for the label
+        type: string
+        default: ""
+      continuation:
+        description: The implement run (<id>.<attempt>) that asked for this gate, when the factory asks (its start caps the reply history)
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -97,6 +105,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           REQUESTER: ${{ inputs.requester }}
           RELEASED: ${{ inputs.released }}
+          CLAIM: ${{ inputs.claim }}
+          CONTINUATION: ${{ inputs.continuation }}
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -116,7 +126,20 @@ jobs:
           # Not an execution PR: the request step below refuses it.
           [[ $ref =~ ^factory/([0-9]+)-impl$ ]] || exit 0
           issue=${BASH_REMATCH[1]}
-          if [ -n "$REQUESTER" ]; then
+          [ -z "$CLAIM" ] || [[ $CLAIM =~ ^[1-9][0-9]*$ ]] || { echo "::error::not a claim: $CLAIM"; exit 1; }
+          if [ -n "$REQUESTER" ] && [ -n "$CLAIM" ]; then
+            # CD's reply asked (the reply handler's carry-on): a halt set since then holds it, since an older reply
+            # never lifts a newer halt. Lifting the halt re-runs it.
+            code=0
+            label=$(python3 -I .github/factory/halt.py halted "$issue") || code=$?
+            case $code in
+              0) python3 -I .github/factory/halt.py hold "$issue" factory-gate.yml "$PR" "$RUN_ID"
+                 echo "held=true" >> "$GITHUB_OUTPUT"
+                 echo "Held: #$issue is under $label." >> "$GITHUB_STEP_SUMMARY" ;;
+              1) ;;
+              *) exit 1 ;;
+            esac
+          elif [ -n "$REQUESTER" ]; then
             # Only CD's lifts it; the request step says why anyone else's does nothing.
             if [ "$is_cd" = yes ]; then
               python3 -I .github/factory/halt.py drop "$issue" "you added \`factory:gate-retry\` on #$PR" > /dev/null
@@ -130,7 +153,21 @@ jobs:
               0) python3 -I .github/factory/halt.py hold "$issue" factory-gate.yml "$PR" "$RUN_ID"
                  echo "held=true" >> "$GITHUB_OUTPUT"
                  echo "Held: #$issue is under $label." >> "$GITHUB_STEP_SUMMARY" ;;
-              1) ;;
+              1) # The factory's own request holds while CD's replies wait for the reply handler (CD, 2026-12-15):
+                 # this run's drain hands them over, and the handler re-runs it once it has answered. On an item with
+                 # no reply ledger yet, the implement run that asked caps the history cutoff (its report came after a
+                 # reply CD gave while it worked), and the hold writes the cutoff to the ledger.
+                 since=""
+                 [[ ! $CONTINUATION =~ ^[1-9][0-9]*(\.[1-9][0-9]*)?$ ]] || since=$CONTINUATION
+                 waiting=$(GH_TOKEN="$READ_TOKEN" python3 -I .github/factory/reply_state.py waiting "$issue" \
+                   ${since:+--since-run "$since"} --cutoff-to "$RUNNER_TEMP/cutoff")
+                 if [ -n "$waiting" ]; then
+                   cutoff=$(cat "$RUNNER_TEMP/cutoff")
+                   APP_TOKEN="$GH_TOKEN" python3 -I .github/factory/reply_act.py owe "$issue" factory-gate.yml "$PR" "$RUN_ID" \
+                     ${cutoff:+--from "$cutoff"} > /dev/null
+                   echo "held=true" >> "$GITHUB_OUTPUT"
+                   echo "Held for CD's replies ($waiting): the reply handler acts on them first." >> "$GITHUB_STEP_SUMMARY"
+                 fi ;;
               *) exit 1 ;;
             esac
           fi
@@ -161,7 +198,9 @@ jobs:
             if [ -n "$STOPPED_HEAD" ] && [ "$head" != "$STOPPED_HEAD" ]; then allowed=""; fi
             if [ -n "$allowed" ]; then
               gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > pin-comments.ndjson
-              if plan=$(python3 -I .github/factory/gates.py plan-path --comments pin-comments.ndjson --app-id "$APP_ID" 2> /dev/null) &&
+              # ASCII only, for gates.py (json_lines.py): a thread that isn't JSON pins nothing.
+              if python3 -I .github/factory/json_lines.py ascii pin-comments.ndjson &&
+                 plan=$(python3 -I .github/factory/gates.py plan-path --comments pin-comments.ndjson --app-id "$APP_ID" 2> /dev/null) &&
                  gh api "repos/$GH_REPO/contents/$plan?ref=$DEFAULT_BRANCH" > pin-plan.json 2> /dev/null &&
                  python3 -I .github/factory/gates.py release-gate --repo "$GH_REPO" --app-id "$APP_ID" \
                    --factory-dir .github/factory --pr-json pin-pr.json --comments pin-comments.ndjson \
@@ -228,6 +267,11 @@ jobs:
         run: |
           set -euo pipefail
           say() { GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" -f body="$1 <sub>factory gate request · [run]($RUN_URL)</sub>" > /dev/null; }
+          # Nothing waits in silence (CD, 2026-12-15): a gate run that waited for CD's approval, cancelled here since its
+          # request is stale, is recorded as it's cancelled (its ID, why, and what takes its place when that's another
+          # run), and said on the PR by the last step, once this run's outcome is known (Say which waiting gate run was
+          # replaced).
+          : > "$RUNNER_TEMP/replaced"
           GH_TOKEN="$APP_TOKEN" gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/factory:gate-retry" > /dev/null 2>&1 || true
           # Only CD's factory:gate-retry asks again (R3, the halt step's answer).
           if [ -n "$REQUESTER" ] && [ "$REQUESTER_IS_CD" != yes ]; then
@@ -250,6 +294,7 @@ jobs:
             say "Not asked for approval: the branch moved after the factory stopped before the gate (\`${STOPPED_HEAD:0:7}\` to \`${head:0:7}\`). Review the new commits, then add \`factory:gate-retry\` to ask for the gate on them."; exit 1
           fi
           gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > comments.ndjson
+          python3 -I .github/factory/json_lines.py ascii comments.ndjson
           plan=$(python3 -I .github/factory/gates.py plan-path --comments comments.ndjson --app-id "$APP_ID")
           gh api "repos/$GH_REPO/contents/$plan?ref=$DEFAULT_BRANCH" > plan.json
           common=(--repo "$GH_REPO" --app-id "$APP_ID" --factory-dir .github/factory --pr-json pr.json
@@ -319,11 +364,14 @@ jobs:
                 while read -r stale; do
                   GH_TOKEN="$APP_TOKEN" gh pr close "$stale" --comment "Replaced by $url: $rgate of #$PR is now at \`${head:0:12}\`. <sub>factory gate request · [run]($RUN_URL)</sub>" > /dev/null
                 done
+              echo "$rgate is now at \`${head:0:12}\`" > "$RUNNER_TEMP/replaced-why"
+              echo "Merge $url to deploy that, then approve the gate run that follows." > "$RUNNER_TEMP/replaced-next"
               gh api "repos/$GH_REPO/actions/workflows/factory-gate.yml/runs?status=waiting&per_page=100" --paginate \
-                --jq ".workflow_runs[] | select(.display_title == \"factory-gate #$PR\" and .id != $GITHUB_RUN_ID) | .id" |
-                while read -r id; do
+                --jq ".workflow_runs[] | select(.display_title == \"factory-gate #$PR\" and .id != $GITHUB_RUN_ID) | \"\\(.id) \\(.run_attempt // 1)\"" |
+                while read -r id run_attempt; do
                   gh api -X POST "repos/$GH_REPO/actions/runs/$id/cancel" > /dev/null
                   echo "Cancelled stale gate run $id" >> "$GITHUB_STEP_SUMMARY"
+                  echo "$id ${run_attempt:-1}" >> "$RUNNER_TEMP/replaced"
                 done
               echo "Release PR $url for $rgate" >> "$GITHUB_STEP_SUMMARY"
               exit 0
@@ -342,21 +390,49 @@ jobs:
           # to ask (an unanswered request asked again with nothing changed is that request, digest and all: gates.py).
           # One waiting on an older request is stale: cancel it, since approving it would only be refused.
           asked=$(python3 -I .github/factory/gates.py run-digests --comments comments.ndjson --app-id "$APP_ID")
+          # Why a waiting request is stale, and what CD does with the run that takes its place: a CD gate's runbook comes
+          # before its approval. The merge is the reason only when this run is the one a release PR's merge asked for,
+          # and the request binds that release PR.
+          if [ -n "${REQUESTER:-}" ]; then stale_why="you asked for this gate again"
+          elif [[ ${RELEASED:-} =~ ^[0-9]+$ ]] && [ "$(jq -r '.release.pr // empty' request.json)" = "$RELEASED" ]; then
+            stale_why="release PR #$RELEASED merged"
+          else stale_why="the factory asked for this gate again at the PR's head now"
+          fi
+          echo "$stale_why" > "$RUNNER_TEMP/replaced-why"
+          if [ "$kind" = cd ]; then todo="do the runbook its request gives, post the report-back values, then approve it"
+          else todo="approve it when you want the gate to run"; fi
+          echo "$todo" > "$RUNNER_TEMP/replaced-todo"
+          # The status queries are separate reads: a run CD approves between two of them shows in both. One row per run,
+          # its last read status (the later read), so one a later read saw running is never taken for waiting. The
+          # waiting ones first, as the reads list them, then the rest: the order the loop below has always met them in.
           active=$(for s in waiting queued in_progress pending requested; do
                      gh api "repos/$GH_REPO/actions/workflows/factory-gate.yml/runs?status=$s&per_page=100" --paginate \
-                       --jq ".workflow_runs[] | select(.display_title == \"factory-gate #$PR\" and .id != $GITHUB_RUN_ID) | [.id, .status] | @tsv"
-                   done)
-          while IFS=$'\t' read -r id status; do
+                       --jq ".workflow_runs[] | select(.display_title == \"factory-gate #$PR\" and .id != $GITHUB_RUN_ID) | [.id, .status, (.run_attempt // 1)] | @tsv"
+                   done | awk -F'\t' '!($1 in last) {order[++n] = $1} {last[$1] = $2 "\t" $3; st[$1] = $2}
+                                      END {for (i = 1; i <= n; i++) if (st[order[i]] == "waiting") print order[i] "\t" last[order[i]]
+                                           for (i = 1; i <= n; i++) if (st[order[i]] != "waiting") print order[i] "\t" last[order[i]]}')
+          # A run that stays (running, or waiting on this same request) is what takes a cancelled one's place: the
+          # replacement notice says it, once, rather than a second line about the same run.
+          survivor() {
+            if [ -s "$RUNNER_TEMP/replaced" ]; then echo "$1" > "$RUNNER_TEMP/replaced-next"; else say "$2"; fi
+          }
+          # run_attempt, never attempt: that's this request's, which execute hands the broker.
+          while IFS=$'\t' read -r id status run_attempt; do
             theirs=$(awk -v id="$id" '$1 == id {d = $2} END {print d}' <<< "$asked")
             [ -n "$id" ] && [ -n "$theirs" ] || continue
             if [ "$status" != waiting ]; then
-              say "A gate run is in progress ([run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id)); wait for its result."; exit 0
+              survivor "[Run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id) is already under way: wait for its result." \
+                "A gate run is in progress ([run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id)); wait for its result."
+              exit 0
             fi
             if [ "$theirs" = "$digest" ]; then
-              say "Gate $gate already has a run waiting for your approval: [run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id)."; exit 0
+              survivor "[Run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id) waits for your approval of the same request: $todo." \
+                "Gate $gate already has a run waiting for your approval: [run $id]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id)."
+              exit 0
             fi
             gh api -X POST "repos/$GH_REPO/actions/runs/$id/cancel" > /dev/null
             echo "Cancelled stale gate run $id" >> "$GITHUB_STEP_SUMMARY"
+            echo "$id ${run_attempt:-1}" >> "$RUNNER_TEMP/replaced"
           done <<< "$active"
           # What execute hands the broker, and the request report checks the receipt against: fixed before CD approves.
           { echo "gate=$gate"; echo "attempt=$attempt"; echo "kind=$kind"; echo "digest=$digest"
@@ -365,6 +441,7 @@ jobs:
       # What CD approves: the request in this run's summary, and on the PR, where the tracker links this run. Comments
       # are display only: the broker rebuilds the request for itself.
       - name: Show the request and update the tracker
+        id: show
         if: steps.request.outputs.digest != ''
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -391,10 +468,54 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@request-comment.md > /dev/null
           GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > comments.ndjson
+          python3 -I .github/factory/json_lines.py ascii comments.ndjson
           python3 -I .github/factory/gates.py tracker --repo "$GH_REPO" --app-id "$APP_ID" --factory-dir .github/factory \
             --pr-json pr.json --comments comments.ndjson --plan-meta plan.json --out tracker.md
           tracker=$(jq -r "select(.user.id == $APP_ID and (.body | startswith(\"<!-- factory-gate-tracker: \"))) | .id" comments.ndjson | head -1)
           gh api -X PATCH "repos/$GH_REPO/issues/comments/$tracker" -F body=@tracker.md > /dev/null
+
+      # Nothing waits in silence (CD, 2026-12-15): each gate run that waited for CD's approval and was cancelled here as
+      # stale is said on the PR once this run's outcome is known: why, and what takes its place (a run that stays, this
+      # run once its request is on the PR, or nothing, when this run stopped before asking). Once, since a cancelled run
+      # waits no more. A notice only (factory-queued, kind replaced), which the reply ledger's history cutoff passes
+      # over; one GitHub refuses is a warning.
+      - name: Say which waiting gate run was replaced
+        if: always() && steps.halt.outputs.held != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The cancelled run's state (the App has no actions permission).
+          READ_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # This run's request is on the PR, and the run goes on to its approval (not cancelled meanwhile).
+          ASKED: ${{ steps.show.outcome == 'success' && job.status != 'cancelled' }}
+        run: |
+          set -euo pipefail
+          [ -s "$RUNNER_TEMP/replaced" ] || exit 0
+          why=$(cat "$RUNNER_TEMP/replaced-why" 2> /dev/null || echo "its request is out of date")
+          if [ -s "$RUNNER_TEMP/replaced-next" ]; then next=$(cat "$RUNNER_TEMP/replaced-next")
+          elif [ "$ASKED" = true ]; then next="[This run]($RUN_URL) asks for the gate instead: $(cat "$RUNNER_TEMP/replaced-todo")."
+          else next="[This run]($RUN_URL) doesn't take its place: it stopped before its gate could run (its page says why). Add \`factory:gate-retry\` to ask for the gate again."
+          fi
+          while read -r id run_attempt; do
+            # The attempt cancelled, read and linked by its number: a re-run keeps the run's ID. GitHub accepted the
+            # cancel (HTTP 202): said as done once that attempt shows it cancelled, as under way until it ends, as what
+            # it was when it ended otherwise (approved after the last read, it finished first), and as asked for when
+            # it can't be read.
+            url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id/attempts/${run_attempt:-1}"
+            if ended=$(GH_TOKEN="$READ_TOKEN" gh api "repos/$GH_REPO/actions/runs/$id/attempts/${run_attempt:-1}" \
+                         --jq 'if .status == "completed" then .conclusion // "" else "" end' 2> /dev/null); then
+              case "$ended" in
+                cancelled) gone="is cancelled, so approving it does nothing" ;;
+                "") gone="is being cancelled: don't approve it" ;;
+                *) gone="ended ($ended) before the cancel took: its page has its result" ;;
+              esac
+            else
+              gone="was asked to cancel, and how it ended couldn't be read: don't approve it (its page shows how it ended)"
+            fi
+            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="<!-- factory-queued: {\"v\":1,\"kind\":\"replaced\",\"run\":$id,\"attempt\":${run_attempt:-1},\"by\":$GITHUB_RUN_ID} -->
+          **Replaced:** the [gate run]($url) that waited for your approval $gone: $why. $next <sub>factory gate request · [run]($RUN_URL)</sub>" > /dev/null \
+              || echo "::warning::gate run $id was asked to cancel, but saying so on PR #$PR failed"
+          done < "$RUNNER_TEMP/replaced"
 
   execute:
     needs: prepare
@@ -469,7 +590,8 @@ jobs:
           set -euo pipefail
           printf '%s' "$REQUEST" > request.json
           # Rejected in the deployment review, approved, or neither (cancelled, timed out, runner failure).
-          rejected=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" --jq '[.[] | select(.state == "rejected")] | length')
+          gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" > approvals.json
+          rejected=$(jq '[.[] | select(.state == "rejected")] | length' approvals.json)
           args=()
           if [ "$rejected" != 0 ]; then
             args=(--cd-approved rejected)
@@ -477,10 +599,39 @@ jobs:
             printf '%s' "$RECEIPT" | base64 -d > receipt.json
             args=(--receipt receipt.json)
           else
+            # Never reviewed in the production environment (nothing ran on the host), and a newer request's prepare
+            # cancelled it as stale: that run names this attempt in its replacement notice (factory-queued, kind
+            # replaced) once its own outcome is known, within a minute or so of the cancel. Said there, an "error" here
+            # telling CD to re-run and approve this run would contradict it (seen live in scratch trial #319), so it
+            # posts nothing and leaves the tracker to the run that replaced it. Waited for up to REPLACED_WAIT seconds
+            # of the job's clock: the replacing run's notice follows its cancel by well under a minute, and a short wait
+            # keeps this run from looking under way to a retry CD asks for meanwhile. A run cancelled by hand or timed
+            # out has no such notice, and reports as before.
+            reviewed=$(jq '[.[] | select(any(.environments[]?; .name == "%{environments.production}"))] | length' approvals.json)
+            if [ "$reviewed" = 0 ]; then
+              # The attempt whose execute was cancelled, which the notice names: a re-run of this job alone is a later
+              # attempt of the run, with execute's outcome from the earlier one.
+              executed=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+                           --jq '[.jobs[] | select(.name == "execute") | .run_attempt] | max // empty' 2> /dev/null) || executed=""
+              deadline=$((SECONDS + ${REPLACED_WAIT:-60}))
+              while :; do
+                by=$(python3 -I .github/factory/wait_notice.py replaced-by "$PR" "$GITHUB_RUN_ID" \
+                       "${executed:-$GITHUB_RUN_ATTEMPT}" 2> /dev/null) || by=""
+                if [ -n "$by" ]; then
+                  echo "Gate $GATE: replaced by run $by before any approval, so nothing ran here: no result to post" \
+                    >> "$GITHUB_STEP_SUMMARY"
+                  exit 0
+                fi
+                [ "$SECONDS" -lt "$deadline" ] || break
+                sleep 10
+              done
+            fi
             args=(--cd-approved error)
           fi
+          # Read after any wait above: the PR may have changed meanwhile.
           gh api "repos/$GH_REPO/pulls/$PR" > pr.json
           gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > comments.ndjson
+          python3 -I .github/factory/json_lines.py ascii comments.ndjson
           plan=$(python3 -I .github/factory/gates.py plan-path --comments comments.ndjson --app-id "$APP_ID")
           gh api "repos/$GH_REPO/contents/$plan?ref=$DEFAULT_BRANCH" > plan.json
           common=(--repo "$GH_REPO" --app-id "$APP_ID" --factory-dir .github/factory --pr-json pr.json --plan-meta plan.json)
@@ -495,6 +646,7 @@ jobs:
           # The tracker: a done gate clears the stop, so the next segment can run. Only once, and only for the
           # gate execution is stopped at: a re-run of an older report must not restart anything.
           gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > comments.ndjson
+          python3 -I .github/factory/json_lines.py ascii comments.ndjson
           now_stopped=$(python3 -I .github/factory/gates.py stopped-at --comments comments.ndjson --app-id "$APP_ID")
           continue_=no
           stopped=()
@@ -505,5 +657,30 @@ jobs:
           [ "$continue_" = yes ] || exit 0
           issue=$(jq -r '.head.ref | capture("^factory/(?<n>[0-9]+)-impl$").n' pr.json)
           GH_TOKEN="$APP_TOKEN" gh issue edit "$issue" --remove-label factory:gate > /dev/null 2>&1 || true
-          gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue" -f plan="$plan" -f continue_pr="$PR"
+          gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue" -f plan="$plan" -f continue_pr="$PR" \
+            -f continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
           GH_TOKEN="$APP_TOKEN" gh issue comment "$issue" --body "Gate $GATE done on #$PR: execution continues. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
+
+  drain:
+    # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
+    # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
+    # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
+    needs: [prepare, execute, report]
+    if: always() && needs.prepare.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A failed dispatch never fails the stage's run (a lift re-runs a paused run that failed): the hourly sweep
+      # hands the replies over instead.
+      - name: Hand CD's waiting replies to the reply handler
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ITEM: pr-${{ inputs.pr }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          gh workflow run factory-reply.yml --ref "$DEFAULT_BRANCH" -f item="$ITEM" -f source=drain -f finished_run="$RUN_ID"

@@ -95,6 +95,10 @@ jobs:
           if [ "$CD" != true ]; then
             if [ "$ACTION" = labeled ]; then
               gh api -X DELETE "repos/$GH_REPO/issues/$NUMBER/labels/$LABEL" > /dev/null 2>&1 || true
+              # A start that saw it first may have opened the halt and held its run (halt.py hold): lifting re-runs
+              # that run and closes the halt, which was never CD's.
+              python3 -I .github/factory/halt.py lift "$NUMBER" > /dev/null \
+                || echo "::warning::couldn't lift what a start held under the put-back label on #$NUMBER"
             else
               gh api "repos/$GH_REPO/issues/$NUMBER/labels" -f "labels[]=$LABEL" > /dev/null
             fi

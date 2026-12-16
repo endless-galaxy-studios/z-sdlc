@@ -76,11 +76,66 @@
       "maxLength": 3000
     },
     "questions": {
-      "description": "1-3 for needs-input, each answerable in a sentence, none the thread already answers. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
+      "description": "1-3 for needs-input, empty otherwise: each answerable in a sentence, none the thread already answers. Posted on the issue with a code per option. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
       "type": "array",
       "items": {
-        "type": "string",
-        "maxLength": 400
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "found",
+          "ask",
+          "why",
+          "options"
+        ],
+        "properties": {
+          "found": {
+            "description": "What triage found that leads to the question, in a sentence or two; empty when the question says it all",
+            "type": "string",
+            "maxLength": 300
+          },
+          "ask": {
+            "description": "The question, one sentence ending in a question mark",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "why": {
+            "description": "Why the answer matters, in a sentence; empty when the question makes it plain",
+            "type": "string",
+            "maxLength": 200
+          },
+          "options": {
+            "description": "Empty when CD answers in words; otherwise 2-4 real alternatives, each with its cost, never a strawman beside the one you recommend, and the recommended one first. CD replies with an option code (1a, 1b, ...) and may add words, so never list a something-else option",
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "consequence",
+                "recommended"
+              ],
+              "properties": {
+                "label": {
+                  "description": "The option in a few words",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                },
+                "consequence": {
+                  "description": "What choosing it means, in one sentence",
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "recommended": {
+                  "description": "True only on the first option, when you recommend it",
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
       },
       "maxItems": 3
     },

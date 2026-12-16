@@ -8,6 +8,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -49,14 +50,22 @@ class Steps(unittest.TestCase):
             (root / "bin").mkdir()
             (root / "bin" / "gh").write_text(GH)
             (root / "bin" / "gh").chmod(0o755)
+            if "RECHECK" in env:
+                # The claim's recheck (reply_act.py, which reads the issue's whole thread) answers as the case says.
+                (root / "bin" / "python3").write_text(
+                    "#!/bin/bash\n"
+                    'if [ "$2" = .github/factory/reply_act.py ] && [ "$3" = recheck ]; then printf "%s\\n" "$RECHECK"; exit 0; fi\n'
+                    f'exec {sys.executable} "$@"\n')
+                (root / "bin" / "python3").chmod(0o755)
             (root / "fixture.json").write_text(data if isinstance(data, str) else json.dumps(data))
             (root / "gh.log").write_text("")
             output = root / "output"
             output.write_text("")
+            (root / "runner-temp").mkdir()
             base = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "GH_REPO": "o/r", "GH_TOKEN": "t",
                     "FAKE_GH_FIXTURE": str(root / "fixture.json"), "FAKE_GH_LOG": str(root / "gh.log"),
                     "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(root / "summary"),
-                    "RUN_URL": "https://run", **env}
+                    "RUNNER_TEMP": str(root / "runner-temp"), "RUN_URL": "https://run", **env}
             results = []
             for s, extra in steps:
                 if callable(extra):
@@ -146,7 +155,9 @@ class LabelStarts(Steps):
             with self.subTest(workflow=workflow):
                 results, outputs, writes = self.run_listener(self.CD, self.DATA, label)
                 self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
-                self.assertEqual(outputs, {"cd": "true"})
+                # The clock before the dispatch, for the check that says whether the new run waits its turn.
+                self.assertRegex(outputs.pop("since"), r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+                self.assertEqual(outputs, {"cd": "true", "workflow": workflow})
                 self.assertEqual(writes, [{"call": ["workflow", "run", workflow, "--ref", "main", "-f", "issue_number=7"],
                                            "token": "t"}])
 
@@ -187,7 +198,8 @@ class LabelStarts(Steps):
             self.CD, {**DATA, **self.HALTED, **self.labeled("factory:stop", "factory:ready-to-plan")},
             "factory:ready-to-plan")
         self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
-        self.assertEqual(outputs, {"cd": "true"})
+        outputs.pop("since")
+        self.assertEqual(outputs, {"cd": "true", "workflow": "factory-plan.yml"})
         self.assertEqual([w["path"] for w in writes if w.get("method") == "DELETE"],
                          ["repos/o/r/issues/7/labels/factory:stop", "repos/o/r/issues/45/labels/factory:stop"])
         self.assertIn("you added `factory:ready-to-plan`. What it held won't run", writes[-2]["fields"]["body"])
@@ -208,7 +220,8 @@ class LabelStarts(Steps):
         return self.run_steps(
             data, {"ISSUE_NUMBER": "7"},
             (step(workflow, "Is the issue halted"), {}),
-            (step(workflow, "Start or hold"), lambda out: {"HALTED": out.get("halted", ""), "RUN_ID": "991"}))
+            (step(workflow, "Start or hold"), lambda out: {"HALTED": out.get("halted", ""), "WAITING": "",
+                                                           "APP_TOKEN": "", "RUN_ID": "991"}))
 
     def test_a_dispatch_goes_on(self):
         for workflow in LABEL_STARTS:
@@ -224,15 +237,40 @@ class LabelStarts(Steps):
                 self.assertEqual([r.returncode for r in results], [0, 0], [r.stderr for r in results])
                 self.assertEqual(outputs, {"halted": "factory:stop", "go": "false"})
                 body, = [w["fields"]["body"] for w in writes]
-                self.assertTrue(body.startswith(
-                    f'<!-- factory-held: {{"workflow":"{workflow}","item":7,"run":991}} -->\n'), body)
+                # No halt marker yet (the listener's comes after): the hold opens the halt, so the lift reads it.
+                self.assertEqual(body.split("\n")[:2], ['<!-- factory-halt: {"label":"factory:stop"} -->',
+                                                       f'<!-- factory-held: {{"workflow":"{workflow}","item":7,"run":991}} -->'])
+
+    def test_the_start_holds_with_the_apps_token_alone(self):
+        # The held marker is read only from the App's comments: the start's token is the App's, never the job's.
+        import yaml
+        for workflow in LABEL_STARTS:
+            with self.subTest(workflow=workflow):
+                job = yaml.safe_load((WORKFLOWS / workflow).read_text())["jobs"]["start"]
+                hold = next(s for s in job["steps"] if s.get("name") == "Start or hold")
+                self.assertEqual(hold["env"]["GH_TOKEN"], "${{ steps.app.outputs.token }}")
+                self.assertEqual(job["permissions"]["issues"], "read")
+
+    def test_a_hold_without_the_apps_token_fails_rather_than_hide(self):
+        # The held marker is read only from the App's comments: posted with the job's token, it would hold the run
+        # where the lift never reads it. The start fails, and says why.
+        for workflow in LABEL_STARTS:
+            with self.subTest(workflow=workflow):
+                results, outputs, writes = self.run_steps(
+                    self.HALTED, {"ISSUE_NUMBER": "7"},
+                    (step(workflow, "Is the issue halted"), {}),
+                    (step(workflow, "Start or hold"), lambda out: {"HALTED": out.get("halted", ""), "WAITING": "",
+                                                                   "APP_TOKEN": "", "GH_TOKEN": "", "RUN_ID": "991"}))
+                self.assertEqual(results[-1].returncode, 1)
+                self.assertIn("the App's token couldn't be made", results[-1].stdout)
+                self.assertEqual(writes, [])
 
 
 class Release(Steps):
-    def release(self, sender, data=DATA):
+    def release(self, sender, data=DATA, claim=""):
         (r,), _, writes = self.run_steps(data, {"APP_TOKEN": "app", "ISSUE": "7", "DEFAULT_BRANCH": "main",
-                                                       "SENDER": sender["login"],
-                                                       "SENDER_TYPE": sender["type"]},
+                                                       "SENDER": sender["login"], "CLAIM": claim,
+                                                       "SENDER_TYPE": "" if claim else sender["type"]},
                                          (step("factory-release.yml", "Start the triaged stage"), {}))
         return r, writes
 
@@ -244,7 +282,7 @@ class Release(Steps):
                 self.assertEqual([w["call"] for w in writes], [
                     ["issue", "edit", "7", "--remove-label", "factory:go"],
                     ["issue", "comment", "7", "--body",
-                     "Not released: only CD's `factory:go` releases an issue. <sub>factory release · [run](https://run)</sub>"]])
+                     "Not released: only CD's `factory:go` or reply releases an issue. <sub>factory release · [run](https://run)</sub>"]])
 
     def test_cd_goes_on(self):
         # Past the check, the release lifts a halt and reads the issue's labels, which the fixture hasn't: the step
@@ -254,6 +292,60 @@ class Release(Steps):
         self.assertEqual(writes, [])
         self.assertIn("HTTP 404", r.stderr)
         self.assertNotIn("isn't known", r.stdout)
+
+    def test_the_reply_handlers_dispatch_checks_its_requester_too(self):
+        # A login alone: people.py looks its type up. Not CD: nothing starts.
+        r, writes = self.release(PM, claim="901")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(writes[-1]["call"][:3], ["issue", "comment", "7"])
+        r, writes = self.release(CD, claim="901")
+        self.assertIn("HTTP 404", r.stderr)  # past the check, as test_cd_goes_on
+        r, _ = self.release(CD, claim="901 x")
+        self.assertIn("not a claim", r.stdout)
+
+    def test_a_claimed_release_holds_under_a_newer_halt(self):
+        # The reply handler claimed CD's go-ahead, then CD stopped the issue: an older reply never lifts a newer halt.
+        # The release is held (lifting the halt re-runs it); nothing starts and the halt stays.
+        halted = {**DATA, "repos/o/r/issues/7": {"labels": [{"name": "factory:stop"}]},
+                  "repos/o/r/issues/7/comments?per_page=100": []}
+        (r,), _, writes = self.run_steps(halted, {"APP_TOKEN": "app", "ISSUE": "7", "DEFAULT_BRANCH": "main",
+                                                  "SENDER": "cd", "CLAIM": "901", "SENDER_TYPE": "", "RUN_ID": "991"},
+                                         (step("factory-release.yml", "Start the triaged stage"), {}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        body, = [w["fields"]["body"] for w in writes]
+        self.assertIn('<!-- factory-held: {"workflow":"factory-release.yml","item":7,"run":991} -->', body.split("\n")[:2])
+        self.assertFalse(any(w.get("call", [None])[0] == "workflow" for w in writes))
+
+    def test_a_claimed_release_starts_only_what_its_recheck_checked(self):
+        # No work is done twice (CD, 2026-12-15): the recheck says skip, and the release says why and starts nothing;
+        # it says go for a stage, and the release starts that stage, never another the labels read again say.
+        ready = {**DATA, "repos/o/r/issues/7": {"labels": [{"name": "factory:ready-for-dispatch"}]},
+                 "repos/o/r/issues/7/comments?per_page=100": []}
+
+        def release(recheck):
+            (r,), _, writes = self.run_steps(ready, {"APP_TOKEN": "app", "ISSUE": "7", "DEFAULT_BRANCH": "main",
+                                                     "SENDER": "cd", "CLAIM": "901", "SENDER_TYPE": "",
+                                                     "RUN_ID": "991", "RECHECK": recheck},
+                                             (step("factory-release.yml", "Start the triaged stage"), {}))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return [w["call"] for w in writes if "call" in w]
+
+        calls = release("skip\nNot started again: `factory-implement.yml` already started.")
+        self.assertEqual(calls, [["issue", "comment", "7", "--body", "Not started again: `factory-implement.yml` already "
+                                  "started. <sub>factory release · [run](https://run)</sub>"]])
+        calls = release("go\nfactory-implement.yml")
+        # With the claim, whose replies the stage reads as CD's answer.
+        self.assertIn(["workflow", "run", "factory-implement.yml", "--ref", "main", "-f", "issue_number=7",
+                       "-f", "claim=901"], calls)
+        calls = release("go\nfactory-triage.yml")
+        self.assertFalse(any(c[0] == "workflow" for c in calls))
+        self.assertIn("moved on while your reply waited to start: going on now would start `factory-implement.yml`, "
+                      "not the `factory-triage.yml` your reply was for", calls[-1][-1])
+        # Reproduction and implementation share a workflow: each is named by its stage.
+        calls = release("go\nfactory-implement.yml reproduce=true")
+        self.assertIn("going on now would start `factory-implement.yml`, not the reproduction "
+                      "(`factory-implement.yml`) your reply was for", calls[-1][-1])
+        self.assertNotIn("Reply again", calls[-1][-1])
 
     def test_a_failed_check_fails_the_step(self):
         r, writes = self.release(CD, data="not json")
@@ -284,6 +376,155 @@ class GateRetry(Steps):
 
 
 
+APP_ID = json.loads((FACTORY / "factory.json").read_text())["app"]["user_id"]
+APP_USER = {"login": "z-software-factory[bot]", "type": "Bot", "id": APP_ID}
+
+
+def waiting_item(labels=(), replied=True):
+    """Issue 7, the factory's (its label), with the App's question and, when replied, CD's answer after it."""
+    comments = [{"id": 1, "created_at": "2026-12-15T10:00:00Z", "body": "**Triage:** which one?", "user": APP_USER}]
+    if replied:
+        comments.append({"id": 2, "created_at": "2026-12-15T10:05:00Z", "body": "Keep it small.",
+                         "user": {**CD, "id": 42}})
+    return {"repos/o/r/issues/7": {"number": 7, "state": "open", "body": "", "user": CD,
+                                   "labels": [{"name": n} for n in ("factory:ready-to-plan", *labels)]},
+            "repos/o/r/pulls": [], "repos/o/r/issues/7/comments": comments}
+
+
+class HeldForReplies(Steps):
+    """The factory's own continuation holds while CD's replies wait for the reply handler (CD, 2026-12-15); CD's own
+    starts never do."""
+
+    def run_continued(self, workflow, data, continuation="true"):
+        # The step's condition and its SINCE_RUN expression, as GitHub evaluates them: the continuing run's ID, or
+        # "true" from a run before it.
+        since = "" if continuation in ("true", "") else continuation
+        return self.run_steps(
+            {**DATA, **data}, {"ISSUE_NUMBER": "7"},
+            (step(workflow, "Is the issue halted"), {}),
+            (step(workflow, "Are CD's replies waiting"),
+             lambda out: {"SINCE_RUN": since} if continuation != "" and out.get("halted") == "" else None),
+            (step(workflow, "Start or hold"), lambda out: {"HALTED": out.get("halted", ""),
+                                                           "WAITING": out.get("waiting", ""),
+                                                           "CUTOFF": out.get("cutoff", ""), "APP_TOKEN": "app",
+                                                           "RUN_ID": "991"}))
+
+    def test_a_continuation_waits_for_cds_replies(self):
+        for workflow in ("factory-plan.yml", "factory-implement.yml"):
+            with self.subTest(workflow=workflow):
+                results, outputs, writes = self.run_continued(workflow, waiting_item())
+                self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
+                self.assertEqual(outputs, {"halted": "", "waiting": "comment:2", "cutoff": "2026-12-15T10:00:00Z",
+                                           "go": "false"})
+                body, = [w["fields"]["body"] for w in writes]
+                # The owed marker, then (no ledger yet) the ledger's first marker, with the cutoff the hold read with.
+                self.assertTrue(body.startswith(
+                    f'<!-- factory-owed: {{"v":1,"workflow":"{workflow}","item":7,"run":991}} -->\n'
+                    '<!-- factory-replies: {"v":1,"from":"2026-12-15T10:00:00Z"} -->\n'), body)
+
+    def test_a_continuation_without_the_apps_token_fails_rather_than_hide(self):
+        for workflow in ("factory-plan.yml", "factory-implement.yml"):
+            with self.subTest(workflow=workflow):
+                results, _, writes = self.run_steps(
+                    {**DATA, **waiting_item()}, {"ISSUE_NUMBER": "7"},
+                    (step(workflow, "Is the issue halted"), {}),
+                    (step(workflow, "Are CD's replies waiting"), {}),
+                    (step(workflow, "Start or hold"), lambda out: {"HALTED": "", "WAITING": out.get("waiting", ""),
+                                                                   "APP_TOKEN": "", "GH_TOKEN": "", "RUN_ID": "991"}))
+                self.assertEqual(results[-1].returncode, 1)
+                self.assertEqual([w for w in writes if w.get("method") == "POST"], [])
+
+    def test_with_nothing_waiting_it_goes_on(self):
+        results, outputs, writes = self.run_continued("factory-plan.yml", waiting_item(replied=False))
+        self.assertEqual((outputs, writes),
+                         ({"halted": "", "waiting": "", "cutoff": "2026-12-15T10:00:00Z", "go": "true"}, []))
+
+    def test_a_reply_during_the_continuing_run_waits_though_its_report_came_after(self):
+        # No ledger yet: CD replied (10:05) while triage ran (from 10:02), and triage's decision (10:06) is the App's
+        # newest comment. Capped at the continuing run's start, the reply waits, and the hold writes that cutoff to
+        # the ledger, so the held run's drain and the sweep read it too. Uncapped, the reply is history.
+        data = waiting_item()
+        data["repos/o/r/issues/7/comments"].append(
+            {"id": 3, "created_at": "2026-12-15T10:06:00Z", "body": "**Ready for a plan.**", "user": APP_USER})
+        # The attempt that dispatched it: a re-run keeps the run's created_at.
+        data["repos/o/r/actions/runs/555/attempts/1"] = {"created_at": "2026-12-15T09:00:00Z",
+                                                         "run_started_at": "2026-12-15T10:02:00Z"}
+        for workflow in ("factory-plan.yml", "factory-implement.yml"):
+            with self.subTest(workflow=workflow):
+                results, outputs, writes = self.run_continued(workflow, data, continuation="555.1")
+                self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
+                # The cutoff is the App's newest comment from before the run (its question at 10:00), never later.
+                self.assertEqual((outputs["waiting"], outputs["cutoff"], outputs["go"]),
+                                 ("comment:2", "2026-12-15T10:00:00Z", "false"))
+                self.assertIn('<!-- factory-replies: {"v":1,"from":"2026-12-15T10:00:00Z"} -->',
+                              writes[0]["fields"]["body"])
+        _, outputs, _ = self.run_continued("factory-plan.yml", data)
+        self.assertEqual((outputs["waiting"], outputs["go"]), ("", "true"))
+
+    def test_with_a_ledger_the_continuing_run_is_never_read(self):
+        # The handler wrote first: its cutoff holds, and the run (which this fixture doesn't have) is never read.
+        data = waiting_item()
+        data["repos/o/r/issues/7/comments"].insert(1, {
+            "id": 4, "created_at": "2026-12-15T10:01:00Z", "user": APP_USER,
+            "body": '<!-- factory-replies: {"v":1,"from":"2026-12-15T10:00:30Z","deferred":{"comment":[2]}} -->'})
+        results, outputs, _ = self.run_continued("factory-plan.yml", data, continuation="556.1")
+        self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
+        self.assertEqual((outputs["waiting"], outputs["cutoff"]), ("comment:2", ""))
+
+    def test_the_start_jobs_can_read_the_continuing_run(self):
+        for workflow in ("factory-plan.yml", "factory-implement.yml"):
+            with self.subTest(workflow=workflow):
+                self.assertEqual(jobs(workflow)["start"]["permissions"].get("actions"), "read")
+
+    def test_cds_own_start_never_waits(self):
+        results, outputs, writes = self.run_continued("factory-plan.yml", waiting_item(), continuation="")
+        self.assertEqual((outputs, writes), ({"halted": "", "go": "true"}, []))
+
+    def test_a_halt_holds_first(self):
+        results, outputs, writes = self.run_continued("factory-plan.yml", waiting_item(labels=("factory:pause",)))
+        self.assertEqual(outputs, {"halted": "factory:pause", "go": "false"})
+        self.assertIn("factory-held", writes[0]["fields"]["body"])
+
+    def test_the_continued_steps_say_so(self):
+        # Each passes its own run's ID: its start caps the history cutoff of the run it continues. Implement passes it
+        # twice: reproduce's plan, and the gate request.
+        site = 'continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"'
+        for workflow, count in (("factory-triage.yml", 1), ("factory-implement.yml", 2), ("factory-gate.yml", 1)):
+            with self.subTest(workflow=workflow):
+                self.assertEqual((WORKFLOWS / workflow).read_text().count(site), count)
+
+    def test_the_factorys_own_gate_request_waits_too(self):
+        data = {**DATA, **waiting_item(), "repos/o/r/pulls/45": {"head": {"ref": "factory/7-impl"}},
+                "repos/o/r/issues/45": {"labels": []}}
+        data["repos/o/r/issues/7"]["labels"] = [{"name": "factory:gate"}]
+        (r,), outputs, writes = self.run_steps(data, {"PR": "45", "REQUESTER": "", "RELEASED": "", "CLAIM": "",
+                                                       "CONTINUATION": "", "RUN_ID": "991", "READ_TOKEN": "job"},
+                                               (step("factory-gate.yml", "Hold or lift a halt"), {}))
+        self.assertEqual((r.returncode, outputs), (0, {"held": "true"}), r.stderr)
+        self.assertTrue(writes[0]["fields"]["body"].startswith(
+            '<!-- factory-owed: {"v":1,"workflow":"factory-gate.yml","item":45,"run":991} -->\n'
+            '<!-- factory-replies: {"v":1,"from":"2026-12-15T10:00:00Z"} -->'))
+
+    def test_the_factorys_own_gate_request_counts_replies_from_the_implement_run(self):
+        # Implement posted its gate stop (10:06) after CD's reply (10:05), which came while it ran (from 10:02).
+        data = {**DATA, **waiting_item(), "repos/o/r/pulls/45": {"head": {"ref": "factory/7-impl"}},
+                "repos/o/r/issues/45": {"labels": []},
+                "repos/o/r/actions/runs/555/attempts/2": {"created_at": "2026-12-15T09:00:00Z",
+                                                          "run_started_at": "2026-12-15T10:02:00Z"}}
+        data["repos/o/r/issues/7"]["labels"] = [{"name": "factory:gate"}]
+        data["repos/o/r/issues/7/comments"].append(
+            {"id": 3, "created_at": "2026-12-15T10:06:00Z", "body": "**Stopped before production gate G1.**",
+             "user": APP_USER})
+        for continuation, held in (("555.2", {"held": "true"}), ("", {})):
+            with self.subTest(continuation=continuation):
+                (r,), outputs, writes = self.run_steps(
+                    data, {"PR": "45", "REQUESTER": "", "RELEASED": "", "CLAIM": "", "CONTINUATION": continuation,
+                           "RUN_ID": "991", "READ_TOKEN": "job"},
+                    (step("factory-gate.yml", "Hold or lift a halt"), {}))
+                self.assertEqual((r.returncode, outputs), (0, held), r.stderr)
+        self.assertEqual(jobs("factory-gate.yml")["prepare"]["permissions"]["actions"], "write")
+
+
 class GateRequestHalt(Steps):
     HALTED = {"repos/o/r/pulls/45": {"head": {"ref": "factory/7-impl"}},
               "repos/o/r/issues/7": {"labels": [{"name": "factory:stop"}]}, "repos/o/r/issues/45": {"labels": []},
@@ -291,10 +532,18 @@ class GateRequestHalt(Steps):
                                                                                  "repo": {"full_name": "o/r"}}}],
               "repos/o/r/issues/7/comments?per_page=100": []}
 
-    def request(self, requester, released=""):
+    def request(self, requester, released="", claim=""):
         return self.run_steps({**DATA, **self.HALTED}, {"PR": "45", "REQUESTER": requester, "RELEASED": released,
-                                                            "RUN_ID": "991", "READ_TOKEN": "job"},
+                                                            "CLAIM": claim, "RUN_ID": "991", "READ_TOKEN": "job"},
                               (step("factory-gate.yml", "Hold or lift a halt"), {}))
+
+    def test_cds_reply_never_lifts_a_newer_halt(self):
+        # The reply handler's carry-on: CD's, but older than the halt, so it holds rather than lifting it.
+        (r,), outputs, writes = self.request("cd", claim="901")
+        self.assertEqual((r.returncode, outputs), (0, {"requester_is_cd": "yes", "held": "true"}), r.stderr)
+        self.assertNotIn("DELETE", [w.get("method") for w in writes])
+        self.assertIn('<!-- factory-held: {"workflow":"factory-gate.yml","item":45,"run":991} -->',
+                      writes[0]["fields"]["body"].split("\n")[:2])
 
     def test_cds_merge_of_the_release_pr_lifts_it(self):
         # factory-advance's release-gate run has the release branch's ref, so the request lifts the halt for it.
@@ -307,8 +556,8 @@ class GateRequestHalt(Steps):
         (r,), outputs, writes = self.request("")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(outputs, {"held": "true"})
-        self.assertTrue(writes[0]["fields"]["body"].startswith(
-            '<!-- factory-held: {"workflow":"factory-gate.yml","item":45,"run":991} -->'))
+        self.assertIn('<!-- factory-held: {"workflow":"factory-gate.yml","item":45,"run":991} -->',
+                      writes[0]["fields"]["body"].split("\n")[:2])
 
     def test_cds_gate_retry_lifts_it(self):
         (r,), outputs, writes = self.request("cd")
@@ -520,6 +769,20 @@ class Listener(Steps):
                 self.assertIn("Put back: only CD's `factory:stop` stops the factory or lifts it.", writes[1]["fields"]["body"])
                 self.assertEqual(len(writes), 2)
 
+    def test_putting_back_someone_elses_stop_lifts_what_a_start_held_under_it(self):
+        # A start saw the label before the listener and opened the halt (halt.py hold): putting the label back lifts
+        # it, so the held run runs again and the halt, never CD's, is closed.
+        early = {"repos/o/r/issues/7": {"labels": []},
+                 "repos/o/r/issues/7/comments?per_page=100": [
+                     {"id": 1, "user": APP_USER, "body": '<!-- factory-halt: {"label":"factory:stop"} -->\n'
+                      '<!-- factory-held: {"workflow":"factory-plan.yml","item":7,"run":991} -->\nHeld.'}],
+                 "repos/o/r/actions/runs/991": {"status": "completed", "conclusion": "success"}}
+        results, _, writes = self.listen(PM, early, "labeled")
+        self.assertEqual([r.returncode for r in results], [0, 0], [r.stderr for r in results])
+        self.assertIn({"method": "POST", "path": "repos/o/r/actions/runs/991/rerun"},
+                      [{k: w.get(k) for k in ("method", "path")} for w in writes])
+        self.assertTrue(any("factory-lift" in (w.get("fields") or {}).get("body", "") for w in writes))
+
     def test_cds_label_on_a_pr_goes_to_the_issue_and_stops(self):
         halted = {"repos/o/r/issues/7": {"labels": [{"name": "factory:stop"}]},
                   "repos/o/r/issues/7/comments?per_page=100": []}
@@ -537,8 +800,10 @@ class Listener(Steps):
                      '<!-- factory-held: {"v":1,"workflow":"factory-implement.yml","item":7,"run":101} -->\nStopped.'}]}
         results, _, writes = self.listen(CD, lifted, "unlabeled")
         self.assertEqual([r.returncode for r in results], [0, 0], [r.stderr for r in results])
-        self.assertEqual([(w["path"], w["token"]) for w in writes if w["path"].endswith("/rerun")],
+        self.assertEqual([(w["path"], w["token"]) for w in writes if w.get("path", "").endswith("/rerun")],
                          [("repos/o/r/actions/runs/101/rerun", "job")])
+        # The issue's open PR: the lift starts the conflict sweep, for a resolve the halt held (halt.py's tests).
+        self.assertEqual([w["call"][:3] for w in writes if "call" in w], [["workflow", "run", "factory-conflicts.yml"]])
         self.assertTrue(writes[-1]["fields"]["body"].startswith('<!-- factory-lift: {} -->'))
 
     def test_cds_pause_on_the_issue_pauses_it(self):

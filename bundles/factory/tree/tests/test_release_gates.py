@@ -17,6 +17,7 @@ import unittest
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 import gates  # noqa: E402
+import markers  # noqa: E402
 import implement_guard as guard  # noqa: E402
 import render  # noqa: E402
 
@@ -306,7 +307,8 @@ FAKE_GH = textwrap.dedent("""\
             path = a; i += 1
     if method != "GET":
         log.write(json.dumps({"method": method, "path": path, "fields": fields, "token": os.environ.get("GH_TOKEN")}) + "\\n")
-        if path == os.environ.get("FAKE_GH_REFUSE"):
+        if path == os.environ.get("FAKE_GH_REFUSE") or (
+                os.environ.get("FAKE_GH_REFUSE_BODY") and os.environ["FAKE_GH_REFUSE_BODY"] in fields.get("body", "")):
             print("gh: Reference already exists (HTTP 422)", file=sys.stderr)
             sys.exit(1)
         if path.endswith("/git/refs") and fields.get("ref", "").startswith("refs/heads/"):
@@ -351,7 +353,8 @@ class FakeGhCase(unittest.TestCase):
         workflow = yaml.safe_load(render.render((FACTORY / "templates" / "factory-gate.yml").read_text(), values))
         steps = workflow["jobs"]["prepare"]["steps"]
         self.steps = {name: next(st for st in steps if st.get("name", "").startswith(name))
-                      for name in ("Find a release gate", "Pin the release gate", "Build the request")}
+                      for name in ("Find a release gate", "Pin the release gate", "Build the request", "Show the request",
+                                   "Say which waiting gate run")}
         self.assertEqual(self.steps["Build the request"]["env"]["RELEASE_BRANCH"], "release/production")
         for name, st in self.steps.items():
             (root / f"{name.split()[0].lower()}.sh").write_text(st["run"])
@@ -389,7 +392,7 @@ class FakeGhCase(unittest.TestCase):
             self.data[f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status={status}&per_page=100"] = {
                 "workflow_runs": []}
 
-    def run_step(self):
+    def run_step(self, whole=False):
         """The job's three steps in order, as Actions runs them: the pin step only for a release gate, and only it
         with the contents token."""
         self.log.write_text("")
@@ -412,6 +415,17 @@ class FakeGhCase(unittest.TestCase):
                 return r.returncode, calls(), r.stderr
         r = run("build.sh", PINNED=self.outputs.get("pin", ""))
         self.outputs = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
+        if whole:
+            # The job's last steps, as Actions runs them: the request shown and the tracker updated when it asked, then
+            # the replacement notice whatever happened (always()), told whether the request was shown.
+            shown = None
+            if self.outputs.get("digest"):
+                shown = run("show.sh", GH_TOKEN="app-token", READ_TOKEN="read-token", GATE=self.outputs["gate"],
+                            ATTEMPT=self.outputs["attempt"], DIGEST=self.outputs["digest"])
+            said = run("say.sh", GH_TOKEN="app-token", READ_TOKEN="read-token",
+                       ASKED="true" if shown is not None and shown.returncode == 0 else "false")
+            self.assertEqual(said.returncode, 0, said.stderr)
+            self.last_step_out = said.stdout + said.stderr
         return r.returncode, calls(), r.stderr
 
     def said(self, calls):
@@ -495,6 +509,308 @@ class ReleaseGateRequest(FakeGhCase):
                          [f"repos/{REPO}/actions/runs/901/cancel"])
         self.assertEqual(json.loads(self.outputs["request"])["attempt"], 2)
 
+    def replacement(self):
+        """A PR stopped at G1, whose earlier request's run (901) waits for CD's approval, asking for something that
+        has changed since; this run is 1000. Returns asked() for more runs' requests."""
+        comments = f"repos/{REPO}/issues/{PR}/comments"
+        self.tracker = {"id": 1, "created_at": "2026-11-05T00:00:00Z", "user": {"id": APP, "type": "Bot"},
+                        "body": gates.marker(gates.TRACKER, {"v": 1, "issue": 7, "plan": PLAN_PATH, "stopped_at": "G1"})}
+        self.data[comments] = [self.tracker]
+        self.data[f"repos/{REPO}/issues/comments/1"] = {}
+        code, calls, err = self.run_step()
+        self.assertEqual(code, 0, err)
+        self.first = json.loads(self.outputs["request"])
+        # No other run: the request's attempt is what execute hands the broker.
+        self.assertEqual(self.outputs["attempt"], str(self.first["attempt"]))
+
+        def asked(run, digest):
+            return {"id": run, "created_at": f"2026-11-05T00:0{run % 10}:00Z", "user": {"id": APP, "type": "Bot"},
+                    "body": gates.marker(gates.REQUEST, {"request": {"gate": "G1", "attempt": 1, "kind": "ops",
+                                                                     "digest": digest},
+                                                         "run_url": f"https://github.com/{REPO}/actions/runs/{run}"})}
+        self.runs = f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status=%s&per_page=100"
+        self.data[self.runs % "waiting"] = {"workflow_runs": [{"id": 901, "status": "waiting",
+                                                               "display_title": f"factory-gate #{PR}"}]}
+        self.data[comments] = [self.tracker, asked(901, "0" * 64)]
+        # GitHub shows each cancelled run as completed by the time the notice is said.
+        for run in (901, 902, 903):
+            self.data[f"repos/{REPO}/actions/runs/{run}/attempts/1"] = {"status": "completed", "conclusion": "cancelled"}
+        return asked
+
+    def replaced(self, calls):
+        return [c["fields"]["body"] for c in calls if c.get("path", "").endswith("/comments")
+                and "**Replaced:**" in c["fields"].get("body", "")]
+
+    def test_a_replaced_run_is_said_once_this_run_has_asked(self):
+        # Nothing waits in silence (CD, 2026-12-15): the PR hears which run was cancelled, why, and which takes its
+        # place, once (the cancelled run waits no more), as a notice the reply ledger's history cutoff passes over.
+        self.replacement()
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c["path"] for c in calls if c.get("path", "").endswith("/cancel")],
+                         [f"repos/{REPO}/actions/runs/901/cancel"])
+        # The request's identity, as execute hands it to the broker: never the listed run's attempt.
+        request = json.loads(self.outputs["request"])
+        self.assertEqual((self.outputs["gate"], self.outputs["attempt"], self.outputs["kind"], self.outputs["digest"]),
+                         (request["gate"], str(request["attempt"]), request["kind"], request["digest"]))
+        self.assertEqual(self.outputs["attempt"], "2")
+        (notice,) = self.replaced(calls)
+        self.assertEqual(markers.find(notice, "queued"), {"v": 1, "kind": "replaced", "run": 901, "attempt": 1, "by": 1000})
+        self.assertIn(f"**Replaced:** the [gate run](https://github.com/{REPO}/actions/runs/901/attempts/1) that waited for your "
+                      f"approval is cancelled, so approving it does nothing: the factory asked for this gate again at "
+                      f"the PR's head now. [This run](https://x/run) asks for the gate instead: approve it when you want "
+                      f"the gate to run.", notice)
+        import reply_state
+        self.assertTrue(reply_state.only_a_wait({"body": notice}))
+        # Said after this run's request is on the PR, never before.
+        posts = [c["fields"].get("body", "") for c in calls if c.get("path", "").endswith(f"issues/{PR}/comments")]
+        self.assertLess(posts.index("@request-comment.md"), posts.index(notice))
+        # CD asking again (factory:gate-retry, or a reply's carry-on): said as that.
+        self.env.update(REQUESTER="cd", REQUESTER_IS_CD="yes", STOPPED_HEAD="")
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        self.assertIn("approving it does nothing: you asked for this gate again. [This run](https://x/run) asks for "
+                      "the gate instead", self.said(calls))
+
+    def test_a_cancel_still_under_way_is_said_as_that(self):
+        # GitHub accepted the cancel but hasn't finished it when the notice is said: never "approving it does nothing".
+        self.replacement()
+        self.data[f"repos/{REPO}/actions/runs/901/attempts/1"] = {"status": "waiting"}
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        (notice,) = self.replaced(calls)
+        self.assertIn("that waited for your approval is being cancelled: don't approve it: the factory asked", notice)
+        self.assertNotIn("does nothing", notice)
+        # Approved after the last read, it finished before the cancel took: said as what it was, never as cancelled.
+        self.data[f"repos/{REPO}/actions/runs/901/attempts/1"] = {"status": "completed", "conclusion": "success"}
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        (notice,) = self.replaced(calls)
+        self.assertIn("that waited for your approval ended (success) before the cancel took: its page has its result",
+                      notice)
+        self.assertNotIn("is cancelled", notice)
+        # Unreadable: only that the cancel was asked for.
+        del self.data[f"repos/{REPO}/actions/runs/901/attempts/1"]
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        (notice,) = self.replaced(calls)
+        self.assertIn("was asked to cancel, and how it ended couldn't be read: don't approve it (its page shows how it "
+                      "ended)", notice)
+
+    def test_the_notice_names_the_attempt_it_cancelled(self):
+        # A re-run keeps the run's ID: the attempt cancelled (2 here) is the one read and linked, never a later one.
+        self.replacement()
+        self.data[self.runs % "waiting"]["workflow_runs"][0]["run_attempt"] = 2
+        self.data[f"repos/{REPO}/actions/runs/901/attempts/2"] = {"status": "completed", "conclusion": "cancelled"}
+        self.data[f"repos/{REPO}/actions/runs/901/attempts/1"] = {"status": "completed", "conclusion": "failure"}
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        (notice,) = self.replaced(calls)
+        self.assertIn(f"[gate run](https://github.com/{REPO}/actions/runs/901/attempts/2) that waited for your approval "
+                      f"is cancelled", notice)
+
+    def test_a_failed_second_cancel_still_says_the_first(self):
+        # Two stale runs, and GitHub refuses the second cancel: the step fails, and the first cancellation is said,
+        # with no run to approve.
+        asked = self.replacement()
+        self.data[self.runs % "waiting"]["workflow_runs"].append({"id": 903, "status": "waiting",
+                                                                  "display_title": f"factory-gate #{PR}"})
+        self.data[f"repos/{REPO}/issues/{PR}/comments"].append(asked(903, "1" * 64))
+        self.env["FAKE_GH_REFUSE"] = f"repos/{REPO}/actions/runs/903/cancel"
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 1)
+        (notice,) = self.replaced(calls)
+        self.assertIn("actions/runs/901/attempts/1) that waited for your approval is cancelled", notice)
+        # What this job knows: this run isn't the replacement. Not that nothing waits: 903 may still.
+        self.assertIn("[This run](https://x/run) doesn't take its place: it stopped before its gate could run (its page "
+                      "says why). Add `factory:gate-retry` to ask for the gate again.", notice)
+        self.assertNotIn("No gate run waits", notice)
+
+    def test_a_request_that_fails_to_show_says_no_run_waits(self):
+        # The cancel went through, but the tracker couldn't be updated: execute won't run, so nothing waits.
+        self.replacement()
+        self.env["FAKE_GH_REFUSE"] = f"repos/{REPO}/issues/comments/1"
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)  # the request step's own exit; the show step failed after it
+        (notice,) = self.replaced(calls)
+        self.assertIn("[This run](https://x/run) doesn't take its place", notice)
+        self.assertNotIn("asks for the gate instead", notice)
+
+    def test_a_run_approved_mid_read_is_never_cancelled(self):
+        # The status reads are separate: CD approved 901 between the waiting read and the in-progress one, so it's in
+        # both. Its last read status holds: it runs, and nothing is cancelled or named as a replacement.
+        self.replacement()
+        self.data[self.runs % "in_progress"] = {"workflow_runs": [{"id": 901, "status": "in_progress",
+                                                                   "display_title": f"factory-gate #{PR}"}]}
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        self.assertFalse([c for c in calls if c.get("path", "").endswith("/cancel")])
+        self.assertEqual(self.replaced(calls), [])
+        self.assertIn("A gate run is in progress ([run 901]", self.said(calls))
+
+    def test_a_waiting_run_after_one_approved_mid_read_is_still_met(self):
+        # 901 approved mid-read (waiting, then in progress) and 903 still waiting on a stale request: the waiting ones
+        # come first, as the reads always met them, so 903 is cancelled before 901's run is met; and 901 is never.
+        asked = self.replacement()
+        self.data[self.runs % "waiting"]["workflow_runs"].append({"id": 903, "status": "waiting",
+                                                                  "display_title": f"factory-gate #{PR}"})
+        self.data[self.runs % "in_progress"] = {"workflow_runs": [{"id": 901, "status": "in_progress",
+                                                                   "display_title": f"factory-gate #{PR}"}]}
+        self.data[f"repos/{REPO}/issues/{PR}/comments"].append(asked(903, "1" * 64))
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c["path"] for c in calls if c.get("path", "").endswith("/cancel")],
+                         [f"repos/{REPO}/actions/runs/903/cancel"])
+        (notice,) = self.replaced(calls)
+        self.assertIn(f"[Run 901](https://github.com/{REPO}/actions/runs/901) is already under way: wait for its result",
+                      notice)
+
+    def test_the_run_that_stays_is_said_once(self):
+        # A stale run, then one waiting on this same request: the stale one goes, and the one notice names the run
+        # that stays, never this one, which asks for nothing; no second line about the same run.
+        asked = self.replacement()
+        self.data[self.runs % "waiting"]["workflow_runs"].append({"id": 902, "status": "waiting",
+                                                                  "display_title": f"factory-gate #{PR}"})
+        self.data[f"repos/{REPO}/issues/{PR}/comments"].append(asked(902, self.first["digest"]))
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("digest", self.outputs)
+        (notice,) = self.replaced(calls)
+        self.assertIn(f"is cancelled, so approving it does nothing: the factory asked for this gate again at the PR's "
+                      f"head now. [Run 902](https://github.com/{REPO}/actions/runs/902) waits for your approval of the "
+                      f"same request: approve it when you want the gate to run.", notice)
+        self.assertEqual([b for b in [c["fields"].get("body", "") for c in calls if c.get("path", "").endswith("/comments")]
+                          if "runs/902" in b], [notice])
+
+    def test_a_refused_notice_never_stops_the_request(self):
+        # GitHub refuses the notice alone: the request is shown, the notice was tried, and its step ends well (run_step
+        # holds the last step to exit 0), with a warning.
+        self.replacement()
+        self.env["FAKE_GH_REFUSE_BODY"] = "**Replaced:**"
+        code, calls, err = self.run_step(whole=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(self.outputs["request"])["attempt"], 2)
+        bodies = [c["fields"].get("body", "") for c in calls if c.get("path", "").endswith(f"issues/{PR}/comments")]
+        self.assertIn("@request-comment.md", bodies)
+        self.assertEqual(len([b for b in bodies if "**Replaced:**" in b]), 1)
+        self.assertIn("::warning::gate run 901 was asked to cancel, but saying so on PR", self.last_step_out)
+
+    def test_the_merge_is_the_reason_only_for_the_release_pr_the_request_binds(self):
+        # A release gate's request binds the release PR whose merge it checks (#41). Its merge is why a waiting run went
+        # only when this run is the one that merge asked for (released=41): a dispatch naming another PR, or none,
+        # isn't told the merge was the reason.
+        self.data[f"repos/{REPO}/git/ref/heads/{self.PIN}"] = {"object": {"sha": HEAD}}
+        self.data[self.LIST] = [{"number": 41, "state": "closed", "merged_at": "2026-11-05T00:00:00Z",
+                                 "user": {"id": APP}, "head": {"sha": HEAD, "repo": {"full_name": REPO}}}]
+        self.data[f"repos/{REPO}/pulls/41"] = release_pr()
+        stale = {"id": 2, "created_at": "2026-11-05T00:01:00Z", "user": {"id": APP, "type": "Bot"},
+                 "body": gates.marker(gates.REQUEST, {"request": {"gate": "G3", "attempt": 1, "kind": "release",
+                                                                  "digest": "0" * 64},
+                                                      "run_url": f"https://github.com/{REPO}/actions/runs/901"})}
+        self.data[f"repos/{REPO}/issues/{PR}/comments"].append(stale)
+        self.data[f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status=waiting&per_page=100"] = {
+            "workflow_runs": [{"id": 901, "status": "waiting", "display_title": f"factory-gate #{PR}"}]}
+        self.data[f"repos/{REPO}/actions/runs/901/attempts/1"] = {"status": "completed", "conclusion": "cancelled"}
+        for released, why in (("41", "release PR #41 merged"), ("40", "the factory asked for this gate again"),
+                              ("", "the factory asked for this gate again")):
+            with self.subTest(released=released):
+                self.env["RELEASED"] = released
+                code, calls, err = self.run_step(whole=True)
+                self.assertEqual(code, 0, err)
+                (notice,) = self.replaced(calls)
+                self.assertIn(f"approving it does nothing: {why}", notice)
+
+    def test_the_notice_step_reads_the_outcome_where_actions_allows(self):
+        # Status functions (cancelled(), always()) are for an `if` alone: in a step's env Actions rejects the
+        # workflow, and no gate starts. The job's status says whether it was cancelled.
+        say = self.steps["Say which waiting gate run"]
+        self.assertEqual(say["if"], "always() && steps.halt.outputs.held != 'true'")
+        for value in say["env"].values():
+            self.assertNotRegex(str(value), r"\b(cancelled|always|failure|success)\(\)")
+        self.assertEqual(say["env"]["ASKED"], "${{ steps.show.outcome == 'success' && job.status != 'cancelled' }}")
+
+    def report(self, run_id, approvals, request, replaced_by=None, attempt=1, executed=None):
+        """factory-gate.yml's report step, as run `run_id` runs it once execute has ended with no receipt: its own
+        prepare's request and the run's deployment reviews. replaced_by: the run whose replacement notice names this
+        one's attempt 1, on the PR; attempt: the report's; executed: execute's (by default the report's)."""
+        executed = executed or attempt
+        import yaml
+        values = render.settings(self.root / ".github" / "factory")
+        steps = yaml.safe_load(render.render((FACTORY / "templates" / "factory-gate.yml").read_text(),
+                                             values))["jobs"]["report"]["steps"]
+        script = next(st for st in steps if st.get("name") == "Check the result, post it, and continue")["run"]
+        (self.root / "report.sh").write_text(script)
+        self.data[f"repos/{REPO}/actions/runs/{run_id}/approvals"] = approvals
+        comments = self.data[f"repos/{REPO}/issues/{PR}/comments"]
+        self.data[f"repos/{REPO}/issues/{PR}/comments"] = [c for c in comments if c.get("id") != 77] + ([{
+            "id": 77, "created_at": "2026-11-05T00:09:30Z", "user": {"id": APP, "type": "Bot"},
+            "body": markers.marker("queued", {"v": 1, "kind": "replaced", "run": run_id, "attempt": 1, "by": replaced_by})
+            + "\n**Replaced:** ..."}] if replaced_by else [])
+        # The attempts execute ran in (a re-run of report alone is a later attempt of the run).
+        self.data[f"repos/{REPO}/actions/runs/{run_id}/jobs?filter=all&per_page=100"] = {"jobs": [
+            {"name": "prepare", "run_attempt": 1}, {"name": "execute", "run_attempt": executed},
+            {"name": "report", "run_attempt": attempt}]}
+        # As wait_notice.py reads them (this fake gh keeps a path's query).
+        self.data[f"repos/{REPO}/issues/{PR}/comments?per_page=100"] = self.data[f"repos/{REPO}/issues/{PR}/comments"]
+        self.fixture.write_text(json.dumps(self.data))
+        self.log.write_text("")
+        (self.root / "result.md").unlink(missing_ok=True)
+        env = {**self.env, "GITHUB_RUN_ID": str(run_id), "RUN_URL": f"https://github.com/{REPO}/actions/runs/{run_id}",
+               "GH_TOKEN": "read-token", "REQUEST": json.dumps(request), "GATE": "G1", "RECEIPT": "",
+               "GITHUB_OUTPUT": str(self.root / "report-output"), "RUNNER_TEMP": str(self.runner_temp),
+               "REPLACED_WAIT": "0", "GITHUB_RUN_ATTEMPT": str(attempt)}
+        r = subprocess.run(["bash", "-e", "-o", "pipefail", str(self.root / "report.sh")], cwd=self.root, env=env,
+                           capture_output=True, text=True)
+        return r, [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_a_run_replaced_before_any_approval_reports_nothing(self):
+        # Live in scratch trial #319: the stale run (901) a newer request's prepare cancelled ran its always() report,
+        # which posted "error: re-run this run's failed jobs and approve again" right after the replacement notice.
+        # Never reviewed in production, and named by the replacing run's notice, it posts nothing and leaves the tracker
+        # to the run that replaced it.
+        self.replacement()
+        code, calls, err = self.run_step()
+        self.assertEqual(code, 0, err)
+        newest = json.loads(self.outputs["request"])
+        stale = {**newest, "attempt": 1, "digest": "0" * 64}
+        production = render.settings(self.root / ".github" / "factory")["environments"]["production"]
+        writer = render.settings(self.root / ".github" / "factory")["environments"]["writer"]
+        r, calls = self.report(901, [], stale, replaced_by=1000)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c for c in calls if c.get("method") in ("POST", "PATCH")], [])
+        self.assertIn("replaced by run 1000 before any approval", (self.root / "summary").read_text())
+        # A review in another environment (the writer's) isn't the gate's approval: still replaced.
+        reviewed = lambda env: [{"state": "approved", "environments": [{"name": env}], "user": {"login": "cd"}}]
+        r, calls = self.report(901, reviewed(writer), stale, replaced_by=1000)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c for c in calls if c.get("method") in ("POST", "PATCH")], [])
+        # Approved in production before the cancel: something may have run, so it reports its own result.
+        r, calls = self.report(901, reviewed(production), stale, replaced_by=1000)
+        self.assertIn("@result.md", [c["fields"].get("body", "") for c in calls if c.get("method") == "POST"],
+                      r.stdout + r.stderr)
+        self.assertIn('"digest":"' + "0" * 64 + '"', (self.root / "result.md").read_text())
+        # The report alone re-run (attempt 2, execute's still attempt 1): the notice names execute's attempt.
+        r, calls = self.report(901, [], stale, replaced_by=1000, attempt=2, executed=1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c for c in calls if c.get("method") in ("POST", "PATCH")], [])
+        # A re-run keeps the run's ID: attempt 2, cancelled by hand, isn't the attempt the notice named.
+        r, calls = self.report(901, [], stale, replaced_by=1000, attempt=2)
+        self.assertIn("@result.md", [c["fields"].get("body", "") for c in calls if c.get("method") == "POST"],
+                      r.stdout + r.stderr)
+        # Never approved, and no notice names it (cancelled by hand, or timed out): its error, as before.
+        # (Its exit isn't checked: the tracker update after the post uses an empty array, which macOS's bash 3.2 calls
+        # unbound under set -u; GitHub's runners have bash 5.)
+        r, calls = self.report(1000, [], newest)
+        self.assertIn("@result.md", [c["fields"].get("body", "") for c in calls if c.get("method") == "POST"],
+                      r.stdout + r.stderr)
+        self.assertIn('"status":"error"', (self.root / "result.md").read_text())
+
+    def test_the_replacement_says_what_a_gate_of_its_kind_takes(self):
+        # A CD gate's runbook and report-back come before its approval (the broker runs nothing for one).
+        run_ = self.steps["Build the request"]["run"]
+        self.assertIn('if [ "$kind" = cd ]; then todo="do the runbook its request gives, post the report-back values, '
+                      'then approve it"', run_)
+
     def test_a_pinned_name_at_another_commit_is_never_used(self):
         self.data[f"repos/{REPO}/git/ref/heads/{self.PIN}"] = {"object": {"sha": "f" * 40}}
         code, calls, err = self.run_step()
@@ -536,12 +852,18 @@ class ReleaseGateRequest(FakeGhCase):
         self.data[f"repos/{REPO}/actions/workflows/factory-gate.yml/runs?status=waiting&per_page=100"] = {
             "workflow_runs": [{"id": 900, "display_title": f"factory-gate #{PR}"},
                               {"id": 901, "display_title": f"factory-gate #{PR}0"}]}
-        code, calls, err = self.run_step()
+        self.data[f"repos/{REPO}/actions/runs/900/attempts/1"] = {"status": "completed", "conclusion": "cancelled"}
+        code, calls, err = self.run_step(whole=True)
         self.assertEqual(code, 0, err)
         closed = [c["call"][2] for c in calls if c.get("call", [""])[:2] == ["pr", "close"]]
         self.assertEqual(closed, ["40"])  # not G30's, not someone else's
         cancels = [c["path"] for c in calls if c.get("path", "").endswith("/cancel")]
         self.assertEqual(cancels, [f"repos/{REPO}/actions/runs/900/cancel"])
+        # The PR hears which waiting run went, and why.
+        self.assertIn(f"**Replaced:** the [gate run](https://github.com/{REPO}/actions/runs/900/attempts/1) that waited for your "
+                      f"approval is cancelled, so approving it does nothing: G3 is now at `{HEAD[:12]}`. Merge "
+                      f"https://github.com/o/r/pull/77 to deploy that, then approve the gate run that follows.",
+                      self.said(calls))
 
     def test_nothing_to_release_is_said(self):
         self.data[f"repos/{REPO}/compare/release/production...{HEAD}"] = {"total_commits": 0, "commits": []}

@@ -32,6 +32,7 @@ import urllib.parse
 # The shared catalog reader sits beside this script, in the default branch's checkout.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog  # noqa: E402
+import json_lines  # noqa: E402
 import settings as factory_settings  # noqa: E402
 
 # The factory App's bot user, from this repository's factory.json (beside this file).
@@ -156,7 +157,7 @@ def api(token, path):
 
 
 def api_list(token, path):
-    return [json.loads(line) for line in gh(token, "api", "--paginate", path, "--jq", ".[] | tojson").splitlines() if line]
+    return json_lines.parse(gh(token, "api", "--paginate", path, "--jq", ".[] | tojson"))
 
 
 def raw(token, repo, path, ref):

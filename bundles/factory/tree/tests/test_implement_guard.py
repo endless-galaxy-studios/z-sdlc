@@ -9,16 +9,19 @@ import json
 import re
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest import mock
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 REPO = FACTORY.parents[1]
 sys.path.insert(0, str(FACTORY))
 import implement_guard as guard  # noqa: E402
+import markers  # noqa: E402
 
 # Three operations of an operations catalog (the production tier's production/ops.json, D4), for plans with gates.
 FIXTURE_CATALOG = json.dumps({"version": 1, "operations": {
@@ -29,6 +32,9 @@ FIXTURE_CATALOG = json.dumps({"version": 1, "operations": {
     "rollback-deploy": {"kind": "change", "rollback_only": True, "summary": "Put the previous commit back",
                         "params": {"sha": "^[0-9a-f]{40}$"}, "outputs": {"sha": "^[0-9a-f]{40}$"},
                         "timeout_s": 900}}})
+
+
+LEDGER = '<!-- factory-replies: {"v":1,"from":"2026-12-14T10:00:00Z","action":"revise","replies":{"review":[21]},"run":5} -->'
 
 
 class TokenPattern(unittest.TestCase):
@@ -405,16 +411,29 @@ class Commits(unittest.TestCase):
             self.check()
 
 
+def card(title="Bad values fail", what="A bad filter value returns a 400 error.", why="A typo no longer returns other data.",
+         weight="major"):
+    return {"title": title, "what": what, "why": why, "weight": weight}
+
+
+def check(what="`pytest -q api/market/tests`", state="verified", note="12 passed"):
+    return {"what": what, "state": state, "note": note}
+
+
 def brief(code=True, **kw):
-    b = {"problem": "Bad filter values are ignored, so a typo returns different data.",
-         "user_changes": ["A bad filter value returns a 400 error."],
+    b = {"summary": "The market API ignored filter values it didn't know, so a typo returned other data. Each filter "
+                    "now checks its value and answers a bad one with a 400 error.",
+         "problem": "Bad filter values are ignored, so a typo returns different data.",
+         "user_changes": [card()],
+         "under_the_hood": [],
          "decisions": [{"choice": "Reject bad values.", "rejected": "silent fallbacks, which hide typos."}],
          "scope": {"tackled": ["the listed filters"], "not_tackled": ["pagination"], "deferred": []},
          "risk": {"tier": "low", "why": "input checks only.", "items": ["a caller sending 15m gets an error"],
                   "undo": "revert the merge."},
          "review_focus": ["the boolean rule"],
-         "verification": ["`pytest -q api/market/tests`: 12 passed"],
+         "verification": [check()],
          "how_it_works": "One parser per filter checks the value against a fixed list.",
+         "where_it_fits": [],
          "files": [{"path": "api/market/views/query_params.py", "role": "the parsers"}],
          "concepts": [{"term": "silent fallback", "meaning": "using a default without saying so"}]}
     if code:
@@ -460,7 +479,8 @@ Bad filter values are ignored, so `?in_stock=ture` shows products nobody can ord
 def without_writer_markers(body):
     """The body minus the guard's own marker lines; agent text must never add another."""
     markers = {guard.FOLLOW_UPS_OPEN, guard.FOLLOW_UPS_CLOSE}
-    return "\n".join(l for l in body.split("\n") if l not in markers and not re.fullmatch(r"<!-- factory-pr: v1 [a-z]+ -->", l))
+    return "\n".join(l for l in body.split("\n") if l not in markers and not re.fullmatch(r"<!-- factory-pr: v1 [a-z]+ -->", l)
+                     and not re.fullmatch(r"<!-- factory-brief: \{[^<>\n]*\} -->", l))
 
 
 
@@ -495,7 +515,7 @@ class Result(unittest.TestCase):
     def test_refuses(self):
         for kw in [{"status": "failed"}, {"title": ""}, {"title": "a\nb"},
                    {"brief": brief(problem="see github_pat_11 here")},
-                   {"brief": brief(verification=["ghp_" + "a" * 30])},
+                   {"brief": brief(verification=[check(note="ghp_" + "a" * 30)])},
                    {"status": "escalated"}, {"status": "unfinished", "reason": " "}, {"questions": ["q"]},
                    {"orchestrator": {"self_edits": 0, "review_rounds": 1, "agents": ["sk-ant-api03-x"]}},
                    {"findings": [{"severity": "critical", "location": "a", "summary": "b"}]}]:
@@ -704,16 +724,18 @@ class Result(unittest.TestCase):
         self.assertNotIn("No Approval Brief", body)
 
     def test_brief_needs_its_sections(self):
-        for kw in [{"problem": " "}, {"decisions": []}, {"decisions": [{"choice": "", "rejected": ""}]},
+        for kw in [{"summary": " "}, {"problem": " "}, {"decisions": []}, {"decisions": [{"choice": "", "rejected": ""}]},
                    {"scope": {"tackled": [], "not_tackled": [], "deferred": []}},
                    {"risk": {"tier": "", "why": "w", "items": [], "undo": "u"}},
                    {"risk": {"tier": "low", "why": "w", "items": [], "undo": ""}},
-                   {"review_focus": []}, {"verification": [""]}, {"how_it_works": ""}, {"files": []},
+                   {"review_focus": []}, {"verification": []}, {"verification": [check(what=" ")]},
+                   {"how_it_works": ""}, {"files": []},
                    {"scope_integrity": ""}]:
             with self.assertRaisesRegex(guard.Refused, "empty", msg=json.dumps(kw)):
                 guard.check_result(self.ok(brief=brief(**kw)))
         # Lists that can be empty don't force invention.
-        guard.check_result(self.ok(brief=brief(user_changes=[], concepts=[], deviations=[])))
+        guard.check_result(self.ok(brief=brief(user_changes=[], under_the_hood=[], where_it_fits=[], concepts=[],
+                                               deviations=[])))
         # A code decision needs a rejected alternative only where one was weighed.
         guard.check_result(self.ok(brief=brief(decisions=[{"choice": "Merge the fix.", "rejected": ""}])))
 
@@ -757,26 +779,41 @@ class Result(unittest.TestCase):
         # Inside every field cap, but far past the word budget.
         def w(chars):
             return ("a " * (chars // 2)).strip()
-        b = brief(user_changes=[w(160)] * 4, review_focus=[w(200)] * 4, verification=[w(240)] * 5,
-                  decisions=[{"choice": w(200), "rejected": w(160)}] * 6)
+        b = brief(user_changes=[card(w(60), w(200), w(200))] * 4, review_focus=[w(200)] * 4,
+                  verification=[check(w(160), note=w(240))] * 12, decisions=[{"choice": w(200), "rejected": w(160)}] * 6)
         self.assertGreater(guard.brief_words(b), 2 * guard.WORD_TARGET["implement"])
         with self.assertRaisesRegex(guard.Refused, "words"):
             guard.check_result(self.ok(brief=b))
+        # Only prose counts: enum values, paths and module names don't.
+        names = brief(files=[{"path": "a/b c/d e.py", "role": "r"}] * 6,
+                      where_it_fits=[{"module": "x y z", "change": "same"}] * 5)
+        self.assertEqual(guard.brief_words(names), guard.brief_words(brief(files=[{"path": "a.py", "role": "r"}] * 6)))
+        self.assertEqual(guard.brief_words(brief(risk={"tier": "low", "why": "", "items": [], "undo": ""})),
+                         guard.brief_words(brief(risk={"tier": "medium", "why": "", "items": [], "undo": ""})))
 
     def test_body_sections_in_order(self):
         common = ["## The problem", "## What changes for users", "## What you're approving", "## Scope", "## Risk",
                   "## Review focus", "## How it works", "## Learn the change"]
+        under = card("A shared parser", "One parser per filter replaces each view's own checks.", "", "minor")
         for stage, result, extra, verified in [
                 ("implement", self.ok(), ["## Scope integrity"], "## How it was verified"),
-                ("execute", self.ok(), ["## Deviations from the approved plan", "## Scope integrity"], "## How it was verified")]:
+                ("execute", self.ok(), ["## Deviations from the approved plan", "## Scope integrity"], "## How it was verified"),
+                ("execute", self.ok(brief=brief(under_the_hood=[under])),
+                 ["## Under the hood", "## Deviations from the approved plan", "## Scope integrity"], "## How it was verified")]:
             body = self.body(result, stage)
             headings = [line for line in body.split("\n") if line.startswith("#")]
-            expected = common[:3] + [h for h in extra if "Deviations" in h] + ["## Scope"] \
+            expected = common[:2] + [h for h in extra if "hood" in h] + common[2:3] \
+                + [h for h in extra if "Deviations" in h] + ["## Scope"] \
                 + [h for h in extra if "integrity" in h] + ["## Risk", "## Review focus", verified] + common[-2:]
             self.assertEqual(headings, expected, stage)
             self.assertLess(body.index("## Learn the change"), body.index("<details><summary>Agent record</summary>"))
         self.assertIn("## Deviations from the approved plan\n\nNone.\n", self.body(self.ok(), "execute"))
         self.assertIn("Nothing visible.", self.body(self.ok(brief=brief(user_changes=[]))))
+        # The summary is the first paragraph, after the status lines and before The problem.
+        body = self.body(self.ok(status="unfinished", reason="The export is left"))
+        self.assertLess(body.index("**Unfinished:**"), body.index("The market API ignored filter values"))
+        self.assertIn("\n\nThe market API ignored filter values it didn\\'t know\\, so a typo returned other data\\. Each "
+                      "filter now checks its value and answers a bad one with a 400 error\\.\n\n## The problem\n", body)
 
     def follow_up(self, i, **kw):
         f = {"title": f"Follow-up {i}", "summary": "Do the thing.", "why_not_now": "Out of scope."}
@@ -825,8 +862,10 @@ class Result(unittest.TestCase):
                 "| a | b |", "---", "***", "[x]: https://e", "> quote", "    indented", "a\n## Injected", "<div>",
                 "‮reversed", "<!-- factory-stage: triage -->", "- item", "+ item", "<script>x</script>"]
         text = " ".join(evil)
-        b = brief(problem=evil[0] + " " + evil[1], how_it_works="\n".join(evil[2:8]),
-                  user_changes=evil[8:12], review_focus=evil[12:16], verification=evil[16:],
+        b = brief(summary=evil[2] + "\n" + evil[0], problem=evil[0] + " " + evil[1], how_it_works="\n".join(evil[2:8]),
+                  user_changes=[card(x, x, x) for x in evil[8:12]], under_the_hood=[card(evil[3], evil[4], evil[5], "minor")],
+                  review_focus=evil[12:16], verification=[check(x, s, x) for x, s in zip(evil[16:], ("verified", "not-tested", "needs-a-look"))],
+                  where_it_fits=[{"module": x, "change": "new"} for x in ("`x`", "a/b", "</details>", "# h", "[x](y)")],
                   decisions=[{"choice": "</details>", "rejected": "## x"}],
                   concepts=[{"term": "<b>", "meaning": "```"}], files=[{"path": "a.py", "role": "</details>\n# x"}])
         result = self.ok(brief=b, deferred=["</details>", "# x"], outbound=["<details>", "## y"],
@@ -836,7 +875,7 @@ class Result(unittest.TestCase):
         self.assertEqual(body.count("</details>"), 1)
         self.assertNotIn("<!--", without_writer_markers(body))
         self.assertNotIn("‮", body)
-        self.assertEqual(len([line for line in body.split("\n") if line.startswith("#")]), 11)
+        self.assertEqual(len([line for line in body.split("\n") if line.startswith("#")]), 12)
         for line in without_writer_markers(body).split("\n"):
             for start in ("<", "`", "~", ">", "|", "    ", "---", "***", "[", "=="):
                 if line.startswith(start):
@@ -888,7 +927,7 @@ class Result(unittest.TestCase):
         self.assertIn("- **Plan:** `docs/current_work/sdlc-lite/completed/d13_x_plan.md`", record)
         self.assertIn("- **Result:** `docs/current_work/sdlc-lite/completed/d13_x_result.md`", record)
         self.assertIn("claude-opus-5-5, claude-fable-5-1; $12.35 at API rates; 140 turns", record)
-        self.assertIn("words above this record (target 500)", record)
+        self.assertIn("words above this record (target 650)", record)
         for stats in [None, {"cost": "1", "models": ["claude-opus-5-5"]}, {"cost": 1, "models": ["bad model"]}, []]:
             self.assertIn("**Models and cost:** not recorded", self.body(self.ok(), stats=stats))
 
@@ -902,6 +941,145 @@ class Result(unittest.TestCase):
         self.assertNotIn("Moved onto", self.body(self.ok()))
 
 
+HEAD = "c" * 40
+
+
+class Walkthrough(unittest.TestCase):
+    """A code PR's walkthrough (z-sdlc's design, Part 3): the summary, the cards, How it was verified with its gaps
+    first, Where it fits, and the brief's machine-readable copy for the app."""
+
+    def body(self, **kw):
+        return guard.pr_body(Result().ok(brief=brief(**kw)), "7", "https://r", ["a"], "implement", None, lambda p: True,
+                             head=HEAD)
+
+    def test_cards(self):
+        body = self.body(user_changes=[card(), card("Clearer errors", "The error names the filter.", "", "minor")],
+                         under_the_hood=[card("One parser per filter", "The views share `query_params.py`.",
+                                              "Copies had drifted.", "minor")])
+        self.assertIn("## What changes for users\n\n- **Bad values fail** (major): A bad filter value returns a 400 "
+                      "error\\. A typo no longer returns other data\\.\n- **Clearer errors** (minor): The error names the "
+                      "filter\\.\n\n## Under the hood\n\n- **One parser per filter** (minor): The views share "
+                      "`query_params.py`\\. Copies had drifted\\.\n", body)
+        self.assertNotIn("## Under the hood", self.body())
+
+    def test_verification_counts_and_lists_the_gaps_first(self):
+        items = [check(), check("`npm test`", note="40 passed"),
+                 check("The retry delay under load", "needs-a-look", "The plan asked for p95 latency; no load test ran."),
+                 check("The browser check", "not-tested", "No browser host; the API tests cover the error."),
+                 check("`pytest -q api/x`", "failed", "1 failed: the timeout test, twice; it is the open finding.")]
+        body = self.body(verification=items)
+        section = body[body.index("## How it was verified"):body.index("## How it works")]
+        self.assertEqual(section.split("\n")[2:9], [
+            "2 verified, 1 failed, 1 needs a look, 1 not tested.", "",
+            "- **Failed:** `pytest -q api/x`: 1 failed\\: the timeout test\\, twice\\; it is the open finding\\.",
+            "- **Needs a look:** The retry delay under load: The plan asked for p95 latency\\; no load test ran\\.",
+            "- **Not tested:** The browser check: No browser host\\; the API tests cover the error\\.",
+            "- **Verified:** `pytest -q api/market/tests`: 12 passed",
+            "- **Verified:** `npm test`: 40 passed"])
+        self.assertIn("\n1 verified.\n", self.body())
+        self.assertIn("- **Verified:** `npm test`\n", self.body(verification=[check("`npm test`", note="")]))
+
+    def test_a_gap_needs_its_note_and_a_card_its_title(self):
+        for kw, why in [({"verification": [check(state="not-tested", note=" ")]}, "not-tested item"),
+                        ({"verification": [check(state="failed", note="")]}, "failed item"),
+                        ({"verification": [check(state="needs-a-look", note="")]}, "needs-a-look item"),
+                        ({"verification": [check(), check(what=" ")]}, "says nothing"),
+                        ({"user_changes": [card(title=" ")]}, "user_changes"),
+                        ({"under_the_hood": [card(what="")]}, "under_the_hood")]:
+            with self.subTest(why=why), self.assertRaisesRegex(guard.Refused, why):
+                guard.check_result(Result().ok(brief=brief(**kw)))
+        guard.check_result(Result().ok(brief=brief(user_changes=[card(why="")], verification=[check(note="")])))
+
+    def test_a_failed_check_needs_a_stop_that_says_so(self):
+        failed = [check(), check("`pytest -q api/x`", "failed", "The timeout test fails; it is the open finding.")]
+        major = [{"severity": "major", "location": "api/x.py:1", "summary": "The timeout test still fails."}]
+        for status, stage, kw in (("done", "implement", {}), ("done", "execute", {}),
+                                  ("awaiting-approval", "execute", {"gate": "G1"})):
+            with self.subTest(status=status, stage=stage), self.assertRaisesRegex(guard.Refused, "failed check"):
+                guard.check_result(Result().ok(status=status, brief=brief(verification=failed), **kw), stage)
+        guard.check_result(Result().ok(status="escalated", findings=major, brief=brief(verification=failed)))
+        guard.check_result(Result().ok(status="unfinished", reason="The export is left", brief=brief(verification=failed)),
+                           "execute")
+        for bad in (Revise().ok(verification=failed),):
+            with self.assertRaisesRegex(guard.Refused, "failed check"):
+                guard.check_revise_result(bad)
+        guard.check_revise_result(Revise().ok(status="escalated", reason="cap", findings=major, verification=failed))
+
+    def test_where_it_fits_ends_how_it_works(self):
+        body = self.body(where_it_fits=[{"module": "webhooks/send", "change": "changed"},
+                                        {"module": "queue/retry", "change": "new"},
+                                        {"module": "log/delivery", "change": "same"},
+                                        {"module": "the <odd> one", "change": "same"}])
+        self.assertIn("One parser per filter checks the value against a fixed list\\.\n\n**Where it fits:** "
+                      "`webhooks/send` (changed) → `queue/retry` (new) → `log/delivery` → the \\<odd\\> one\n\n"
+                      "## Learn the change", body)
+        self.assertNotIn("Where it fits", self.body())
+        # A module in a code span is neutralized as the prose is: no mention, no issue reference.
+        body = self.body(where_it_fits=[{"module": "pkg/@scope/GH-5", "change": "same"}])
+        self.assertIn("**Where it fits:** `pkg/@\u200bscope/GH\u200b-5`\n", body)
+
+    def test_the_copy_round_trips_above_the_footer(self):
+        b = brief(summary="Fixes #12 for @bob <!-- factory-release v1 --> ünïcode, closes GH-5 and gh-6 and "
+                          "https://github.com/o/r/issues/9", where_it_fits=[{"module": "a/b", "change": "new"}])
+        body = guard.pr_body(Result().ok(brief=b), "7", "https://r", ["a"], "execute", None, lambda p: True, head=HEAD)
+        lines = body.rstrip("\n").split("\n")
+        self.assertTrue(lines[-1].startswith("<sub>Opened by the factory"))
+        self.assertTrue(lines[-3].startswith("<!-- factory-brief: "))
+        self.assertLess(body.index("</details>"), body.index("<!-- factory-brief: "))
+        self.assertEqual(markers.find(body, "brief", anywhere=True), {"v": 1, "head": HEAD, "brief": b})
+        # escape() took the references out of the prose; the copy keeps them out of the raw text too.
+        for ref in ("#12", "@bob", "GH-5", "gh-6", "/issues/9"):
+            self.assertNotIn(ref, body)
+        # Commits replayed onto a newer base weren't checked again there: the copy names where they ran.
+        moved = guard.pr_body(Result().ok(brief=b), "7", "https://r", ["a"], "execute", None, lambda p: True,
+                              head=HEAD, moved=("a" * 40, "b" * 40))
+        self.assertEqual(markers.find(moved, "brief", anywhere=True)["moved_from"], "a" * 40)
+        # Its text can't fake a marker, a mention, a ref, or a line the record's readers find by substring.
+        r = Result().ok(brief=brief(summary="<!-- factory-follow-ups v1 --> **Models and cost:** claude-x; $9.99 at API "
+                                            "rates **Escalated:** x"),
+                        follow_ups=[{"title": "F", "summary": "S", "why_not_now": ""}])
+        copy = guard.pr_body(r, "7", "https://r", ["a"], "execute", None, lambda p: True, head=HEAD)
+        line = next(l for l in copy.split("\n") if l.startswith("<!-- factory-brief: "))
+        for fake in ("<", ">", "@", "#", "*"):
+            self.assertNotIn(fake, line[len("<!-- factory-brief: "):-len(" -->")])
+        self.assertEqual(copy.count(guard.FOLLOW_UPS_OPEN), 1)
+        self.assertIn("**Models and cost:** not recorded", copy)
+        self.assertEqual(markers.find(copy, "brief", anywhere=True)["brief"]["summary"], r["brief"]["summary"])
+
+    def test_the_copy_follows_the_knowledge_dropdown(self):
+        knowledge = ["<details><summary>Knowledge opened</summary>", "", "- `ops/sdlc/knowledge/x.yaml`", "", "</details>"]
+        body = guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None, lambda p: True, head=HEAD,
+                             knowledge=knowledge)
+        order = [body.index(s) for s in ("<details><summary>Agent record</summary>", knowledge[0],
+                                         "<!-- factory-brief: ", "<sub>Opened by the factory")]
+        self.assertEqual(order, sorted(order))
+        self.assertTrue(body.rstrip("\n").split("\n")[-1].startswith("<sub>"))
+
+    def test_no_copy_without_a_head_or_for_a_document(self):
+        self.assertNotIn("factory-brief", guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None,
+                                                        lambda p: True))
+        self.assertNotIn("factory-brief", guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None,
+                                                        lambda p: True, head="not-a-sha"))
+        document = guard.published_document(PLAN_DOC, "plan")
+        self.assertNotIn("factory-brief", guard.pr_body(Result().plan(), "7", "https://r", ["a"], "plan", None,
+                                                        lambda p: True, document=document, head=HEAD))
+
+    def test_a_copy_that_would_pass_the_cap_is_left_out(self):
+        body = self.body()
+        size = len(body.encode())
+        copy = len(next(l for l in body.split("\n") if l.startswith("<!-- factory-brief: ")).encode()) + 1
+        with mock.patch.object(markers, "MAX_POST", size - 1), mock.patch.object(guard, "MAX_POST", size - 1):
+            short = self.body()
+        self.assertNotIn("factory-brief", short)
+        self.assertIn("- **Machine-readable copy:** left out, since it would have made the description longer than "
+                      "GitHub allows; everything above still holds", short)
+        self.assertLess(len(short.encode()), size - 1)
+        self.assertGreater(copy, 1)
+        self.assertNotIn("Machine-readable copy", body)
+        # A body that fits only without the copy and without the line saying so still publishes, saying nothing.
+        bare = len(guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None, lambda p: True).encode())
+        with mock.patch.object(guard, "MAX_POST", bare):
+            self.assertEqual(len(self.body().encode()), bare)
 
 
 class Revise(unittest.TestCase):
@@ -909,7 +1087,7 @@ class Revise(unittest.TestCase):
         r = {"status": "done", "gate": "", "reason": "", "summary": "Renamed the parser and added the missing test.",
              "responses": [{"request": "Rename parse_bool", "action": "done", "note": "Now parse_flag."},
                            {"request": "Drop the ADR", "action": "declined", "note": "The plan you approved requires it."}],
-             "verification": ["`pytest -q api/market/tests`: 316 passed"], "findings": [], "follow_ups": [],
+             "verification": [check(note="316 passed")], "findings": [], "follow_ups": [],
              "orchestrator": {"review_rounds": 1, "agents": ["fullstack-engineer"]}}
         r.update(kw)
         return r
@@ -920,7 +1098,7 @@ class Revise(unittest.TestCase):
         guard.check_revise_result(self.ok(status="escalated", reason="cap", findings=serious))
         for bad in [self.ok(status="failed"), self.ok(summary=""), self.ok(responses=[]),
                     self.ok(findings=serious), self.ok(status="escalated"),
-                    self.ok(summary="ghp_" + "a" * 30), self.ok(verification=["github_pat_11"])]:
+                    self.ok(summary="ghp_" + "a" * 30), self.ok(verification=[check(note="github_pat_11")])]:
             with self.assertRaises(guard.Refused):
                 guard.check_revise_result(bad)
 
@@ -982,6 +1160,126 @@ class Revise(unittest.TestCase):
         self.assertIn("2. **Drop the ADR**: Declined. The plan you approved requires it\\.", body)
         self.assertIn("### For later", body)
         self.assertIn("(2 left)", body)
+
+    def test_a_code_revision_carries_its_own_verification(self):
+        # Revisions never rewrite the PR body (CD, 2026-12-13): the comment counts and lists its checks, gaps first,
+        # and its leading block carries them for the app, after the ledger, with the head they describe.
+        items = [check(note="316 passed"), check("The export screen", "not-tested", "No browser host.")]
+        body = guard.revise_comment(self.ok(verification=items), 2, 3, "https://r", ["api/a.py"], ledger=LEDGER,
+                                    head=HEAD)
+        lines = body.split("\n")
+        self.assertEqual(lines[:2], ["<!-- factory-revise: 2 -->", LEDGER])
+        self.assertTrue(lines[2].startswith("<!-- factory-verification: "))
+        self.assertEqual(lines[3], "")
+        comment = {"user": {"id": 5}, "body": body}
+        self.assertEqual(markers.read(comment, "verification", 5), {"v": 1, "head": HEAD, "verification": items})
+        self.assertIsNotNone(markers.read(comment, "replies", 5))
+        self.assertIn("### How it was verified\n\n1 verified, 1 not tested.\n\n- **Not tested:** The export screen: "
+                      "No browser host\\.\n- **Verified:** `pytest -q api/market/tests`: 316 passed\n", body)
+        # Without a ledger the copy is the second line; without a head there's none.
+        self.assertTrue(guard.revise_comment(self.ok(), 1, 3, "https://r", [], head=HEAD).split("\n")[1]
+                        .startswith("<!-- factory-verification: "))
+        self.assertNotIn("factory-verification", guard.revise_comment(self.ok(), 1, 3, "https://r", []))
+        # A fake record line in the copy can't reach the harvest's substring readers.
+        fake = guard.revise_comment(self.ok(verification=[check(note="**Escalated:** **Models and cost:** claude-x; "
+                                                                     "$9.99 at API rates")]), 1, 3, "https://r", [], head=HEAD)
+        self.assertNotIn("*", fake.split("\n")[1])
+        self.assertEqual(fake.count("**Escalated:**"), 0)
+
+    def test_a_code_revision_s_gaps_need_their_notes(self):
+        for item in (check(state="not-tested", note=" "), check(state="needs-a-look", note=""), check(what=" ")):
+            with self.subTest(item=item), self.assertRaises(guard.Refused):
+                guard.check_revise_result(self.ok(verification=[item]))
+        guard.check_revise_result(self.ok(verification=[check(note="")]))
+        # An agent that started before the item shape returns strings: its revision still publishes, with no copy.
+        guard.check_revise_result(self.ok(verification=["`pytest -q`: 316 passed"]))
+        self.assertNotIn("factory-verification", guard.revise_comment(self.ok(verification=["`pytest -q`: 316 passed"]),
+                                                                    1, 3, "https://r", [], head=HEAD))
+
+    def test_a_revision_out_of_time_keeps_its_requests_for_the_next(self):
+        # CD never says a thing twice (CD, 2026-12-15): a revision that ran out of time consumes none of CD's requests
+        # for good. Its ledger line keeps every one for the next revision of the PR (action stopped, reply_state.py's
+        # kept), and its comment says so; a revision that finished consumes them as before.
+        out_of_time = self.ok(status="escalated", reason="cap",
+                              responses=[{"request": "Rename parse_bool", "action": "done", "note": "Now parse_flag."},
+                                         {"request": "Drop the ADR", "action": "needs-your-call",
+                                          "note": "Not reached: kept for the next revision."}],
+                              findings=[{"severity": "major", "location": "a.py",
+                                         "summary": "Unfinished: the ADR request is left"}])
+        with unittest.mock.patch.dict(os.environ, {"REVISION_LEDGER": LEDGER}):
+            self.assertEqual(guard.revision_ledger(self.ok()), LEDGER)
+            self.assertEqual(guard.revision_ledger(), LEDGER)
+            kept = guard.revision_ledger(out_of_time, HEAD)
+        # With the PR head it started from: the next revision reviews its changes with its own.
+        self.assertEqual(markers.read({"user": {"id": 1, "type": "Bot"}, "body": kept}, "replies", 1),
+                         {"v": 1, "from": "2026-12-14T10:00:00Z", "action": "stopped", "replies": {"review": [21]},
+                          "run": 5, "base": HEAD})
+        body = guard.revise_comment(out_of_time, 2, 3, "https://r", [], ledger=kept)
+        self.assertEqual(body.split("\n")[1], kept)
+        self.assertIn("**Your requests are kept.** This revision ran out of time before it finished", body)
+        self.assertNotIn("Your requests are kept", guard.revise_comment(self.ok(), 2, 3, "https://r", [], ledger=LEDGER))
+        # A ledger line that isn't a revision's isn't turned into one.
+        with unittest.mock.patch.dict(os.environ, {"REVISION_LEDGER": kept}), self.assertRaises(guard.Refused):
+            guard.revision_ledger(out_of_time)
+
+    def test_a_revision_records_whether_its_head_has_work_left(self):
+        # Nothing is marked ready that isn't (CD, 2026-12-15): the head a revision pushes has work left when the
+        # revision's own result leaves some, or when the head it started from had execution work, which a revision
+        # never finishes.
+        stop = lambda work: markers.marker("stopped", {"v": 1, "pr": 40, "head": HEAD, "run": 77, "work": work})  # noqa: E731
+        body = guard.revise_comment(self.ok(), 2, 3, "https://r", [], ledger=LEDGER, head=HEAD, stopped=stop("done"))
+        lines = body.split("\n")
+        # Its last leading line: the count, the ledger and the verification's copy keep their places.
+        self.assertEqual(lines[:2], ["<!-- factory-revise: 2 -->", LEDGER])
+        self.assertTrue(lines[2].startswith("<!-- factory-verification: "))
+        self.assertEqual((lines[3], lines[4]), (stop("done"), ""))
+        env = {"STOPPED_PR": "40", "GITHUB_RUN_ID": "77", "NEXT_GATE": ""}
+        out_of_time = self.ok(status="escalated", reason="cap",
+                              findings=[{"severity": "major", "location": "a.py", "summary": "Unfinished: request 2"}])
+        for base, result, gate, work in (("done", self.ok(), "", "done"), ("unknown", self.ok(), "", "done"),
+                                         ("execution", self.ok(), "", "execution"),
+                                         ("revision", self.ok(), "", "done"),
+                                         ("done", out_of_time, "", "revision"),
+                                         ("done", self.ok(), "G2", "execution")):
+            with self.subTest(base=base, status=result["status"], gate=gate), \
+                    unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": base, "NEXT_GATE": gate}):
+                self.assertEqual(guard.stopped_marker(result, HEAD), stop(work))
+        with unittest.mock.patch.dict(os.environ, {"STOPPED_PR": ""}):
+            self.assertEqual(guard.stopped_marker(self.ok(), HEAD), "")
+        # A resolve of a head no record covers (a push no stop reported) records nothing: a merge never says a push it
+        # didn't make is done. A revision of it says what it did.
+        # A revision takes the requests the one before it kept, so its own result decides; a resolve answers none.
+        with unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": "revision"}):
+            self.assertEqual(guard.stopped_marker(self.ok(), HEAD, resolve=True), stop("revision"))
+        with unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": "unrecorded"}):
+            self.assertEqual(guard.stopped_marker(self.ok(), HEAD, resolve=True), "")
+            self.assertEqual(guard.stopped_marker(self.ok(), HEAD), stop("done"))
+        with unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": "maybe"}), self.assertRaises(guard.Refused):
+            guard.stopped_marker(self.ok(), HEAD)
+
+    def test_a_code_revision_with_no_checks_says_so(self):
+        body = guard.revise_comment(self.ok(verification=[]), 1, 3, "https://r", [], ledger=LEDGER, head=HEAD)
+        self.assertEqual(markers.find(body.split("\n", 2)[2], "verification"), {"v": 1, "head": HEAD, "verification": []})
+        self.assertIn("### How it was verified\n\nNo checks recorded for this revision.\n", body)
+        # A doc revision (no head) with none says nothing.
+        doc = guard.revise_comment(self.ok(verification=[]), 1, 3, "https://r", [], ledger=LEDGER)
+        self.assertNotIn("How it was verified", doc)
+        self.assertNotIn("factory-verification", doc)
+
+    def test_a_copy_past_the_cap_is_left_out_of_the_comment(self):
+        body = guard.revise_comment(self.ok(), 1, 3, "https://r", [], ledger=LEDGER, head=HEAD)
+        with mock.patch.object(guard, "MAX_POST", len(body.encode()) - 1):
+            short = guard.revise_comment(self.ok(), 1, 3, "https://r", [], ledger=LEDGER, head=HEAD)
+        self.assertEqual(short.split("\n")[:3], ["<!-- factory-revise: 1 -->", LEDGER, ""])
+        self.assertIn("- **Machine-readable copy:** left out, since it would have made the comment longer than GitHub "
+                      "allows", short)
+
+    def test_a_doc_revision_s_verification_is_still_strings(self):
+        r = self.ok(verification=["Two review rounds; no open findings", "The brief's word count: 430"])
+        body = guard.revise_comment(r, 1, 3, "https://r", [], ledger=LEDGER, head=HEAD)
+        self.assertNotIn("factory-verification", body)
+        self.assertIn("### How it was verified\n\n- Two review rounds\\; no open findings\n- The brief\\'s word "
+                      "count\\: 430\n", body)
 
 
 class RendererFixes(unittest.TestCase):
@@ -1220,6 +1518,20 @@ class FocusRendering(unittest.TestCase):
                       self.body([(env, a)]))
         self.assertIn("## Risk\n\n**High**: input checks only", self.body([(env, a), (migration, b)], "high"))
         self.assertIn("## Risk\n\n**Low**: input checks only", self.body([(focus(ACCESS)[0], a)]))
+
+    def test_the_copy_carries_the_rules_rating(self):
+        migration, env = focus(MIGRATION)[0], focus(ENV)[0]
+        a, b = [("a", "")], [("b", "")]
+
+        def copy(flags, tier="low"):
+            body = guard.pr_body(self.ok(tier), "7", "https://r", ["a"], "implement", None, lambda p: True,
+                                 flags=flags, head=HEAD)
+            return markers.find(body, "brief", anywhere=True)
+        got = copy([(env, a), (migration, b)])
+        self.assertEqual(got["risk"], {"tier": "high", "by": ["Migration"]})
+        self.assertEqual(got["brief"]["risk"]["tier"], "low")
+        self.assertNotIn("risk", copy([(env, a), (migration, b)], "high"))
+        self.assertNotIn("risk", copy([]))
 
     def test_rules_that_dont_load_say_so(self):
         body = self.body([], focus_error="factory.json review.focus rule 2: added isn't a regex")
@@ -1582,6 +1894,14 @@ class FocusDiffs(unittest.TestCase):
         _, segment = self.publish(segment_base, "execute", Result().ok())
         self.assertEqual(segment, "- Nothing this segment changed matches the project's review rules.\n")
 
+    def test_a_revision_needs_its_ledger_line(self):
+        for line in ("", "<!-- factory-revise: 9 -->", LEDGER + "\nmore", "<!-- factory-replies: <b> -->"):
+            with self.subTest(line=line), mock.patch.dict(os.environ, REVISION_LEDGER=line):
+                with self.assertRaises(guard.Refused):
+                    guard.revision_ledger()
+        with mock.patch.dict(os.environ, REVISION_LEDGER=LEDGER):
+            self.assertEqual(guard.revision_ledger(), LEDGER)
+
     def test_main_revise_counts_only_the_revision(self):
         run("git", "switch", "-q", "-c", "agent", cwd=self.src)
         self.write("app/migrations/0002.py", "op = 1\n")
@@ -1590,12 +1910,105 @@ class FocusDiffs(unittest.TestCase):
         self.write("app/views.py", "a = os.environ['A']\n")
         self.commit("revision")
         run("git", "switch", "-q", "main", cwd=self.src)
-        comment, segment = self.publish(pr_head, "revise", Revise().ok(), env={"REVISION": "4", "REVISION_LIMIT": "3"})
+        comment, segment = self.publish(pr_head, "revise", Revise().ok(),
+                                        env={"REVISION": "4", "REVISION_LIMIT": "3", "REVISION_LEDGER": LEDGER})
         self.assertIn("**Revision 4, past the usual 3:**", comment)
+        # The count first, where every reader anchors; the requests it answered second, in the leading block; then
+        # its verification, for the app, with the head it pushed.
+        lines = comment.splitlines()
+        self.assertEqual(lines[:2], ["<!-- factory-revise: 4 -->", LEDGER])
+        self.assertEqual(lines[3], "")
+        self.assertEqual(markers.find("\n".join(lines[2:3]), "verification")["head"], self.rev("agent"))
         self.assertIn("### Where to look", comment)
         self.assertIn("`app/views.py`", comment)
         self.assertNotIn("0002", comment)
         self.assertIsNone(segment)
+
+    def overlaps_file(self, *prs, **kw):
+        path = self.root / "overlaps.json"
+        path.write_text(overlaps(*prs, **kw))
+        return {"OVERLAPS": str(path)}
+
+    def test_main_lists_overlaps_in_the_body_and_a_segments_own_in_its_stop(self):
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("app/migrations/0002.py", "op = 1\n")
+        self.commit("segment 1")
+        segment_base = self.rev("HEAD")
+        self.write("app/views.py", "a = os.environ['A']\n")
+        self.commit("segment 2")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        env = self.overlaps_file(overlap(41, ["app/migrations/0002.py"], since=[]),
+                                 overlap(42, ["app/views.py"], "conflicts", conflicts=["app/views.py"],
+                                         since=["app/views.py"]))
+        body, segment = self.publish(segment_base, "execute", Result().ok(), env=env)
+        focus = body[body.index("## Review focus"):body.index("## How it was verified")]
+        self.assertIn('  - #41 "PR 41" by someone: both change `app/migrations/0002.py`; merges cleanly', focus)
+        self.assertIn("#42 ", focus)
+        self.assertIn("- **Overlaps open PRs** (found by the factory, not the agent):\n"
+                      '  - #42 "PR 42" by someone: both change `app/views.py`; **conflicts** in `app/views.py`\n',
+                      segment)
+        self.assertNotIn("#41", segment)
+
+    def test_main_a_fresh_pr_lists_overlaps(self):
+        self.agent_adds_a_migration()
+        body, segment = self.publish(self.base, "implement", Result().ok(), depth=1,
+                                     env=self.overlaps_file(overlap(7, ["app/migrations/0002.py"])))
+        self.assertIn('  - #7 "PR 7" by someone: both change `app/migrations/0002.py`; merges cleanly', body)
+        self.assertEqual(segment, "")
+
+    def test_main_lists_overlaps_beside_the_knowledge_record_and_the_copy(self):
+        # Both optional parts in one description: each where it goes, neither in the other's place.
+        self.agent_adds_a_migration()
+        env = {**self.overlaps_file(overlap(7, ["app/migrations/0002.py"])), "KNOWLEDGE": ""}
+        body, _ = self.publish(self.base, "implement", Result().ok(), depth=1, env=env)
+        # Under Review focus; then, at the tail, the agent record, the knowledge record, the brief's copy, the footer.
+        order = ['  - #7 "PR 7"', "## How it was verified", "<details><summary>Agent record</summary>",
+                 "**Knowledge opened", "<!-- factory-brief: ", "<sub>Opened by the factory"]
+        self.assertEqual([body.index(x) for x in order], sorted(body.index(x) for x in order))
+
+    def test_main_a_failed_read_says_so_and_publishes(self):
+        self.agent_adds_a_migration()
+        body, _ = self.publish(self.base, "implement", Result().ok(), depth=1,
+                               env=self.overlaps_file(error="gh api graphql: HTTP 502"))
+        self.assertIn("- **Overlaps open PRs:** not checked: the open PRs couldn't be read", body)
+
+    def test_main_a_missing_record_says_so_and_publishes(self):
+        self.agent_adds_a_migration()
+        body, _ = self.publish(self.base, "implement", Result().ok(), depth=1,
+                               env={"OVERLAPS": str(self.root / "missing.json")})
+        self.assertIn("- **Overlaps open PRs:** not checked: the overlaps record isn't open_work.py's.", body)
+
+    def test_main_a_full_description_drops_the_list_rather_than_the_run(self):
+        self.agent_adds_a_migration()
+        many = [overlap(n, ["app/migrations/0002.py"], title="t" * 80) for n in range(1, 11)]
+        big = Result().ok()
+        # A description that fits on its own, a few hundred bytes under the cap (its long problem leaves no room for the
+        # brief's copy, which gives way first).
+        big["brief"]["problem"] = "w" * 40_000
+        body, _ = self.publish(self.base, "implement", big, depth=1)
+        big["brief"]["problem"] = "w" * (40_000 + guard.MAX_POST - len(body.encode()) - 300)
+        os.chdir(self.root)
+        for name in ("dst", "out"):
+            shutil.rmtree(self.root / name)
+        body, _ = self.publish(self.base, "implement", big, depth=1, env=self.overlaps_file(*many))
+        self.assertIn("- **Overlaps open PRs:** not shown: this post has no room left for the list.", body)
+        self.assertLessEqual(len(body.encode()), guard.MAX_POST)
+
+    def test_main_revise_lists_the_revisions_own_overlaps(self):
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        self.write("app/migrations/0002.py", "op = 1\n")
+        self.commit("the PR so far")
+        pr_head = self.rev("HEAD")
+        self.write("app/views.py", "a = os.environ['A']\n")
+        self.commit("revision")
+        run("git", "switch", "-q", "main", cwd=self.src)
+        env = {"REVISION": "1", "REVISION_LIMIT": "3", "REVISION_LEDGER": LEDGER,
+               **self.overlaps_file(overlap(41, ["app/migrations/0002.py"], since=[]),
+                                    overlap(42, ["app/views.py"], since=["app/views.py"]))}
+        comment, _ = self.publish(pr_head, "revise", Revise().ok(), env=env)
+        section = comment[comment.index("### Other open PRs"):]
+        self.assertIn("#42 ", section)
+        self.assertNotIn("#41", comment)
 
     def test_main_publishes_when_the_rules_dont_load(self):
         self.agent_adds_a_migration()
@@ -1615,6 +2028,136 @@ class FocusDiffs(unittest.TestCase):
         self.agent_adds_a_migration()
         with mock.patch.object(guard, "MAX_POST", 500):
             self.assertIsNone(self.publish(self.base, "implement", Result().ok(), expect=1))
+
+
+
+def overlap(number, shared=("a.py",), result="clean", **kw):
+    return {"number": number, "draft": False, "title": f"PR {number}", "author": "someone", "shared": list(shared),
+            "result": result, **kw}
+
+
+def overlaps(*prs, error="", truncated=False, partial=0):
+    return json.dumps({"error": error, "prs": list(prs), "truncated": truncated, "partial": partial})
+
+
+class OverlapRendering(unittest.TestCase):
+    """Overlaps open PRs (D7 rule 5): open_work.py overlaps's record, rendered under Review focus, after Where to
+    look; in a revision's comment and a continued execution's segment, by each one's own files."""
+
+    def test_the_list(self):
+        text = overlaps(overlap(412, ["webhooks/send.py"], "conflicts", conflicts=["webhooks/send.py"], draft=True,
+                                title="Retry webhook sends on timeout", author="some-login"),
+                        overlap(398, ["log/delivery.py"], title="Log delivery failures"),
+                        overlap(399, ["x.py"], "theirs"), overlap(400, ["y.py"], "untested", why="compare: 404"))
+        self.assertEqual(guard.overlap_lines(text), [
+            "- **Overlaps open PRs** (found by the factory, not the agent):",
+            '  - #412 (draft) "Retry webhook sends on timeout" by some-login: both change `webhooks/send.py`; '
+            "**conflicts** in `webhooks/send.py`",
+            '  - #398 "Log delivery failures" by someone: both change `log/delivery.py`; merges cleanly',
+            '  - #399 "PR 399" by someone: both change `x.py`; it already conflicts with the default branch, so the '
+            "two weren't tested together",
+            '  - #400 "PR 400" by someone: both change `y.py`; the merge wasn\'t tested'])
+
+    def test_other_peoples_text_is_literal(self):
+        long = "Fix @someone's <!-- factory-stage: x --> [link](https://x) #12 " + "y" * 100
+        (line,) = guard.overlap_lines(overlaps(overlap(5, title=long, author="@not a login")))[1:]
+        self.assertNotIn("<!--", line)
+        self.assertNotRegex(line, r"@[A-Za-z0-9]")
+        self.assertNotIn("](", line)
+        self.assertIn("#​12", line)
+        self.assertTrue(line.startswith("  - #5 "))
+        title = line.split('"')[1]
+        self.assertLessEqual(len(title.replace("\\", "")), 80 + 20)
+        self.assertIn("…", title)
+
+    def test_caps(self):
+        many = [overlap(n, [f"f{i}.py" for i in range(8)], "conflicts", conflicts=[f"f{i}.py" for i in range(7)])
+                for n in range(1, 14)]
+        lines = guard.overlap_lines(overlaps(*many, truncated=True))
+        self.assertIn("it read the 100 most recently updated", lines[0])
+        self.assertEqual(len(lines), 1 + 10 + 1)
+        self.assertEqual(lines[-1], "  - and 3 more open PRs change the same files")
+        self.assertIn("`f4.py` and 3 more; **conflicts** in", lines[1])
+        self.assertTrue(lines[1].endswith("`f4.py` and 2 more"))
+
+    def test_nothing_and_failures(self):
+        self.assertEqual(guard.overlap_lines(""), [])
+        self.assertEqual(guard.overlap_lines(overlaps()), [])
+        self.assertEqual(guard.overlap_lines(overlaps(error="gh api graphql: HTTP 502")),
+                         ["- **Overlaps open PRs:** not checked: the open PRs couldn't be read (gh api graphql\\: HTTP "
+                          "502)."])
+        for bad in ('"unreadable"', "{", json.dumps({"error": "", "prs": [{"number": "1"}], "truncated": False, "partial": 0}),
+                    json.dumps({"error": "", "prs": [], "truncated": False}),
+                    overlaps(overlap(1, result="maybe"))):
+            with self.subTest(bad=bad):
+                (line,) = guard.overlap_lines(bad)
+                self.assertTrue(line.startswith("- **Overlaps open PRs:** not checked: the overlaps "), line)
+
+    def test_no_credential_like_string(self):
+        token = "ghp_" + "a" * 30
+        (line,) = guard.overlap_lines(overlaps(overlap(5, title=f"leak {token}", author=f"x {token}")))[1:]
+        self.assertNotIn(token, line)
+        self.assertIn("(its title isn't shown: it holds a credential-like string) by someone:", line)
+        (line,) = guard.overlap_lines(overlaps(overlap(5, ["a.py", f"keys/{token}.txt"])))[1:]
+        self.assertNotIn(token, line)
+        self.assertIn("`a.py`, (a path not shown: it holds a credential-like string)", line)
+        # A login GitHub allows can still look like a key.
+        (line,) = guard.overlap_lines(overlaps(overlap(5, author="ctx7sk-dev")))[1:]
+        self.assertIn(" by someone:", line)
+        (line,) = guard.overlap_lines(overlaps(error=f"gh: bad token {token}"))
+        self.assertEqual(line, "- **Overlaps open PRs:** not checked: the open PRs couldn't be read.")
+
+    def test_the_list_keeps_to_its_share_of_the_post(self):
+        # Paths outside printable ASCII render several times longer: the list stops at its share, with a count.
+        odd = ["\u00e9" * 250 + f"{i}.py" for i in range(5)]
+        lines = guard.overlap_lines(overlaps(*[overlap(n, odd, "conflicts", conflicts=odd) for n in range(1, 11)]))
+        self.assertLessEqual(len("\n".join(lines).encode()), guard.MAX_OVERLAP_BYTES + 200)
+        self.assertRegex(lines[-1], r"^  - and \d+ more open PRs change the same files$")
+
+    def test_prs_past_githubs_file_cap_are_noted(self):
+        self.assertEqual(guard.overlap_lines(overlaps(partial=2)),
+                         ["- **Overlaps open PRs:** none found in the files compared; 2 open PRs change over 100 "
+                          "files each, and only their first 100 were compared."])
+        self.assertIn("2 open PRs change over 100 files each", guard.overlap_lines(overlaps(overlap(1), partial=2))[0])
+
+    def test_none_among_a_cut_listing_says_so(self):
+        self.assertEqual(guard.overlap_lines(overlaps(truncated=True)),
+                         ["- **Overlaps open PRs:** none found among the 100 most recently updated open PRs."])
+        self.assertEqual(guard.overlap_lines(overlaps(overlap(1, since=[]), truncated=True), "since"),
+                         ["- **Overlaps open PRs:** none found among the 100 most recently updated open PRs."])
+
+    def test_the_list_gives_way_when_the_post_has_no_room(self):
+        lines = guard.overlap_lines(overlaps(overlap(1)))
+        self.assertEqual(guard.fit(lambda o: "x" * 100 + "\n".join(o), lines, 10_000), "x" * 100 + "\n".join(lines))
+        notice = "- **Overlaps open PRs:** not shown: this post has no room left for the list."
+        self.assertGreater(len("x" * 100 + "\n".join(lines)), 100 + len(notice))
+        self.assertEqual(guard.fit(lambda o: "x" * 100 + "\n".join(o), lines, 100 + len(notice)), "x" * 100 + notice)
+        self.assertEqual(guard.fit(lambda o: "x" * 200 + "\n".join(o), [], 120), "x" * 200)
+        # Not even the line fits: nothing in its place.
+        self.assertEqual(guard.fit(lambda o: "x" * 100 + "\n".join(o), lines, 101), "x" * 100)
+
+    def test_a_segment_or_revision_lists_its_own(self):
+        text = overlaps(overlap(1, ["a.py"], since=[]), overlap(2, ["b.py"], since=["b.py"]))
+        lines = guard.overlap_lines(text, "since")
+        self.assertEqual(len(lines), 2)
+        self.assertIn("#2 ", lines[1])
+        self.assertEqual(guard.overlap_lines(overlaps(overlap(1, ["a.py"], since=[])), "since"), [])
+
+    def test_in_the_pr_after_where_to_look(self):
+        flags = [(focus(ACCESS)[0], [("app/views.py", "")])]
+        lines = guard.overlap_lines(overlaps(overlap(9)))
+        body = guard.pr_body(FocusRendering().ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+                             flags=flags, overlaps=lines)
+        section = body[body.index("## Review focus"):body.index("## How it was verified")].split("\n")
+        where = section.index("- **Where to look:** the files the project's review rules flag (found by the factory, "
+                              "not the agent)")
+        self.assertEqual(section[where + 2:where + 5], lines + ["- the boolean rule"])
+
+    def test_in_a_revision_comment(self):
+        lines = guard.overlap_lines(overlaps(overlap(9, since=["a.py"])), "since")
+        body = guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["a.py"], overlaps=lines)
+        self.assertIn("### Other open PRs\n\n" + "\n".join(lines) + "\n", body)
+        self.assertNotIn("Other open PRs", guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["a.py"]))
 
 
 if __name__ == "__main__":

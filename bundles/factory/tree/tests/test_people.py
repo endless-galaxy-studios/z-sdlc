@@ -150,21 +150,21 @@ class Command(unittest.TestCase):
 @unittest.skipUnless(importlib.util.find_spec("yaml"), "needs PyYAML")
 class ResumeStep(unittest.TestCase):
     """Resume's check, run as GitHub runs a step (bash -e): a reply that isn't CD's ends the job quietly, and only a
-    failed check fails it (which posts the failure report)."""
+    failed check, or a claim that isn't a comment's ID, fails it (which posts the failure report)."""
 
     def test_each_answer(self):
         import yaml
         workflow = yaml.safe_load((FACTORY.parent / "workflows" / "factory-resume.yml").read_text())
         script = [s for s in workflow["jobs"]["resume"]["steps"] if s.get("id") == "cd"][0]["run"]
-        for code, want in ((0, (0, "cd=true")), (1, (0, "cd=false")), (2, (1, ""))):
-            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+        for code, want, claim in ((0, (0, "cd=true"), "901"), (1, (0, "cd=false"), "901"), (2, (1, ""), "901"),
+                                  (0, (1, ""), "901 x")):
+            with self.subTest(code=code, claim=claim), tempfile.TemporaryDirectory() as tmp:
                 d = pathlib.Path(tmp)
                 (d / "python3").write_text(f"#!/bin/bash\nexit {code}\n")
                 (d / "python3").chmod(0o755)
                 (d / "out").write_text("")
                 env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(d / "out"),
-                       "GITHUB_STEP_SUMMARY": os.devnull, "AUTHOR": "a", "AUTHOR_TYPE": "User",
-                       "ISSUE_NUMBER": "7"}
+                       "GITHUB_STEP_SUMMARY": os.devnull, "AUTHOR": "a", "CLAIM": claim, "ISSUE_NUMBER": "7"}
                 r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], env=env,
                                    capture_output=True, text=True)
                 self.assertEqual((r.returncode, (d / "out").read_text().strip()), want, r.stderr)
@@ -181,7 +181,7 @@ class NoAuthorAssociation(unittest.TestCase):
     def test_no_skill_reads_cd_by_role(self):
         # The skills read CD's comments by the context's `cd` flag, which the context no longer pairs with a role.
         skills = FACTORY.parents[1] / ".claude" / "skills"
-        for name in ("sdlc-triage", "sdlc-implement", "sdlc-reproduce", "sdlc-revise"):
+        for name in ("sdlc-triage", "sdlc-implement", "sdlc-reproduce", "sdlc-revise", "sdlc-reply"):
             path = skills / name / "SKILL.md"
             if path.is_file():
                 with self.subTest(skill=name):

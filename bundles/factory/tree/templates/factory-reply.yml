@@ -1,0 +1,459 @@
+# Factory reply (z-sdlc's design for v4.0.0, Part 1). Every reply CD posts on a factory issue or one of its PRs gets
+# acted on, whatever label the factory has put there: a question gets an answer, a reply to a waiting question
+# restarts the stage that asked (through factory-resume.yml), a reply asking for a change to a factory PR starts its
+# revision, and a reply while one of the item's runs works is acknowledged once and waits for it. A reply can't stop anything: the halt labels do (factory-pause-stop.yml).
+# - intake (hosted, read-only) reads the item and CD's pending replies (reply_state.py), and the actions its state
+#   allows;
+# - classify, an agent with Read, Grep and Glob only (improve-tools.args), on the general tier's replies runner, picks
+#   one of those actions and writes the answer (sdlc-reply). Only CD's replies are instructions. A bare "stop", and
+#   replies that only pick a waiting question's options (questions.py), need no agent (intake's shortcut);
+# - act, the writer, reads the item again and does it as the App (reply_act.py), with the ledger's markers;
+# - notice says once that a reply couldn't be read yet, which leaves it waiting.
+# Each stage's last job, drain, dispatches this when its run ends however it ended, so a reply acknowledged while the
+# run worked is acted on then; the hourly sweep (reply_sweep.py) frees what no drain will. A review that isn't "Request
+# changes" reaches this through factory-revise-trigger.yml. Stage contract: README.md.
+name: factory-reply
+run-name: "factory-reply: ${{ inputs.item || (github.event.issue.pull_request && format('pr-{0}', github.event.issue.number)) || github.event.issue.number }}${{ inputs.source && format(' ({0})', inputs.source) || '' }}"
+
+on:
+  issue_comment:
+    types: [created]
+  # The sweep, hourly.
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+    inputs:
+      item:
+        description: The issue number, or pr-<n> for a PR with no issue; all, with source sweep, runs the sweep
+        type: string
+        required: true
+      source:
+        description: What dispatched this (a stage's drain, act's own re-read, the sweep, a review, or a PR comment's handoff)
+        type: choice
+        options: [drain, sweep, review, comment]
+        default: drain
+      finished_run:
+        description: A drain's own run, still in progress while it dispatches this
+        type: string
+        default: ""
+      retry:
+        description: act's own re-read after the item moved; a second move is acted on, not read again
+        type: boolean
+        default: false
+      cutoff:
+        description: The history cutoff an earlier pass settled (ISO 8601), on an item with no ledger yet
+        type: string
+        default: ""
+
+permissions: {}
+
+env:
+  # A comment on a PR is the PR's item (pr-<n>), which reply_state.py maps to its issue.
+  ITEM: ${{ inputs.item || (github.event.issue.pull_request && format('pr-{0}', github.event.issue.number)) || github.event.issue.number }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  intake:
+    # A person's comment on an open issue or PR (never a bot's: the App's own comments fire this too), or a dispatch.
+    if: >-
+      github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' && inputs.item != 'all' ||
+      (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot' &&
+       github.event.issue.state == 'open'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Reads only: the item, its replies and whether a run for it works; people.py's permission check.
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      item: ${{ steps.read.outputs.item }}
+      mode: ${{ steps.read.outputs.mode }}
+      replies: ${{ steps.read.outputs.replies }}
+      cap: ${{ steps.read.outputs.cap }}
+    steps:
+      # reply_state.py and reply_act.py, from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # A failed read fails the job, and notice says so: never read as "nothing pending".
+      - name: Read the item
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CUTOFF: ${{ inputs.cutoff }}
+          FINISHED_RUN: ${{ inputs.finished_run }}
+          COMMENTED_AT: ${{ github.event.comment.created_at }}
+          # A comment on a PR: its classifier runs in a run this hands it to (act's handoff), never in this one. On a
+          # PR's event, claude-code-action sets up the PR's branch first, and the agent job has no remote to fetch from.
+          PR_COMMENT: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && 'true' || '' }}
+        run: |
+          set -euo pipefail
+          [[ $ITEM =~ ^(pr-)?[1-9][0-9]*$ ]] || { echo "::error::not an item: $ITEM"; exit 1; }
+          [[ $FINISHED_RUN =~ ^[0-9]*$ ]] || { echo "::error::not a run: $FINISHED_RUN"; exit 1; }
+          # The history cutoff's cap (reply_state.py --cap): what an earlier pass settled; or the second before the
+          # comment, or the drained run, that started this. So a factory comment posted since can't make CD's reply
+          # history.
+          cap=$CUTOFF
+          if [ -z "$cap" ] && [ -n "$FINISHED_RUN" ]; then
+            COMMENTED_AT=$(gh api "repos/$GH_REPO/actions/runs/$FINISHED_RUN" --jq .created_at)
+          fi
+          if [ -z "$cap" ] && [ -n "$COMMENTED_AT" ]; then
+            cap=$(date -u -d "@$(( $(date -u -d "$COMMENTED_AT" +%s) - 1 ))" +%Y-%m-%dT%H:%M:%SZ)
+          fi
+          echo "cap=$cap" >> "$GITHUB_OUTPUT"
+          python3 -I .github/factory/reply_state.py read "$ITEM" ${cap:+--cap "$cap"} \
+            ${FINISHED_RUN:+--finished-run "$FINISHED_RUN"} > "$RUNNER_TEMP/read.json"
+          # The item's own release check (reply_sweep.py releases), every pass: a claim that started nothing, or whose
+          # run failed, is released here as the hourly sweep would, since GitHub can start the sweep hours late.
+          python3 -I .github/factory/reply_sweep.py releases "$RUNNER_TEMP/read.json" > "$RUNNER_TEMP/releases.json"
+          # The PR the reply's action would change (its row's target), or else the one it was posted on, for the
+          # classifier, whose checkout is the default branch's.
+          diff=()
+          pr=$(jq -r '.target // .item.from_pr // empty' "$RUNNER_TEMP/read.json")
+          if [[ $pr =~ ^[1-9][0-9]*$ ]] && gh pr diff "$pr" -R "$GH_REPO" > "$RUNNER_TEMP/pr.diff" 2> /dev/null; then
+            diff=(--diff "$RUNNER_TEMP/pr.diff" "$pr")
+          fi
+          python3 -I .github/factory/reply_act.py intake "$RUNNER_TEMP/read.json" "$RUNNER_TEMP/reply" ${PR_COMMENT:+--handoff} \
+            --releases "$RUNNER_TEMP/releases.json" ${diff[@]+"${diff[@]}"} > "$RUNNER_TEMP/intake.out"
+          { read -r mode; read -r replies; } < "$RUNNER_TEMP/intake.out"
+          key=$(jq -r '.item.key // empty' "$RUNNER_TEMP/read.json")
+          {
+            echo "item=${key:-$ITEM}"
+            echo "mode=$mode"
+            echo "replies=$replies"
+          } >> "$GITHUB_OUTPUT"
+          jq -r '"### Reply on \(.item.key // env.ITEM)\n\n" + (if .item == null then "Not acted on: \(.why)."
+                 else "Row: \(.row). Pending: \(.pending | length). Working: \(.state.working | length)." end)' \
+            "$RUNNER_TEMP/read.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "Mode: $mode" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.read.outputs.mode != 'none'
+        with:
+          name: factory-reply
+          path: ${{ runner.temp }}/reply/
+          retention-days: 7
+
+  classify:
+    needs: intake
+    if: needs.intake.outputs.mode == 'classify'
+    # The general tier's replies runner, which takes nothing else: a reply waits only behind another reply. This
+    # workflow must be on the shared runner group's (`factory-pool`) selected-workflows list, or the job queues.
+    runs-on: [self-hosted, %{runners.general_replies}]
+    # Backstop only; the Read the reply step's own timeout is the real bound.
+    timeout-minutes: 20
+    # Read-only: the agent reads the repository and the reply context, and writes nothing.
+    permissions:
+      contents: read
+      packages: read
+    container:
+      # Pinned by digest; bump together with a factory-smoke re-run.
+      image: %{image.repository}@%{image.digest}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      result: ${{ steps.claude.outputs.structured_output }}
+    env:
+      # A headless run ends with the orchestrator's turn: agents run in the foreground.
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "3600000"
+    steps:
+      # The runner is not ephemeral: start from an empty workspace so nothing a previous job left in .git
+      # (hooks, config) runs during checkout.
+      - name: Clean workspace
+        shell: bash
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # In the workspace: the agent may not read the runner's temp directories (improve-tools.args).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-reply
+          path: .factory
+
+      - name: Prepare the agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checkout's own helpers, before and after the agent: it has no tool that writes the workspace
+          # (improve-tools.args), so nothing needs copying out of its reach first.
+          # The action would write the job token into origin's URL, where the agent can read it.
+          git remote remove origin
+          rm -f .factory/intake.json
+          jq -e '.item.key and (.allowed | type == "array")' .factory/reply-context.json > /dev/null
+          .github/factory/agent_job.sh schema reply
+          {
+            echo "FACTORY_REPLY_CONTEXT=$GITHUB_WORKSPACE/.factory/reply-context.json"
+            echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/improve-tools.args)"
+          } >> "$GITHUB_ENV"
+
+      # Read, Grep and Glob only (improve-tools.args): no Bash, no write tools, no network, no MCP server. The
+      # replies and the thread are untrusted text; act renders only the answer, checked and unmarked.
+      - name: Read the reply
+        id: claude
+        timeout-minutes: 10
+        uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Read-only token: without it the action uses the Claude App token, which can write.
+          github_token: ${{ github.token }}
+          # The drain and act's own re-read dispatch this workflow as github-actions[bot].
+          allowed_bots: github-actions
+          prompt: "/sdlc-reply ${{ env.FACTORY_REPLY_CONTEXT }}"
+          claude_args: >-
+            --model %{models.triage.default}
+            ${{ env.FACTORY_TOOL_ARGS }}
+            --setting-sources user,project
+            --append-system-prompt "SDLC headless mode: no person is present."
+            --json-schema '${{ env.FACTORY_REPLY_SCHEMA }}'
+            --strict-mcp-config
+            --permission-mode auto --permission-prompts none
+            --max-turns 30
+
+      # The run's metrics record for the weekly improve loop (run_metrics.py, 35 days): numbers and enums only,
+      # never agent text.
+      - name: Record the run's metrics
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW: factory-reply
+        run: |
+          .github/factory/agent_job.sh metrics reply
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: factory-metrics
+          path: ${{ runner.temp }}/metrics/metrics.json
+          retention-days: 35
+
+  act:
+    needs: [intake, classify]
+    # After the classifier, or with none (a shortcut, or an acknowledgement while a run works): GitHub skips a job
+    # whose need was skipped, so it needs a status function.
+    if: >-
+      always() && needs.intake.result == 'success' &&
+      ((needs.intake.outputs.mode == 'classify' && needs.classify.result == 'success') ||
+       needs.intake.outputs.mode == 'shortcut' || needs.intake.outputs.mode == 'defer' ||
+       needs.intake.outputs.mode == 'handoff' || needs.intake.outputs.mode == 'release')
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 10
+    # One act per item at a time, every one kept: a newer reply's act reads what an older one did.
+    concurrency:
+      group: factory-reply-${{ needs.intake.outputs.item }}
+      queue: max
+    permissions:
+      # Dispatches factory-resume.yml, and this workflow again after a move (the App has no actions permission).
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      reported: ${{ steps.act.outputs.reported }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-reply
+          path: ${{ runner.temp }}/reply
+
+      # The agent's action and answer: its schema (fields, enum, caps) the agent step enforces with --json-schema.
+      - name: Check the answer
+        id: answer
+        if: needs.intake.outputs.mode == 'classify'
+        env:
+          RESULT: ${{ needs.classify.outputs.result }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$RESULT" > result.json
+          jq -e '(.action | type == "string") and (.answer | type == "string" and length > 0)
+                 and (.replies | type == "array" and all(.[]; type == "string" and test("^(comment|review|inline):[1-9][0-9]*$")))' \
+            result.json > /dev/null || { echo "::error::the classifier's result breaks the output rules"; exit 1; }
+          # Never post anything token-shaped; agent text can't add markers (report.jq).
+          .github/factory/report.sh check reply result.json '[.answer]'
+          jq -L .github/factory -r 'include "report"; .answer | unmark' result.json > "$RUNNER_TEMP/answer.md"
+          echo "action=$(jq -r .action result.json)" >> "$GITHUB_OUTPUT"
+          # The replies the action is for (a mixed batch's answer, without an unrelated PR comment): act claims those.
+          echo "replies=$(jq -r '.replies | join(",")' result.json)" >> "$GITHUB_OUTPUT"
+          # What carry-on was classified to do (reply_act.py classified()): only marking a draft ready needs the
+          # contents token below.
+          echo "carry_on=$(jq -r '.carry_on.case // ""' "$RUNNER_TEMP/reply/intake.json")" >> "$GITHUB_OUTPUT"
+
+      # Issues only, scoped to this repository: comments show as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          # Comments on a PR need the pull-requests permission too.
+          permission-pull-requests: write
+
+      # Marking a draft ready (carry-on) is GraphQL's markPullRequestReadyForReview, which needs contents write too
+      # (spike 2's token had it). Made only when the classifier picked carry-on for a draft it marks ready, and used
+      # only to mark ready: a carry-on that explains, asks for a gate or resumes never waits on it.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: ready
+        if: steps.answer.outputs.action == 'carry-on' && steps.answer.outputs.carry_on == 'ready'
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Act
+        id: act
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          READY_TOKEN: ${{ steps.ready.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          ACTION: ${{ steps.answer.outputs.action }}
+          REPLIES: ${{ steps.answer.outputs.replies }}
+          RETRY: ${{ inputs.retry && 'true' || 'false' }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # The checked answer, when the classifier gave one (a shortcut or an acknowledgement has none).
+          set --
+          if [ -f "$RUNNER_TEMP/answer.md" ]; then set -- "$RUNNER_TEMP/answer.md"; fi
+          # 1: a dispatch failed, and its release comment already told CD; anything else unexpected is notice's.
+          code=0
+          python3 -I .github/factory/reply_act.py act "$RUNNER_TEMP/reply/intake.json" "$@" \
+            > "$RUNNER_TEMP/act.json" || code=$?
+          cat "$RUNNER_TEMP/act.json" >> "$GITHUB_STEP_SUMMARY"
+          [ "$code" = 1 ] && echo "reported=true" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+  notice:
+    needs: [intake, classify, act]
+    # A read, a classifier or a writer that failed (unless the writer already said so): the replies stay pending,
+    # and CD hears once. Not for a cancelled run, which someone chose (a halt among them).
+    if: >-
+      failure() && (needs.intake.result == 'failure' || needs.classify.result == 'failure' ||
+                    (needs.act.result == 'failure' && needs.act.outputs.reported != 'true'))
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      # A PR's conversation, when the reply was on one.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          # Comments on a PR need the pull-requests permission too.
+          permission-pull-requests: write
+
+      - name: Say the reply waits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          REPLIES: ${{ needs.intake.outputs.replies || (github.event.comment.id && format('comment:{0}', github.event.comment.id)) || '' }}
+          CAP: ${{ needs.intake.outputs.cap || inputs.cutoff }}
+          # Intake failed before it knew the issue was the factory's: say so only on one with a factory label.
+          UNREAD: ${{ needs.intake.result == 'failure' }}
+          FACTORY_ISSUE: ${{ contains(join(github.event.issue.labels.*.name, ' '), 'factory:') }}
+        run: |
+          set -euo pipefail
+          [ -n "$REPLIES" ] || { echo "No reply to name: nothing to say." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          if [ "$UNREAD" = true ] && [ "$FACTORY_ISSUE" != true ]; then
+            echo "Intake failed on an issue with no factory label: nothing to say." >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          read -ra words <<< "$REPLIES"
+          python3 -I .github/factory/reply_act.py notice "$ITEM" "${words[@]}"
+
+  sweep:
+    # Hourly: replies waiting with no run coming, a claim that started nothing or whose run failed, and a replies
+    # runner that isn't taking work (reply_sweep.py); and a stage run that waits its turn or its runner (wait_notice.py). Hosted: it reads, dispatches the handler, and posts as the App.
+    # GitHub can start a schedule hours late: a dispatch with item all and source sweep runs it now.
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.item == 'all' && inputs.source == 'sweep')
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 15
+    permissions:
+      # Dispatches the handler for an item (the App has no actions permission).
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # Issues only, scoped to this repository: releases and notices show as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          # Comments on a PR need the pull-requests permission too.
+          permission-pull-requests: write
+
+      - name: Sweep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          # A schedule's event can leave the repository out: its ref is the default branch then (factory-improve.yml).
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/factory/reply_sweep.py | tee "$RUNNER_TEMP/sweep.log"
+          { echo "### Sweep"; echo; echo '```'; cat "$RUNNER_TEMP/sweep.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Nothing waits in silence (CD, 2026-12-15): a stage run waiting its turn, or a stage's agent waiting for its
+      # runner, past 15 minutes, gets one notice on its item (wait_notice.py), when nothing said so at the dispatch.
+      # After the reply sweep, whatever it did.
+      - name: Say what waits
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/factory/wait_notice.py sweep | tee "$RUNNER_TEMP/waits.log"
+          { echo "### What waits"; echo; echo '```'; cat "$RUNNER_TEMP/waits.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

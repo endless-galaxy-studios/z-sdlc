@@ -86,13 +86,18 @@ function stand(seen, moveMs = 0) {
         return { last: value, downs, keys, doc, framed, pathFramed: arg[3].length > 0 && pathFramed, focusFramed };
       }
       calls.push(["evaluate", typeof fn === "string" ? "script" : arg, now()]);
+      // A caption: when the page showed it, on the page's clock (seen.shownAt, null for a page that didn't say).
+      if (typeof fn === "function" && String(fn).includes(".caption(")) {
+        const at = "shownAt" in this.seen ? this.seen.shownAt : now();
+        return at === null ? null : { at, real: this.seen.real ?? true, doc: this.seen.doc };
+      }
     },
     async setContent() { calls.push(["setContent", now()]); },
   };
 }
 function context() {
-  return { scripts: [], handler: null, pages: () => [], on(event, fn) { this.handler = fn; },
-    async addInitScript(s) { this.scripts.push(s); } };
+  return { scripts: [], handler: null, bindings: {}, pages: () => [], on(event, fn) { this.handler = fn; },
+    async addInitScript(s) { this.scripts.push(s); }, async exposeBinding(name, fn) { this.bindings[name] = fn; } };
 }
 const env = (pace, video) => { process.env.FACTORY_EVIDENCE_PACE = pace; process.env.FACTORY_EVIDENCE_VIDEO = video; };
 const out = {};
@@ -387,6 +392,257 @@ out.captions = {
   nested: await captionsOf((pg) => film.gesture(pg, "outer", () => film.gesture(pg, "inner", async () => {}))),
 };
 out.claims.untracked = film.paceClaim(stand({ value: null }));
+
+// The video's chapters, each case in a module of its own (which page gets chapters is the module's state): what the
+// helper's filmed page captions, timed from its first document's start, in FACTORY_EVIDENCE_CHAPTERS.
+{
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const fresh = (name) => import(`${pathToFileURL(modulePath).href}?${name}`);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "film-chapters-")), "chapters.json");
+  process.env.FACTORY_EVIDENCE_CHAPTERS = file;
+  const read = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null);
+  const said = () => errors.filter((e) => e.includes("chapter")).join("");
+  const ch = {};
+  // The proof: no binding, the page's script asks for no start, and nothing is written.
+  env("0", "1");
+  let m = await fresh("proof");
+  {
+    const cx = context();
+    await m.filmContext(cx);
+    const pg = stand({ value: null });
+    await m.caption(pg, "Step 1: the board");
+    ch.proof = { bindings: Object.keys(cx.bindings), script: cx.scripts[0].content.endsWith(", null);"), file: read() };
+  }
+  env("1", "1");
+  m = await fresh("filmed");
+  const cx = context();
+  await m.filmContext(cx);
+  ch.bindings = Object.keys(cx.bindings);
+  ch.script = cx.scripts[0].content.endsWith(', "__factoryFilmStarted");');
+  ch.filmedScript = cx.scripts[0].content;
+  const pg = stand({ value: null }), other = stand({ value: null });
+  cx.handler(pg);
+  cx.handler(other);
+  const started = cx.bindings.__factoryFilmStarted;
+  errors.length = 0;
+  // A caption timed before the page's start reached the module (but after it): kept, written once the start is known.
+  pg.seen.shownAt = 1100;
+  await m.caption(pg, "Step 1: before the start was known");
+  ch.beforeStart = read();
+  await started({ page: pg }, { at: 1000, doc: "first" });
+  ch.afterStart = read();
+  // A later document doesn't move the start; another page's, or a start that isn't a time, is ignored.
+  await started({ page: pg }, { at: 5000, doc: "first" });
+  await started({ page: other }, { at: 10, doc: "first" });
+  await started({ page: pg }, { at: "10", doc: "first" });
+  pg.seen.shownAt = 1250;
+  await m.caption(pg, "Step 2: the board");
+  pg.seen.shownAt = 2000;
+  await m.gesture(pg, "drag the card", async () => {});
+  pg.seen.shownAt = 1500;
+  await m.caption(pg, "Step 12: shown earlier than the last");
+  pg.seen.shownAt = 3000.6;
+  await m.caption(pg, "No step named here");
+  pg.seen.shownAt = null;
+  await m.caption(pg, "Step 13: the page didn't say when");
+  await m.caption(pg, "Step 14: nor here");
+  other.seen.shownAt = 4000;
+  await m.caption(other, "Step 1: a second page of the context");
+  ch.file = read();
+  ch.said = said();
+  errors.length = 0;
+  pg.seen.shownAt = 5000;
+  for (let i = 0; i < 60; i++) await m.caption(pg, `Step ${i + 20}: again`);
+  ch.capped = read().length;
+  ch.cappedSaid = said();
+  // A second filmed context, and one filmed with a page already open, get none.
+  const later = context();
+  await m.filmContext(later);
+  // Two contexts filmed before either opens a page: the first filmed keeps the chapters, whichever opens a page first.
+  {
+    const where7 = path.join(path.dirname(file), "two-contexts", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where7;
+    const mod7 = await fresh("twoContexts");
+    const first = context(), second = context();
+    await mod7.filmContext(first);
+    await mod7.filmContext(second);
+    const pgB = stand({ value: null, shownAt: 1200 }), pgA = stand({ value: null, shownAt: 1300 });
+    second.handler(pgB);
+    first.handler(pgA);
+    await first.bindings.__factoryFilmStarted({ page: pgA }, { at: 1000, doc: "first" });
+    await mod7.caption(pgB, "Step 1: the second context's page");
+    await mod7.caption(pgA, "Step 1: the first context's page");
+    ch.twoContexts = { secondBinding: Object.keys(second.bindings), file: JSON.parse(fs.readFileSync(where7, "utf8")) };
+    process.env.FACTORY_EVIDENCE_CHAPTERS = file;
+  }
+  const opened = context();
+  opened.pages = () => [stand({ value: null })];
+  await (await fresh("open")).filmContext(opened);
+  ch.noneFor = { later: Object.keys(later.bindings), opened: Object.keys(opened.bindings) };
+  // A folder the helper hasn't made yet (it empties it when the run starts) is made; nowhere to write (its parent is a
+  // file): nothing written, nothing thrown.
+  const once = async (name, where) => {
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where;
+    const mod = await fresh(name);
+    const cx2 = context();
+    await mod.filmContext(cx2);
+    const pg2 = stand({ value: null, shownAt: 1100 });
+    cx2.handler(pg2);
+    await cx2.bindings.__factoryFilmStarted({ page: pg2 }, { at: 1000, doc: "first" });
+    errors.length = 0;
+    await mod.caption(pg2, "Step 1: the board");
+    return fs.existsSync(where) ? JSON.parse(fs.readFileSync(where, "utf8")) : said();
+  };
+  ch.unmade = await once("unmade", path.join(path.dirname(file), "evidence", "chapters.json"));
+  ch.nowhere = await once("nowhere", path.join(file, "chapters.json"));
+  // A caption on the new page's blank document (page.setContent there, or no navigation yet): the video started before
+  // any start the page can tell, so no chapters at all. One on the first real document before its first frame shows
+  // in that frame: at 0.
+  {
+    const where = path.join(path.dirname(file), "set-content", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where;
+    const mod = await fresh("setContent");
+    const cx3 = context();
+    await mod.filmContext(cx3);
+    const pg3 = stand({ value: null, shownAt: 900, real: false });
+    cx3.handler(pg3);
+    errors.length = 0;
+    await mod.caption(pg3, "Step 1: on the blank document");
+    await cx3.bindings.__factoryFilmStarted({ page: pg3 }, { at: 1000, doc: "first" });
+    Object.assign(pg3.seen, { shownAt: 1500, real: true });
+    await mod.caption(pg3, "Step 2: after the navigation");
+    ch.setContent = { file: fs.existsSync(where), said: said() };
+    const where2 = path.join(path.dirname(file), "before-frame", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where2;
+    const mod2 = await fresh("beforeFrame");
+    const cx4 = context();
+    await mod2.filmContext(cx4);
+    const pg4 = stand({ value: null, shownAt: 950 });
+    cx4.handler(pg4);
+    await mod2.caption(pg4, "Step 1: before the first frame");
+    await cx4.bindings.__factoryFilmStarted({ page: pg4 }, { at: 1000, doc: "first" });
+    pg4.seen.shownAt = 1400;
+    await mod2.caption(pg4, "Step 2: after it");
+    ch.beforeFrame = JSON.parse(fs.readFileSync(where2, "utf8"));
+    // Of the captions set before the first frame, only the last on the document that rendered shows: one on a document
+    // replaced before it rendered, or one the next caption replaced, never did.
+    const where3 = path.join(path.dirname(file), "never-shown", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where3;
+    const mod3 = await fresh("neverShown");
+    const cx5 = context();
+    await mod3.filmContext(cx5);
+    const pg5 = stand({ value: null, shownAt: 900, doc: "gone" });
+    cx5.handler(pg5);
+    // The new page's own blank document rendering first is never the start.
+    await cx5.bindings.__factoryFilmStarted({ page: pg5 }, { at: 100, doc: "blank", blank: true });
+    await mod3.caption(pg5, "Step 1: on a document replaced before it rendered");
+    Object.assign(pg5.seen, { shownAt: 950, doc: "first" });
+    await mod3.caption(pg5, "Step 2: replaced by the next caption");
+    pg5.seen.shownAt = 970;
+    await mod3.caption(pg5, "Step 3: shows in the first frame");
+    await cx5.bindings.__factoryFilmStarted({ page: pg5 }, { at: 1000, doc: "first" });
+    pg5.seen.shownAt = 1300;
+    await mod3.caption(pg5, "Step 4: after it");
+    ch.neverShown = JSON.parse(fs.readFileSync(where3, "utf8"));
+    // Only the last before the frame, and on another document than the one that rendered: none before it.
+    const where4 = path.join(path.dirname(file), "other-doc", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where4;
+    const mod4 = await fresh("otherDoc");
+    const cx6 = context();
+    await mod4.filmContext(cx6);
+    const pg6 = stand({ value: null, shownAt: 900, doc: "gone" });
+    cx6.handler(pg6);
+    await mod4.caption(pg6, "Step 1: on a document replaced before it rendered");
+    await cx6.bindings.__factoryFilmStarted({ page: pg6 }, { at: 1000, doc: "first" });
+    ch.otherDocBefore = fs.existsSync(where4);
+    Object.assign(pg6.seen, { shownAt: 1200, doc: "first" });
+    await mod4.caption(pg6, "Step 2: after the frame");
+    ch.otherDoc = JSON.parse(fs.readFileSync(where4, "utf8"));
+    // Later documents the same way, each from its own first frame; a clear before a document's first frame, or a blank
+    // caption, leaves nothing to show, and is no chapter itself.
+    const where5 = path.join(path.dirname(file), "later-docs", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where5;
+    const mod5 = await fresh("laterDocs");
+    const cx7 = context();
+    await mod5.filmContext(cx7);
+    const pg7 = stand({ value: null, shownAt: 950, doc: "first" });
+    cx7.handler(pg7);
+    const say = async (at, doc, text) => { Object.assign(pg7.seen, { shownAt: at, doc }); await mod5.caption(pg7, text); };
+    await say(950, "first", "Watch: a gesture before the first frame");
+    await say(960, "first", "");
+    await cx7.bindings.__factoryFilmStarted({ page: pg7 }, { at: 1000, doc: "first" });
+    await say(1200, "first", "Step 1: the board");
+    await say(1300, "first", "   ");
+    await say(2900, "second", "Step 2: replaced before the second page rendered");
+    await say(2950, "second", "Step 3: shows in the second page's first frame");
+    await say(3100, "gone", "Step 4: on a page replaced before it rendered");
+    await cx7.bindings.__factoryFilmStarted({ page: pg7 }, { at: 3000, doc: "second" });
+    await cx7.bindings.__factoryFilmStarted({ page: pg7 }, { at: 3500, doc: "third" });
+    await say(3600, "third", "Step 5: on the third page");
+    // A blank document the page goes to later renders like any other; the new page's own blank one never counts.
+    await cx7.bindings.__factoryFilmStarted({ page: pg7 }, { at: 3900, doc: "blank-later", blank: true });
+    await say(4000, "blank-later", "Step 6: on a blank page set later");
+    ch.laterDocs = JSON.parse(fs.readFileSync(where5, "utf8"));
+  }
+  // Content set before the first navigation, with no caption on it: the same.
+  {
+    const where = path.join(path.dirname(file), "set-content-quiet", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where;
+    const mod = await fresh("setContentQuiet");
+    const cx4 = context();
+    await mod.filmContext(cx4);
+    const pg4 = stand({ value: null, shownAt: 1500 });
+    cx4.handler(pg4);
+    errors.length = 0;
+    await pg4.setContent("<p>a page</p>");
+    await cx4.bindings.__factoryFilmStarted({ page: pg4 }, { at: 1000, doc: "first" });
+    await mod.caption(pg4, "Step 1: after the navigation");
+    // The main frame's own setContent: the same.
+    const where3 = path.join(path.dirname(file), "frame-set-content", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where3;
+    const mod3 = await fresh("frameSetContent");
+    const cx6 = context();
+    await mod3.filmContext(cx6);
+    const pg6 = stand({ value: null, shownAt: 1500 });
+    const main = { async setContent() { pg6.calls.push(["frameSetContent"]); } };
+    pg6.mainFrame = () => main;
+    cx6.handler(pg6);
+    await pg6.mainFrame().setContent("<p>a page</p>");
+    await cx6.bindings.__factoryFilmStarted({ page: pg6 }, { at: 1000, doc: "first" });
+    await mod3.caption(pg6, "Step 1: after the navigation");
+    ch.frameSetContent = { file: fs.existsSync(where3), reached: pg6.calls.some((c) => c[0] === "frameSetContent") };
+    // After a navigation, set content is the same footage: chapters go on.
+    const where2 = path.join(path.dirname(file), "set-content-after", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where2;
+    const mod2 = await fresh("setContentAfter");
+    const cx5 = context();
+    await mod2.filmContext(cx5);
+    const pg5 = stand({ value: null, shownAt: 1500 });
+    cx5.handler(pg5);
+    await cx5.bindings.__factoryFilmStarted({ page: pg5 }, { at: 1000, doc: "first" });
+    await pg5.setContent("<p>a page</p>");
+    await mod2.caption(pg5, "Step 1: after set content");
+    ch.setContentQuiet = { file: fs.existsSync(where), said: said(), after: JSON.parse(fs.readFileSync(where2, "utf8")) };
+    // Set content right after a navigation, before the page's first rendering reached the module: a real document, so
+    // chapters go on.
+    const where6 = path.join(path.dirname(file), "set-content-early", "chapters.json");
+    process.env.FACTORY_EVIDENCE_CHAPTERS = where6;
+    const mod6 = await fresh("setContentEarly");
+    const cx8 = context();
+    await mod6.filmContext(cx8);
+    const pg8 = stand({ value: null, shownAt: 1500 });
+    pg8.url = () => "http://127.0.0.1:5173/";
+    cx8.handler(pg8);
+    await pg8.setContent("<p>a page</p>");
+    await cx8.bindings.__factoryFilmStarted({ page: pg8 }, { at: 1000, doc: "first" });
+    await mod6.caption(pg8, "Step 1: after set content");
+    ch.setContentEarly = JSON.parse(fs.readFileSync(where6, "utf8"));
+  }
+  delete process.env.FACTORY_EVIDENCE_CHAPTERS;
+  ch.max = m.MAX_CHAPTERS;
+  out.chapters = ch;
+}
 out.constants = { STEP_MS: film.STEP_MS, MOVE_CAP_MS: film.MOVE_CAP_MS, PRESS_MS: film.PRESS_MS };
 console.log(JSON.stringify(out));
 """
@@ -424,6 +680,12 @@ class Film(unittest.TestCase):
         self.assertEqual(self.r["untrackedGesture"], "ran")
         self.assertEqual(self.r["untrackedCalls"], [["move", 10, 10, {"steps": 12}]])
         self.assertLess(self.r["untrackedMs"], 12 * self.step - 100)  # a paced 12-step move
+
+    def test_the_page_reports_its_first_rendering_only_in_the_filmed_pass(self):
+        # The page's script reports when a document first renders, from the browser's own requestAnimationFrame, kept
+        # before the page's scripts run; the proof's script asks for nothing.
+        self.assertIn("window.requestAnimationFrame(() => after.port2.postMessage(0))", self.r["chapters"]["filmedScript"])
+        self.assertTrue(self.r["chapters"]["filmedScript"].endswith(', "__factoryFilmStarted");'))
 
     def test_the_page_script_parses(self):
         self.assertIs(self.r["scriptParses"], True)
@@ -592,6 +854,71 @@ class Film(unittest.TestCase):
         self.assertEqual(captions["stepInside"], ["Watch: a gesture", "Step 3: the popup open"])
         self.assertEqual(captions["nested"], ["Watch: outer", "Watch: inner", "Watch: outer", ""])
 
+
+    def test_the_proof_has_no_chapters(self):
+        self.assertEqual(self.r["chapters"]["proof"], {"bindings": [], "script": True, "file": None})
+
+    def test_the_filmed_page_gets_a_chapter_for_each_caption(self):
+        ch = self.r["chapters"]
+        self.assertEqual(ch["bindings"], ["__factoryFilmStarted"])
+        self.assertTrue(ch["script"])
+        self.assertIsNone(ch["beforeStart"])
+        self.assertEqual(ch["afterStart"], [{"step": 1, "at_ms": 100, "text": "Step 1: before the start was known"}])
+        # Timed from the first document's start, never going back; the gesture's "Watch" is one, its clearing isn't;
+        # step is the n a "Step n: " caption names; a caption the page didn't time, or another page's, is none.
+        self.assertEqual(ch["file"], [
+            {"step": 1, "at_ms": 100, "text": "Step 1: before the start was known"},
+            {"step": 2, "at_ms": 250, "text": "Step 2: the board"},
+            {"step": None, "at_ms": 1000, "text": "Watch: drag the card"},
+            {"step": 12, "at_ms": 1000, "text": "Step 12: shown earlier than the last"},
+            {"step": None, "at_ms": 2001, "text": "No step named here"}])
+        self.assertEqual(ch["said"].count("a caption has no chapter"), 1)
+
+    def test_chapters_stop_at_the_cap(self):
+        ch = self.r["chapters"]
+        self.assertEqual(ch["max"], 50)
+        self.assertEqual(ch["capped"], 50)
+        self.assertEqual(ch["cappedSaid"].count("chapters stop at 50"), 1)
+
+    def test_only_the_first_context_filmed_before_its_page_opens_gets_chapters(self):
+        self.assertEqual(self.r["chapters"]["noneFor"], {"later": [], "opened": []})
+        self.assertEqual(self.r["chapters"]["twoContexts"], {
+            "secondBinding": [], "file": [{"step": 1, "at_ms": 300, "text": "Step 1: the first context's page"}]})
+
+    def test_a_caption_on_the_blank_document_turns_chapters_off(self):
+        self.assertEqual(self.r["chapters"]["setContent"]["file"], False)
+        self.assertEqual(self.r["chapters"]["setContent"]["said"].count("the video gets no chapters"), 1)
+
+    def test_captions_that_never_showed_are_no_chapters(self):
+        self.assertEqual(self.r["chapters"]["neverShown"], [
+            {"step": 3, "at_ms": 0, "text": "Step 3: shows in the first frame"},
+            {"step": 4, "at_ms": 300, "text": "Step 4: after it"}])
+        self.assertFalse(self.r["chapters"]["otherDocBefore"])
+        self.assertEqual(self.r["chapters"]["otherDoc"], [{"step": 2, "at_ms": 200, "text": "Step 2: after the frame"}])
+
+    def test_each_document_shows_only_what_was_there_at_its_first_frame(self):
+        self.assertEqual(self.r["chapters"]["laterDocs"], [
+            {"step": 1, "at_ms": 200, "text": "Step 1: the board"},
+            {"step": 3, "at_ms": 2000, "text": "Step 3: shows in the second page's first frame"},
+            {"step": 5, "at_ms": 2600, "text": "Step 5: on the third page"},
+            {"step": 6, "at_ms": 3000, "text": "Step 6: on a blank page set later"}])
+
+    def test_a_caption_before_the_first_frame_is_at_0(self):
+        self.assertEqual(self.r["chapters"]["beforeFrame"], [{"step": 1, "at_ms": 0, "text": "Step 1: before the first frame"},
+                                                             {"step": 2, "at_ms": 400, "text": "Step 2: after it"}])
+
+    def test_content_set_before_the_first_navigation_turns_chapters_off(self):
+        quiet = self.r["chapters"]["setContentQuiet"]
+        self.assertEqual(quiet["file"], False)
+        self.assertIn("the video gets no chapters: page.setContent before the page's first navigation", quiet["said"])
+        self.assertEqual(quiet["after"], [{"step": 1, "at_ms": 500, "text": "Step 1: after set content"}])
+        self.assertEqual(self.r["chapters"]["frameSetContent"], {"file": False, "reached": True})
+        # After a navigation, before its first rendering reached the module: chapters go on.
+        self.assertEqual(self.r["chapters"]["setContentEarly"], [{"step": 1, "at_ms": 500, "text": "Step 1: after set content"}])
+
+    def test_chapters_that_cant_be_written_cost_only_themselves(self):
+        self.assertEqual(self.r["chapters"]["unmade"], [{"step": 1, "at_ms": 100, "text": "Step 1: the board"}])
+        self.assertIn("the video's chapters weren't written", self.r["chapters"]["nowhere"])
 
     def test_a_double_click_goes_through_playwrights_click_once(self):
         self.assertEqual(self.r["dblclickCalls"], [{"clickCount": 2}])

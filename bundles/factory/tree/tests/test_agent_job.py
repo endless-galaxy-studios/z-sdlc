@@ -107,6 +107,35 @@ class Freeze(AgentJob):
     def test_a_missing_named_file_fails(self):
         self.assertNotEqual(self.run_script("freeze", "no-such.settings.json").returncode, 0)
 
+    def test_knowledge_map_puts_the_shortcut_in_the_workspace(self):
+        self.assertEqual(self.run_script("freeze").returncode, 0)
+        ws = self.root / "ws"
+        ws.mkdir()
+        r = self.run_script("knowledge-map", script=self.checks / "agent_job.sh", env={**self.env, "GITHUB_WORKSPACE": str(ws)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # A workspace without the knowledge files gets no shortcut: the skills' own lookup applies.
+        self.assertFalse((ws / ".factory/knowledge.json").exists())
+        if (self.checks / "knowledge/dispatch.json").is_file():
+            # A checkout with the repository's own knowledge gets what the snapshot has.
+            full = self.root / "ws-full"
+            shutil.copytree(FACTORY.parents[1] / "ops/sdlc/knowledge", full / "ops/sdlc/knowledge", symlinks=True)
+            r = self.run_script("knowledge-map", script=self.checks / "agent_job.sh",
+                                env={**self.env, "GITHUB_WORKSPACE": str(full)})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            installed = json.loads((full / ".factory/knowledge.json").read_text())
+            frozen = json.loads((self.checks / "knowledge/dispatch.json").read_text())
+            self.assertEqual(installed, frozen)
+
+    def test_freezes_the_knowledge_files_and_map(self):
+        # The default branch's knowledge, for the knowledge record after the agent: the list, and the map when there is one.
+        r = self.run_script("freeze")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        base = FACTORY.parents[1] / "ops/sdlc/knowledge"
+        listed = (self.checks / "knowledge/files").read_text().split()
+        self.assertEqual(listed, sorted(str(p.relative_to(base)) for p in base.rglob("*") if p.is_file() and not p.is_symlink())
+                         if base.is_dir() else [])
+        self.assertEqual((self.checks / "knowledge/agent-context-map.yaml").is_file(), (base / "agent-context-map.yaml").is_file())
+
 
 @NEEDS_JQ
 class Mcp(AgentJob):
@@ -205,6 +234,10 @@ class IssueContext(AgentJob):
             {"id": 13, "user": {"login": "app[bot]", "id": 5, "type": "Bot"}, "author_association": "NONE",
              "created_at": "2026-10-12T02:00:00Z", "body": "the factory"}],
         "repos/o/r/collaborators/cd/permission": {"permission": "admin"},
+        # What the handler's ledger reader (reply_state.py claimed) reads on every start: the issue and its open PRs.
+        "repos/o/r/issues/7": {"number": 7, "state": "open", "body": "", "labels": [{"name": "factory:triage"}],
+                               "pull_request": None, "user": CD},
+        "repos/o/r/pulls": [],
     }
     COMMENTS = [
         {"id": 11, "author": "cd", "cd": True, "created_at": "2026-10-12T00:00:00Z", "body": "a reply"},
@@ -243,14 +276,15 @@ class IssueContext(AgentJob):
             "issue": {"number": 7, "title": "A title", "body": "Body with <!-- a marker --> and @someone",
                       "author": "cd", "labels": ["factory:triage", "bug"], "state": "OPEN",
                       "url": "https://github.com/o/r/issues/7"},
-            "comments": self.COMMENTS})
-        self.assertEqual(list(self.context()), ["repo", "base", "issue", "comments"])
+            "comments": self.COMMENTS, "questions": None, "answers": []})
+        self.assertEqual(list(self.context()), ["repo", "base", "issue", "comments", "questions", "answers"])
         self.assertEqual(json.loads((self.temp / "issue.json").read_text()), self.ISSUE)
 
     def test_with_a_deliverable(self):
         r = self.run_script("issue-context", "abc123", "D12a")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(list(self.context()), ["repo", "base", "deliverable", "issue", "comments"])
+        self.assertEqual(list(self.context()),
+                         ["repo", "base", "deliverable", "issue", "comments", "questions", "answers"])
         self.assertEqual(self.context()["deliverable"], "D12a")
 
     def test_issue_comments(self):
@@ -258,26 +292,122 @@ class IssueContext(AgentJob):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout), self.COMMENTS)
 
+    def test_the_waiting_question_and_cds_picks(self):
+        # The App's question (by its user ID, which the agent's copy of the comments leaves out), then CD's pick.
+        sys.path.insert(0, str(FACTORY))
+        import markers
+        app = {"login": APP["login"] + "[bot]", "id": APP["user_id"], "type": "Bot"}
+        line = markers.marker("questions", {"v": 1, "stage": "plan", "questions": [
+            {"id": "q1", "found": "", "ask": "Which?", "options": [
+                {"code": "1a", "label": "CSV", "consequence": "Simple.", "recommended": True},
+                {"code": "1b", "label": "JSON", "consequence": "Nested."}]}]})
+        api = dict(self.API, **{"repos/o/r/issues/7/comments": self.API["repos/o/r/issues/7/comments"] + [
+            {"id": 14, "user": app, "created_at": "2026-10-12T03:00:00Z",
+             "body": f"<!-- factory-stage: plan -->\n{line}\n**Planning stopped for your input.**"},
+            {"id": 15, "user": self.CD, "created_at": "2026-10-12T04:00:00Z", "body": "1b, nested please"},
+            {"id": 16, "user": {"login": "x", "id": 9, "type": "User"}, "created_at": "2026-10-12T05:00:00Z",
+             "body": "1a"}]})
+        self.api.write_text(json.dumps(api))
+        r = self.run_script("issue-context", "abc123")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        context = self.context()
+        self.assertEqual((context["questions"]["comment"], context["questions"]["stage"]), (14, "plan"))
+        self.assertEqual(context["answers"], [{"reply": 15, "question": "q1", "option": "1b", "label": "JSON",
+                                               "text": "nested please"}])
+        self.assertNotIn("user", context["comments"][0])
+        # Triage's context reads the same file.
+        (self.temp / "asked.json").unlink(missing_ok=True)
+        r = self.run_script("issue-comments", str(self.temp / "asked.json"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads((self.temp / "asked.json").read_text())["answers"], context["answers"])
+
+    def test_a_restart_reads_the_handlers_claim(self):
+        # The stage the reply handler restarted for CD's continue (REPLY_CLAIM): CD asked back on the issue ("1b? what
+        # would that cost"), then answered "1a, go ahead" on the code PR, which the claim took. The context carries the
+        # claimed reply, and this stop's picks are its alone.
+        sys.path.insert(0, str(FACTORY))
+        import markers
+        app = {"login": APP["login"] + "[bot]", "id": APP["user_id"], "type": "Bot"}
+        line = markers.marker("questions", {"v": 1, "stage": "plan", "questions": [
+            {"id": "q1", "found": "", "ask": "Which?", "options": [
+                {"code": "1a", "label": "CSV", "consequence": "Simple.", "recommended": True},
+                {"code": "1b", "label": "JSON", "consequence": "Nested."}]}]})
+        claim = markers.marker("replies", {"v": 1, "from": "2026-10-12T00:00:00Z", "action": "continue",
+                                           "replies": {"comment": [21]}})
+        issue_thread = self.API["repos/o/r/issues/7/comments"] + [
+            {"id": 14, "user": app, "created_at": "2026-10-12T03:00:00Z",
+             "body": f"<!-- factory-stage: plan -->\n{line}\n**Planning stopped for your input.**"},
+            {"id": 15, "user": self.CD, "created_at": "2026-10-12T04:00:00Z", "body": "1b? what would that cost"}]
+        api = dict(self.API, **{
+            "repos/o/r/issues/7/comments": issue_thread,
+            # The issue's open PR and its thread, which the ledger reader reads too.
+            "repos/o/r/pulls": [{"number": 40, "head": {"ref": "factory/7-impl", "sha": "c" * 40,
+                                                        "repo": {"full_name": "o/r"}},
+                                 "draft": True, "labels": [], "user": {"id": APP["user_id"]}}],
+            "repos/o/r/issues/40/comments": [
+                {"id": 21, "user": self.CD, "created_at": "2026-10-12T05:00:00Z", "body": "1a, go ahead"},
+                {"id": 22, "user": app, "created_at": "2026-10-12T05:01:00Z", "body": f"{claim}\nContinuing."}],
+            "repos/o/r/pulls/40/reviews": [], "repos/o/r/pulls/40/comments": []})
+        self.api.write_text(json.dumps(api))
+        self.env["REPLY_CLAIM"] = "22"
+        r = self.run_script("issue-context", "abc123")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        context = self.context()
+        self.assertEqual([(c["id"], c["on"], c["body"]) for c in context["claimed"]], [(21, 40, "1a, go ahead")])
+        self.assertEqual(context["answers"], [{"reply": 21, "question": "q1", "option": "1a", "label": "CSV",
+                                               "text": "go ahead"}])
+        # Triage's reads the same file.
+        r = self.run_script("issue-comments", str(self.temp / "asked.json"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads((self.temp / "asked.json").read_text())["claimed"], context["claimed"])
+        # A claim that can't be read writes no context: the stage never starts on part of an answer.
+        (self.workspace / ".factory/issue-context.json").unlink()
+        self.env["REPLY_CLAIM"] = "99"
+        r = self.run_script("issue-context", "abc123")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("claim 99", r.stderr)
+        self.assertFalse((self.workspace / ".factory/issue-context.json").exists())
+
     @unittest.skipUnless(shutil.which("jq"), "needs jq")
     def test_triage_takes_the_same_comments(self):
         import re
         import yaml
         step = [s for s in yaml.safe_load((FACTORY.parent / "workflows" / "factory-triage.yml").read_text())
                 ["jobs"]["triage"]["steps"] if s.get("name") == "Fetch issue context"][0]["run"]
-        self.assertIn('.github/factory/agent_job.sh issue-comments > "$RUNNER_TEMP/issue-comments.json"', step)
-        program = re.search(r"--slurpfile c \"\$RUNNER_TEMP/issue-comments.json\" '(.*?)' >", step, re.S).group(1)
+        self.assertIn('.github/factory/agent_job.sh issue-comments "$RUNNER_TEMP/asked.json" > '
+                      '"$RUNNER_TEMP/issue-comments.json"', step)
+        program = re.search(r"--slurpfile a \"\$RUNNER_TEMP/asked.json\" '(.*?)' >", step, re.S).group(1)
+        self.assertIn("--json number,title,labels,body", step)
         (self.temp / "issue.json").write_text(json.dumps(self.ISSUE))
-        (self.temp / "open.json").write_text(json.dumps([{"number": 7, "title": "A title", "labels": []},
-                                                         {"number": 8, "title": "Other", "labels": [{"name": "bug"}]}]))
+        (self.temp / "open.json").write_text(json.dumps([
+            {"number": 7, "title": "A title", "labels": [], "body": "this one"},
+            {"number": 8, "title": "Other", "labels": [{"name": "bug"}], "body": "é" * 601},
+            {"number": 9, "title": "Empty", "labels": [], "body": None}]))
         (self.temp / "issue-comments.json").write_text(json.dumps(self.COMMENTS))
+        (self.temp / "asked.json").write_text(json.dumps({"questions": None, "answers": []}))
         r = subprocess.run(["jq", "-n", "--slurpfile", "i", str(self.temp / "issue.json"), "--slurpfile", "o",
                             str(self.temp / "open.json"), "--slurpfile", "c", str(self.temp / "issue-comments.json"),
+                            "--slurpfile", "a", str(self.temp / "asked.json"),
                             program], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         context = json.loads(r.stdout)
         self.assertEqual(context["comments"], self.COMMENTS)
-        self.assertEqual(context["related_open_issues"], [{"number": 8, "title": "Other", "labels": ["bug"]}])
+        self.assertEqual((context["questions"], context["answers"]), (None, []))
+        # Each other open issue's body too, cut to 600 characters, so triage judges a duplicate on more than its title.
+        self.assertEqual(context["related_open_issues"], [
+            {"number": 8, "title": "Other", "labels": ["bug"], "body": "é" * 600 + "…"},
+            {"number": 9, "title": "Empty", "labels": [], "body": ""}])
         self.assertEqual(context["issue"]["author"], "cd")
+        self.assertNotIn("claimed", context)
+        # A restart for the handler's claim: its replies go with the context.
+        claimed = [{"kind": "comment", "id": 21, "on": 40, "created_at": "2026-10-12T05:00:00Z", "body": "1a",
+                    "author": "cd"}]
+        (self.temp / "asked.json").write_text(json.dumps({"questions": None, "answers": [], "claimed": claimed}))
+        r = subprocess.run(["jq", "-n", "--slurpfile", "i", str(self.temp / "issue.json"), "--slurpfile", "o",
+                            str(self.temp / "open.json"), "--slurpfile", "c", str(self.temp / "issue-comments.json"),
+                            "--slurpfile", "a", str(self.temp / "asked.json"),
+                            program], env=self.env, capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout)["claimed"], claimed)
 
     def test_a_failed_check_writes_no_context(self):
         api = dict(self.API, **{"repos/o/r/collaborators/cd/permission": [1]})
@@ -393,10 +523,16 @@ class Bundle(Repo):
                         i += 1
                         text = text[:-1] + lines[i]
                     args = shlex.split(text)
-                    calls[wf.name] = args[args.index("bundle") + 4:]
+                    calls.setdefault(wf.name, []).append(args[args.index("bundle") + 4:])
         self.assertEqual(sorted(calls), ["factory-implement.yml", "factory-plan.yml", "factory-revise-doc.yml",
                                          "factory-revise.yml"])
-        self.assertEqual(calls["factory-revise.yml"], list(self.REVISE))
+        # revise's three: a resolve publishes only done; a revision that merged first must push its merge; any other
+        # revision may come back with no commit.
+        self.assertEqual(calls["factory-revise.yml"], [["done"], ["done", "escalated", "awaiting-approval"],
+                                                       list(self.REVISE)])
+        # revise-doc's two: a resolve publishes only a document ready for approval again; a revision either way.
+        self.assertEqual(calls["factory-revise-doc.yml"], [["awaiting-approval"], ["awaiting-approval", "escalated"]])
+        calls = {wf: c[-1] for wf, c in calls.items()}
         self.assertEqual(calls["factory-implement.yml"], ["done", "escalated", "unfinished", "awaiting-approval"])
         self.assertEqual([wf for wf, statuses in calls.items() if any(s.endswith("?") for s in statuses)],
                          ["factory-revise.yml"])
@@ -527,7 +663,8 @@ class Quiesce(Repo):
 
 @NEEDS_JQ
 class ReviseContext(AgentJob):
-    """CD's review since the last revision, collected through a fake gh (test_revise_gate's)."""
+    """The requests the gate gave by ID, read again with their bodies (reply_state.py requests), through a fake gh
+    (test_revise_gate's)."""
     # The jq program revise and revise-doc ran inline before agent_job.sh (revise-doc's adds the document).
     OLD = """{pr: ($pr | tonumber), issue: ($issue | tonumber), branch: $branch, base: $base, merge_base: $merge_base,
               revision: ($revision | tonumber), limit: ($limit | tonumber), body: $body, requests: $requests[0]}"""
@@ -549,26 +686,33 @@ class ReviseContext(AgentJob):
         self.env.update(PATH=f"{bin_dir}:{self.env['PATH']}", FAKE_GH_LOG=str(self.root / "gh.log"),
                         FAKE_GH_FIXTURE=str(self.fixture), GITHUB_REPOSITORY="o/r", GITHUB_WORKSPACE=str(self.workspace),
                         PR="5", ISSUE_NUMBER="7", BRANCH="factory/7-impl", BASE="b" * 40, REVISION="2",
-                        REVISION_LIMIT="3")
-        cd = {"login": "cd", "type": "User"}
+                        REVISION_LIMIT="3", REQUESTS="review:21,inline:31,comment:13")
+        cd = {"login": "cd", "type": "User", "id": 42}
         app = {"login": APP["login"], "type": "Bot", "id": APP["user_id"]}
+        pr = {"number": 5, "state": "open", "body": "The PR's description.", "draft": True, "labels": [], "user": app,
+              "head": {"ref": "factory/7-impl", "sha": "b" * 40, "repo": {"full_name": "o/r"}}}
         self.data = {
-            "repos/o/r/pulls/5": {"body": "The PR's description."},
+            "repos/o/r/pulls/5": pr,
+            "repos/o/r/pulls": [pr],
+            "repos/o/r/issues/5": {"number": 5, "state": "open", "body": "", "labels": [], "pull_request": {},
+                                   "user": app},
+            "repos/o/r/issues/7": {"number": 7, "state": "open", "body": "", "labels": [{"name": "factory:gate"}],
+                                   "user": cd},
+            "repos/o/r/issues/7/comments": [],
             "repos/o/r/issues/5/comments": [
-                {"user": app, "created_at": "2026-10-10T00:00:00Z", "body": "<!-- factory-revise: 1 -->\nRevised."},
-                {"user": cd, "author_association": "OWNER", "created_at": "2026-10-09T00:00:00Z", "body": "before it"},
-                {"user": cd, "author_association": "OWNER", "created_at": "2026-10-11T03:00:00Z", "body": "a comment"},
-                {"user": {"login": "x", "type": "User"}, "author_association": "NONE", "created_at": "2026-10-11T04:00:00Z",
+                {"id": 11, "user": app, "created_at": "2026-10-10T00:00:00Z", "body": "<!-- factory-revise: 1 -->\nRevised."},
+                {"id": 12, "user": cd, "created_at": "2026-10-09T00:00:00Z", "body": "before it"},
+                {"id": 13, "user": cd, "created_at": "2026-10-11T03:00:00Z", "body": "a comment"},
+                {"id": 14, "user": {"login": "x", "type": "User", "id": 9}, "created_at": "2026-10-11T04:00:00Z",
                  "body": "a stranger"},
-                {"user": app, "created_at": "2026-10-11T05:00:00Z", "body": "a bot"}],
+                {"id": 15, "user": app, "created_at": "2026-10-11T05:00:00Z", "body": "a bot"}],
             "repos/o/r/pulls/5/reviews": [
-                {"user": cd, "author_association": "OWNER", "submitted_at": "2026-10-11T01:00:00Z",
-                 "state": "CHANGES_REQUESTED", "body": "a review"},
-                {"user": cd, "author_association": "OWNER", "submitted_at": "2026-10-11T02:00:00Z",
-                 "state": "COMMENTED", "body": ""}],
+                {"id": 21, "user": cd, "submitted_at": "2026-10-11T01:00:00Z", "state": "CHANGES_REQUESTED",
+                 "body": "a review"},
+                {"id": 22, "user": cd, "submitted_at": "2026-10-11T02:00:00Z", "state": "COMMENTED", "body": ""}],
             "repos/o/r/pulls/5/comments": [
-                {"user": cd, "author_association": "MEMBER", "created_at": "2026-10-11T02:30:00Z", "path": "api/a.py",
-                 "line": None, "original_line": 4, "body": "inline"}],
+                {"id": 31, "pull_request_review_id": 22, "user": cd, "created_at": "2026-10-11T02:30:00Z",
+                 "path": "api/a.py", "line": None, "original_line": 4, "body": "inline"}],
             # people.py's check: cd can push; x isn't a collaborator (a 404).
             "repos/o/r/collaborators/cd/permission": {"permission": "admin"},
         }
@@ -583,36 +727,90 @@ class ReviseContext(AgentJob):
                 "--rawfile", "body", str(self.temp / "body.md"), "--slurpfile", "requests", str(self.temp / "requests.json")]
         return subprocess.run(["jq", *args, program], check=True, capture_output=True, text=True).stdout
 
-    def test_maintainers_since_the_last_revision_oldest_first(self):
+    def test_the_gates_requests_by_id_oldest_first(self):
         r = self.run_context()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         context = json.loads((self.workspace / ".factory/revise-context.json").read_text())
-        self.assertEqual([(q["kind"], q["body"]) for q in context["requests"]],
-                         [("review", "a review"), ("inline", "inline"), ("comment", "a comment")])
+        self.assertEqual([(q["kind"], q["id"], q["body"]) for q in context["requests"]],
+                         [("review", 21, "a review"), ("inline", 31, "inline"), ("comment", 13, "a comment")])
         self.assertEqual(context["requests"][1]["line"], 4)
+        self.assertEqual(context["requests"][0]["state"], "CHANGES_REQUESTED")
         self.assertEqual(context["body"], "The PR's description.\n")
-        self.assertEqual(self.lines("summary"), ["Requests since the last revision: 3"])
+        self.assertEqual(self.lines("summary"), ["Requests this revision answers: 3"])
+
+    def test_a_kept_request_comes_with_the_revision_that_kept_it(self):
+        # CD never says a thing twice (CD, 2026-12-15): a revision that ran out of time kept comment 13 for this one
+        # (a stopped ledger line, with the PR head it started from). The context marks it kept, and carries where that
+        # revision started (step 5 reviews its changes with this one's) and what it said, without its markers.
+        line = ('<!-- factory-replies: {"v":1,"from":"2026-10-11T00:00:00Z","action":"stopped",'
+                '"replies":{"comment":[13]},"run":77,"done":true,"base":"' + "d" * 40 + '"} -->')
+        self.data["repos/o/r/issues/5/comments"].append(
+            {"id": 17, "user": {"login": APP["login"], "type": "Bot", "id": APP["user_id"]},
+             "created_at": "2026-10-11T03:30:00Z", "body": "<!-- factory-revise: 2 -->\n" + line
+             + "\n\n**Revision 2 of 3:** ran out of time.\n\n1. **a comment**: Done. Renamed it."})
+        r = self.run_context()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        context = json.loads((self.workspace / ".factory/revise-context.json").read_text())
+        self.assertEqual([(q["id"], q.get("kept")) for q in context["requests"]], [(21, None), (31, None), (13, True)])
+        self.assertEqual(context["kept_from"], [{"base": "d" * 40, "answer": "**Revision 2 of 3:** ran out of time."
+                                                                            "\n\n1. **a comment**: Done. Renamed it."}])
+        # None kept: no kept_from at all.
+        self.data["repos/o/r/issues/5/comments"].pop()
+        self.run_context()
+        self.assertNotIn("kept_from", json.loads((self.workspace / ".factory/revise-context.json").read_text()))
+
+    def test_each_revision_is_told_what_kept_means(self):
+        # A code revision reads it in sdlc-revise; a document revision runs a planning skill, so its prompt says it.
+        root = pathlib.Path(__file__).resolve().parents[3]
+        skill = root / ".claude/skills/sdlc-revise/SKILL.md"
+        if skill.exists():  # a project that installed the bundle has its skills; a bare tree has none
+            self.assertIn("`kept_from` lists each such revision", skill.read_text())
+        self.assertIn("kept_from in $ctx lists each", (root / ".github/workflows/factory-revise-doc.yml").read_text())
+
+    def test_the_body_leaves_out_the_briefs_copy(self):
+        # The walkthrough's machine-readable copy (implement_guard.py's factory-brief) is the app's: the revision reads
+        # the prose, which says the same. A body CD edited on the web may end its lines with a carriage return.
+        copy = '<!-- factory-brief: {"v":1,"head":"' + "c" * 40 + '","brief":{"summary":"x"}} -->'
+        for eol in ("\n", "\r\n"):
+            with self.subTest(eol=repr(eol)):
+                self.data["repos/o/r/pulls/5"]["body"] = eol.join(["The summary.", "", "</details>", "", copy, "",
+                                                                  "<sub>footer</sub>"])
+                r = self.run_context()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                context = json.loads((self.workspace / ".factory/revise-context.json").read_text())
+                self.assertNotIn("factory-brief", context["body"])
+                # (The fake gh's text pipes turn a carriage return and newline into a newline.)
+                self.assertEqual(context["body"].replace("\r", ""),
+                                 "\n".join(["The summary.", "", "</details>", "", "", "<sub>footer</sub>"]) + "\n")
+
+    def test_only_the_gates_ids(self):
+        # A comment posted after the gate read the requests (13 here) isn't this revision's: it stays pending.
+        self.env["REQUESTS"] = "review:21"
+        self.assertEqual(self.run_context().returncode, 0)
+        context = json.loads((self.workspace / ".factory/revise-context.json").read_text())
+        self.assertEqual([q["id"] for q in context["requests"]], [21])
 
     def test_a_private_member_is_cd(self):
         # The workflow token reads a private organization member's comments as CONTRIBUTOR (the 2026-12-13 drop):
         # who counts is the permission check's.
         member = {"login": "pm", "type": "User", "id": 77}
         self.data["repos/o/r/issues/5/comments"].append(
-            {"user": member, "author_association": "CONTRIBUTOR", "created_at": "2026-10-11T06:00:00Z", "body": "private"})
+            {"id": 16, "user": member, "created_at": "2026-10-11T06:00:00Z", "body": "private"})
         self.data["repos/o/r/collaborators/pm/permission"] = {"permission": "write"}
+        self.env["REQUESTS"] += ",comment:16"
         r = self.run_context()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         context = json.loads((self.workspace / ".factory/revise-context.json").read_text())
         self.assertEqual([q["body"] for q in context["requests"]], ["a review", "inline", "a comment", "private"])
-        self.assertEqual(context["requests"][3], {"kind": "comment", "author": "pm", "created_at": "2026-10-11T06:00:00Z",
-                                                  "body": "private"})
+        self.assertEqual(context["requests"][3], {"kind": "comment", "id": 16, "author": "pm",
+                                                  "created_at": "2026-10-11T06:00:00Z", "body": "private"})
 
     def test_a_failed_permission_check_fails_rather_than_drop(self):
         # An answer jq can't read: the fake gh fails on that call alone, as an API error would (not a 404).
         self.data["repos/o/r/collaborators/cd/permission"] = [1]
         r = self.run_context()
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("::error::people.py: the permission check for cd failed", r.stderr)
+        self.assertIn("the permission check for cd failed", r.stderr)
         self.assertFalse((self.workspace / ".factory/revise-context.json").exists())
 
     def test_same_bytes_as_the_inline_versions(self):
@@ -644,14 +842,15 @@ class ReviseContext(AgentJob):
         self.assertNotIn("plan", context)
         self.assertNotIn("gate", context)
 
-    def test_nothing_new_is_refused(self):
-        self.data["repos/o/r/issues/5/comments"].append(
-            {"user": {"type": "Bot", "id": APP["user_id"]}, "created_at": "2026-10-12T00:00:00Z",
-             "body": "<!-- factory-revise: 2 -->\nRevised again."})
-        r = self.run_context()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("::error::no review comments since the last revision", r.stdout)
-        self.assertFalse((self.workspace / ".factory/revise-context.json").exists())
+    def test_no_requests_is_refused(self):
+        for requests, why in (("", "the gate gave this revision no requests"),
+                              ("comment:99", "none of the gate's requests can be read")):
+            with self.subTest(requests=requests):
+                self.env["REQUESTS"] = requests
+                r = self.run_context()
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"::error::{why}", r.stdout)
+                self.assertFalse((self.workspace / ".factory/revise-context.json").exists())
 
 
 @NEEDS_JQ
@@ -692,6 +891,42 @@ class Metrics(AgentJob):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         record = json.loads((self.temp / "metrics/metrics.json").read_text())
         self.assertEqual((record.get("stage"), record.get("issue")), ("revise", 7))
+        self.assertIsNone(record["knowledge"])
+
+
+@unittest.skipUnless(os.access("/usr/local/bin/python3", os.X_OK) and shutil.which("jq"),
+                     "needs the job image's /usr/local/bin/python3, and jq")
+class Knowledge(AgentJob):
+    """freeze, then knowledge after the agent, then metrics: the record from the execution file, as the job runs them."""
+
+    def test_the_record_and_its_numbers(self):
+        self.assertEqual(self.run_script("freeze").returncode, 0)
+        files = [f for f in (self.checks / "knowledge/files").read_text().split() if f != "agent-context-map.yaml"]
+        if not files:
+            self.skipTest("no knowledge files in this project")
+        (self.temp / "agent-start").write_text("")
+        ws = "/__w/repo/repo"
+        exec_file = self.root / "exec.json"
+        exec_file.write_text(json.dumps([
+            {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_use", "id": "A1", "name": "Agent", "input": {"subagent_type": "sdet", "prompt": "p"}}]}},
+            {"type": "assistant", "parent_tool_use_id": "A1", "subagent_type": "sdet", "message": {"content": [
+                {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": f"{ws}/ops/sdlc/knowledge/{files[0]}"}}]}},
+            {"type": "user", "parent_tool_use_id": "A1", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "r1", "content": "text"}]}}]))
+        env = {**self.env, "EXEC": str(exec_file), "GITHUB_WORKSPACE": ws}
+        r = self.run_script("knowledge", script=self.checks / "agent_job.sh", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        record = json.loads((self.temp / "knowledge.json").read_text())
+        self.assertEqual((record["source"], record["agents"]),
+                         ("execution", [{"type": "sdet", "runs": 1, "map": 0, "named": [], "opened": {files[0]: 1}}]))
+        self.assertEqual(self.lines("output"), ["record=" + json.dumps(record, separators=(",", ":"))])
+        self.assertEqual(self.lines("summary"), ["Knowledge record (execution): 1 subagent runs of 1 types"])
+        r = self.run_script("metrics", "revise", script=self.checks / "agent_job.sh",
+                            env={**self.env, "ISSUE_NUMBER": "7", "WORKFLOW": "factory-revise"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        numbers = json.loads((self.temp / "metrics/metrics.json").read_text())["knowledge"]
+        self.assertEqual((numbers["agents"], numbers["runs"]), (1, 1))
 
 
 class Services(AgentJob):

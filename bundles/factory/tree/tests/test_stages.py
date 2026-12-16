@@ -57,7 +57,10 @@ class Registry(unittest.TestCase):
                       "factory-gate-request: PR #12", "factory-release-pr: PR #12", "factory-triage #1a"):
             with self.subTest(title=title):
                 self.assertIsNone(stages.match_title(title))
-        self.assertEqual(stages.match_title("factory-revise-doc: PR #7"), ("factory-revise-doc.yml", "pr", 7))
+        self.assertEqual(stages.match_title("factory-revise-doc: PR #7 claim-none"), ("factory-revise-doc.yml", "pr", 7))
+        self.assertEqual(stages.match_title("factory-revise: PR #7 claim-901"), ("factory-revise.yml", "pr", 7))
+        # A title from before the claim word (2026-12-15) is no revise run's now.
+        self.assertIsNone(stages.match_title("factory-revise: PR #7"))
 
 
 class Resume(unittest.TestCase):
@@ -125,7 +128,12 @@ class RestartStep(unittest.TestCase):
     """Resume's restart, run as GitHub runs the rendered step, with gh replaced: what it dispatches for each marker,
     and that a refused marker dispatches nothing and changes no label."""
 
-    def run_step(self, marker):
+    def script(self):
+        import yaml
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "factory-resume.yml").read_text())
+        return [s for s in workflow["jobs"]["resume"]["steps"] if s.get("id") == "restart"][0]["run"]
+
+    def run_step(self, marker, recheck="go", waiting="true", recheck_again=""):
         import yaml
         workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "factory-resume.yml").read_text())
         script = [s for s in workflow["jobs"]["resume"]["steps"] if s.get("id") == "restart"][0]["run"]
@@ -134,39 +142,111 @@ class RestartStep(unittest.TestCase):
             (d / "gh").write_text(
                 "#!/bin/bash\n"
                 'case "$1 $2" in\n'
-                '  "issue view") echo true ;;\n'
-                f'  "api repos/acme/widget/issues/7/comments") printf "%s\\n" "$MARKER" ;;\n'
-                f'  "issue edit"|"workflow run") echo "$*" >> {d}/calls ;;\n'
+                '  "issue view") echo "${WAITING:-true}" ;;\n'
+                # The marker's comment ID, its stage and its inputs, as the step's jq prints them.
+                f'  "api repos/acme/widget/issues/7/comments") if [ -n "$MARKER" ]; then printf "500\\t%s\\n" "$MARKER"; fi ;;\n'
+                f'  "issue edit"|"workflow run"|"issue comment") echo "$*" >> {d}/calls ;;\n'
                 "esac\n")
             (d / "gh").chmod(0o755)
+            # The claim's recheck (reply_act.py, which reads GitHub) answers as the case says; every other script runs.
+            (d / "python3").write_text(
+                "#!/bin/bash\n"
+                'if [ "$2" = .github/factory/reply_act.py ] && [ "$3" = recheck ]; then\n'
+                f'  echo "GH_TOKEN=$GH_TOKEN APP_TOKEN=$APP_TOKEN" > {d}/recheck-env\n'
+                f'  if [ -e {d}/rechecked ] && [ -n "$RECHECK_AGAIN" ]; then printf "%s\\n" "$RECHECK_AGAIN"; exit 0; fi\n'
+                f'  touch {d}/rechecked; printf "%s\\n" "$RECHECK"; exit 0\n'
+                'fi\n'
+                f'exec {sys.executable} "$@"\n')
+            (d / "python3").chmod(0o755)
             for name in ("out", "calls"):
                 (d / name).write_text("")
             env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(d / "out"),
                    "GITHUB_STEP_SUMMARY": os.devnull, "RUNNER_TEMP": tmp, "GH_REPO": "acme/widget",
                    "ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main", "GH_TOKEN": "t", "DISPATCH_TOKEN": "d",
-                   "MARKER": marker}
+                   "MARKER": marker, "CLAIM": "901", "RUN_ID": "66", "RUN_URL": "https://run", "RECHECK": recheck,
+                   "WAITING": waiting, "RECHECK_AGAIN": recheck_again}
             r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], env=env, cwd=ROOT,
                                capture_output=True, text=True)
             calls = (d / "calls").read_text().splitlines()
+            self.recheck_env = (d / "recheck-env").read_text().strip() if (d / "recheck-env").exists() else None
             return r, calls
 
+    def test_the_recheck_hands_a_claim_back_as_the_app(self):
+        # Its hand-back (a release marker) is the App's (APP_TOKEN), or the ledger never reads it; its reads of the
+        # repository's runs are the job's (GH_TOKEN). bash assigns a prefix left to right, so the order matters.
+        r, _ = self.run_step("implement\t pr=45", "skip\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.recheck_env, "GH_TOKEN=d APP_TOKEN=t")
+
     def test_what_each_marker_dispatches(self):
+        # Each with the claim, whose replies the restarted stage reads as CD's answer (agent_job.sh issue-context).
         cases = {
             "triage\t from=plan": ["issue edit 7 --add-label factory:triage --remove-label factory:needs-input",
-                                   "workflow run factory-triage.yml --ref main -f issue_number=7"],
+                                   "workflow run factory-triage.yml --ref main -f issue_number=7 -f claim=901"],
             f"execute\t plan={PLAN} pr=34": [
                 "issue edit 7 --add-label factory:ready-for-dispatch --remove-label factory:needs-input",
-                f"workflow run factory-implement.yml --ref main -f issue_number=7 -f plan={PLAN} -f continue_pr=34"],
+                f"workflow run factory-implement.yml --ref main -f issue_number=7 -f claim=901 -f plan={PLAN} "
+                "-f continue_pr=34"],
             "implement\t pr=45": [
                 "issue edit 7 --add-label factory:ready-for-dispatch --remove-label factory:needs-input",
-                "workflow run factory-implement.yml --ref main -f issue_number=7 -f continue_pr=45"],
+                "workflow run factory-implement.yml --ref main -f issue_number=7 -f claim=901 -f continue_pr=45"],
             "reproduce\t": ["issue edit 7 --add-label factory:ready-to-plan --remove-label factory:needs-input",
-                            "workflow run factory-implement.yml --ref main -f issue_number=7 -f reproduce=true"],
+                            "workflow run factory-implement.yml --ref main -f issue_number=7 -f claim=901 "
+                            "-f reproduce=true"],
         }
         for marker, want in cases.items():
             with self.subTest(marker=marker):
                 r, calls = self.run_step(marker)
                 self.assertEqual((r.returncode, calls), (0, want), r.stderr)
+
+    def test_a_restart_that_already_ran_isnt_run_again(self):
+        # No work is done twice (CD, 2026-12-15): the claim's recheck says skip, and the step says why and starts nothing.
+        r, calls = self.run_step("implement\t pr=45", "skip\nNot started again: `factory-implement.yml` already started.")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, ["issue comment 7 --body Not started again: `factory-implement.yml` already started. "
+                                 "<sub>factory resume · [run](https://run)</sub>"])
+        # A stage run working: the recheck handed the reply back and said so itself; the step adds nothing.
+        r, calls = self.run_step("implement\t pr=45", "skip\n")
+        self.assertEqual((r.returncode, calls), (0, []), r.stderr)
+
+    def test_a_newer_question_than_the_one_checked_isnt_answered(self):
+        # The recheck checked question 499; the newest marker, asked since, is 500: CD's answer isn't taken for it.
+        r, calls = self.run_step("implement\t pr=45", "go\nfactory-implement.yml\n499")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("issue comment 7 --body Not restarted: the factory asked a newer question"))
+        # The recheck read again names the question (reply_act.py question_note) when it can.
+        r, calls = self.run_step("implement\t pr=45", "go\nfactory-implement.yml\n499",
+                                 recheck_again="skip\nNot restarted: the factory asked a newer question since your reply."
+                                               "\n1. Which cache? (`1a` Redis)")
+        # The second recheck may hand the reply back too: as the App, like the first.
+        self.assertEqual(self.recheck_env, "GH_TOKEN=d APP_TOKEN=t")
+        # (The fake logs a call per line: the note's two lines are two.)
+        self.assertEqual("\n".join(calls), "issue comment 7 --body Not restarted: the factory asked a newer question "
+                                           "since your reply.\n1. Which cache? (`1a` Redis) <sub>factory resume · "
+                                           "[run](https://run)</sub>")
+        # The question it checked restarts as before.
+        r, calls = self.run_step("implement\t pr=45", "go\nfactory-implement.yml\n500")
+        self.assertEqual((r.returncode, calls[-1]),
+                         (0, "workflow run factory-implement.yml --ref main -f issue_number=7 -f claim=901 "
+                             "-f continue_pr=45"))
+
+    def test_an_issue_no_longer_waiting_says_so(self):
+        # Another start moved it on since CD's reply: the issue says nothing restarted, not just the run's summary.
+        r, calls = self.run_step("implement\t pr=45", waiting="false")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("issue comment 7 --body Not restarted: this issue isn't waiting"))
+        # Its stage reads CD's answer in the issue's thread whatever restarts it: nothing to say again.
+        self.assertNotIn("again", calls[0])
+        # Open and moved on, the recheck says what waits now (a newer question, or what going on would start), and never
+        # hands the reply back there: what moved it on started any run working on it, which reads the answer.
+        self.assertIn('"$CLAIM" --no-hand-back', self.script())
+        r, calls = self.run_step("implement\t pr=45", "skip\nNot started: your reply was to answer the factory's "
+                                 "question and restart implement, and this issue has moved on since.", waiting="false")
+        self.assertEqual(calls, ["issue comment 7 --body Not started: your reply was to answer the factory's question "
+                                 "and restart implement, and this issue has moved on since. <sub>factory resume · "
+                                 "[run](https://run)</sub>"])
 
     def test_a_refused_marker_touches_nothing(self):
         for marker, message in (("", "#7: no factory-stage marker"), ("execute\t pr=3", "#7: the execute marker names no plan"),
@@ -175,6 +255,35 @@ class RestartStep(unittest.TestCase):
                 r, calls = self.run_step(marker)
                 self.assertEqual((r.returncode, calls), (1, []))
                 self.assertIn(f"::error::{message}", r.stdout)
+
+
+class ClaimReachesTheStage(unittest.TestCase):
+    """The reply handler's claim goes with a restart (resume, release) to the stage, which reads its replies as CD's
+    answer, on the issue or a PR (process/factory.md D1 rule 7)."""
+
+    def flow(self, name):
+        import yaml
+        return yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+
+    def test_each_restartable_stage_takes_the_claim(self):
+        for name in ("factory-triage.yml", "factory-plan.yml", "factory-implement.yml"):
+            with self.subTest(workflow=name):
+                flow = self.flow(name)
+                self.assertEqual(flow[True]["workflow_dispatch"]["inputs"]["claim"]["default"], "")
+                self.assertEqual(flow["env"]["REPLY_CLAIM"], "${{ inputs.claim }}")
+        # A fresh plan run (no saved session) is told how to read it, as a resumed one is.
+        plan = [s for s in self.flow("factory-plan.yml")["jobs"]["plan"]["steps"] if "FACTORY_PROMPT<<" in s.get("run", "")]
+        self.assertIn('if [ -n "${REPLY_CLAIM:-}" ]; then', plan[0]["run"])
+        self.assertIn('"$prompt" "$claimed" "$data"', plan[0]["run"])
+        # Reproduce reads a PR's replies too (reviews and inline comments need pull-requests: read).
+        self.assertEqual(self.flow("factory-implement.yml")["jobs"]["reproduce"]["permissions"]["pull-requests"],
+                         "read")
+
+    def test_release_passes_its_claim(self):
+        run = [s for s in self.flow("factory-release.yml")["jobs"]["release"]["steps"] if "gh workflow run" in s.get("run", "")]
+        text = run[0]["run"]
+        self.assertLess(text.index('if [ -n "$CLAIM" ]; then extra+=(-f claim="$CLAIM"); fi'),
+                        text.index('gh workflow run "$workflow"'))
 
 
 class Metrics(unittest.TestCase):
