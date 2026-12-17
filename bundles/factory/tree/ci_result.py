@@ -321,9 +321,9 @@ class GitHub:
         if not m:
             return out
         job = gh(["api", f"repos/{self.repo}/actions/jobs/{m.group(2)}", "--jq",
-                  "{name, conclusion, steps: [.steps[]? | select(.conclusion == \"failure\") | .name]}"])[0]
+                  "{name, conclusion, workflow_name, steps: [.steps[]? | select(.conclusion == \"failure\") | .name]}"])[0]
         out.update({"run": int(m.group(1)), "job": job.get("name"), "step": (job.get("steps") or [None])[0],
-                    "conclusion": job.get("conclusion") or out["conclusion"]})
+                    "conclusion": job.get("conclusion") or out["conclusion"], "workflow": job.get("workflow_name") or ""})
         try:
             log = gh(["run", "view", m.group(1), "--job", m.group(2), "--log-failed", "-R", self.repo], text=True)
             out["log"] = log[-(LOG_TAIL * 4):]
@@ -357,11 +357,21 @@ def look(github, pr_arg, trigger, head_branch, default, run_id, app_id, limit):
     fixes = ci_fixes(pr_comments, app_id)
     failures, infra, also = [], False, False
     if v == "red":
-        by_name = {}
+        by_name, causes = {}, {}
         for r in sorted(runs, key=lambda r: (r.get("started_at") or "", r.get("id") or 0)):
-            if states.get(r.get("name")) == "fail" and r.get("status") == "completed":
+            if r.get("status") != "completed":
+                continue
+            if states.get(r.get("name")) == "fail":
                 by_name[r["name"]] = r
-        failures = [github.failure(r) for r in by_name.values()][:MAX_FAILURES * 2]
+            elif r.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+                causes[r["name"]] = r
+        # The jobs that failed beside a deciding check come first: a project's one required check is often an
+        # aggregate of its other jobs (a ci-ok), whose log says only that another job failed. Never the factory's own
+        # workflows' jobs, and never a job cancelled beside a failure (a matrix's fail-fast), which would read as the
+        # runner's failure.
+        found = [f for f in (github.failure(r) for r in list(causes.values())[:MAX_FAILURES * 2])
+                 if not str(f.get("workflow") or "").startswith("factory-")]
+        failures = (found + [github.failure(r) for r in by_name.values()])[:MAX_FAILURES * 2]
         failures += [{"name": n, "conclusion": "failure"} for n, s in states.items()
                      if s == "fail" and n not in by_name]
         infra = is_infra(failures)

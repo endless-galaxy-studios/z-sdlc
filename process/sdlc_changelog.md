@@ -37,6 +37,38 @@ Each entry contains:
 
 ---
 
+## 2026-12-17: Every agent job freezes verify-gates, and a CI report names the jobs that failed beside an aggregate check (the factory imported from the incubator, 61cf0eb..84abd75)
+
+**Origin:** a scratch trial of the CI watch in the incubator, the first real run after the CI watch and project gates
+merged. It found two faults:
+
+- **The run stopped before its agent:** `install: cannot stat '/__w/_temp/factory-checks/verify-gates'`. A stage
+  runs `agent_job.sh workspace` from the frozen checks (`$CHECKS`), and `freeze` copied every script but the new
+  `verify-gates`, which is neither `*.sh` nor `*.py`. The workspace tests ran the script from the tree, where the file
+  is, so they passed.
+- **The red report showed the wrong log:** a deliberately failing test made the PR's CI red, and the factory's report
+  named only `ci-ok`, the incubator's required aggregate check, with the end of its log (a jq expression that printed
+  `false`). The job that failed, `api image and pytest`, wasn't in the report, so neither CD nor a CI fix could see the
+  failure.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/agent_job.sh`:** `freeze` copies `verify-gates` beside `with-browser`.
+2. **`bundles/factory/tree/tests/test_agent_job.py`:** the freeze test checks that every file `workspace` installs
+   from `$here` is in the frozen copy, so a new one can't miss it again (it fails without the fix).
+3. **`bundles/factory/tree/ci_result.py`:** on red, `look` lists the causes first: every job in the run's workflows
+   that failed, timed out or couldn't start, then the deciding checks that aren't one of those jobs. Jobs in the
+   factory's own workflows (`factory-*`) and cancelled jobs are left out. A failure carries its workflow's name.
+4. **`bundles/factory/tree/tests/test_ci_result.py`:** a failed job beside a failed aggregate check comes first, with
+   its log.
+5. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` 84abd75.
+
+**Rationale:** without the first, every implement, execute and revise run stops at its workspace step. Without the
+second, a red report on a project with an aggregate check, the usual way to require one check of many, shows a log
+that explains nothing. v4.0.0 is cut again with both (CD, 2026-12-17: no project had migrated to it).
+
+---
+
 ## 2026-12-16: A finished code PR is handed over ready once CI passes, CI fixes, and a project's own CI checks in verify (the factory imported from the incubator, 77dd299..61cf0eb) [contract-change]
 
 **Origin:** CD's answers to questions 25 (2026-12-16: "wait for ci. on green, mark ready. on red, triage the failure and

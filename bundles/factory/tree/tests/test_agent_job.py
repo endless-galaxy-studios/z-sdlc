@@ -75,6 +75,14 @@ class Freeze(AgentJob):
         self.assertNotIn("planning-sandbox.settings.json", frozen)
         self.assertEqual(stat.S_IMODE(self.checks.stat().st_mode), 0o700)
         self.assertTrue(os.access(self.checks / "git_guard.sh", os.X_OK))
+        # The scripts the workspace step installs at /opt/factory from the frozen copy (agent_job.sh's $here is
+        # $CHECKS in a stage): a file workspace installs that freeze doesn't copy stops every agent job.
+        for name in ("with-browser", "verify-gates"):
+            self.assertTrue(os.access(self.checks / name, os.X_OK), name)
+        script = (FACTORY / "agent_job.sh").read_text()
+        workspace = script.split("\n  workspace)\n", 1)[1].split("\n    ;;\n", 1)[0]
+        for name in re.findall(r'install -D -m \d+ "\$here/([^"$]+)"', workspace):
+            self.assertTrue((self.checks / name).exists(), f"workspace installs {name}, which freeze doesn't copy")
         # The project's stack profile, at the same path as in the repository: its services list among it, which
         # the sandbox check reads out of the agent's reach.
         profile = self.checks / "profiles" / PROFILE

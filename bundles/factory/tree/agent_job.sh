@@ -192,8 +192,8 @@ case "$cmd" in
       install -d -m 700 "$CHECKS/production"
       install -m 644 "$here/production/config.json" "$CHECKS/production/"
     fi
-    # The browser route's wrapper and smoke probe (D6).
-    install -m 755 "$here/with-browser" "$CHECKS/"
+    # The browser route's wrapper and smoke probe (D6), and the project gates' runner (verify-gates).
+    install -m 755 "$here/with-browser" "$here/verify-gates" "$CHECKS/"
     install -m 644 "$here"/*.mjs "$CHECKS/"
     # The stack profile's scripts, at the same path below $CHECKS.
     stack

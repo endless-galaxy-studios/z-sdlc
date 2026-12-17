@@ -216,8 +216,8 @@ class FakeGitHub:
         return self.is_running
 
     def failure(self, run):
-        return {"name": run["name"], "conclusion": run["conclusion"], "run": 11, "job": "unit", "step": "pytest",
-                "log": getattr(self, "log", "AssertionError")}
+        return {"name": run["name"], "conclusion": run["conclusion"], "run": 11, "job": run["name"], "step": "pytest",
+                "log": getattr(self, "log", "AssertionError"), "workflow": run.get("workflow", "ci")}
 
 
 def failed(conclusion="failure"):
@@ -247,6 +247,20 @@ class Look(unittest.TestCase):
         d = self.look(FakeGitHub(checks=failed(), pr_comments=spent))
         self.assertEqual((d["action"], d["escalate_why"]), ("escalate", "limit"))
         self.assertEqual(self.look(FakeGitHub(checks=failed(), ready=False))["action"], "report")
+
+    def test_the_jobs_that_failed_beside_an_aggregate_check_come_first(self):
+        # The one required check aggregates the others: its log says only that another job failed.
+        checks = failed() + [
+            {"id": 2, "name": "api tests", "status": "completed", "conclusion": "failure", "started_at": "0"},
+            {"id": 3, "name": "web build", "status": "completed", "conclusion": "cancelled", "started_at": "0"},
+            {"id": 4, "name": "advance", "status": "completed", "conclusion": "failure", "started_at": "0",
+             "workflow": "factory-advance"},
+            {"id": 5, "name": "lint", "status": "completed", "conclusion": "success", "started_at": "0"}]
+        d = self.look(FakeGitHub(checks=checks))
+        self.assertEqual([f["name"] for f in d["failures"]], ["api tests", "test"])
+        self.assertIn("api tests", d["report"])
+        # A job cancelled beside a failure isn't read as the runner's failure.
+        self.assertEqual(d["action"], "revise")
 
     def test_not_a_factory_code_pr_or_still_running(self):
         self.assertIsNone(self.look(FakeGitHub(), branch="feature/x")["action"])
