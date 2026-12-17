@@ -41,7 +41,7 @@ A gate is its own section in the plan, between the phases it separates, and its 
 
 - **Runbook:** what CD would do by hand. Exact commands, never "deploy as usual".
 - **Report back:** the values later phases need from the gate: snapshot identities, hashes, timestamps, versions. A later phase cites them as `G1.field`. A gate whose results nothing reads still reports its outcome.
-- **Rollback:** required when the gate changes production. Schema changes are expand-only, so a rollback can redeploy the previous code and keep the schema.
+- **Rollback:** required when the gate changes production. Schema changes are expand-only, so a rollback can redeploy the previous code and keep the schema. A broker that can't roll back (a release-branch project's: `[sdlc-root]/process/factory.md` D4 rule 13) can still run a gate that changes data, when the gate takes a backup (`backup-now`) before that step: the rollback line then says CD restores that backup, which is CD's runbook, never an operation.
 - **`gate-ops` block:** only when the project has an operations catalog (§ Operations Catalog). Otherwise leave it out: the runbook is the gate.
 
 ## Before a Gate: Review, Then Commit

@@ -5,6 +5,7 @@ config, the schema and advisor variables) must match what the workflows did inli
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import stat
@@ -1178,13 +1179,13 @@ class VerifyDotnetNode(Verify):
         r = self.verify("--print")
         self.assertEqual(r.returncode, 0, r.stderr)
         wrap = f"{self.dir}/with-test-services"
-        lines = r.stdout.splitlines()
+        lines = [re.sub(r"--maxWorkers=[12]\b", "--maxWorkers=N", ln) for ln in r.stdout.splitlines()]
         # The note first: an agent's own dotnet commands need -m:1 in the sandbox too.
         self.assertIn("-m:1", lines[0])
         self.assertEqual(lines[1:], [
             f"dotnet: {wrap} bash -c 'cd . && dotnet test --no-restore -c Release -m:1"
             " --filter \"Category!=Nightly&Category!=External\"'",
-            "node: cd src/Web && node_modules/.bin/eslint . && node_modules/.bin/tsc -b && node_modules/.bin/vitest run"
+            "node: cd src/Web && node_modules/.bin/eslint . && node_modules/.bin/tsc -b && node_modules/.bin/vitest run --maxWorkers=N"
             " && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build"])
         probe = self.verify("--print", "probe").stdout
         self.assertIn("dotnet build --no-restore -c Release -m:1", probe)
@@ -1244,8 +1245,9 @@ class VerifyPythonUvNode(Verify):
                       "postgresql+asyncpg://app@127.0.0.1:5432/app_migrations && .venv/bin/alembic upgrade head && "
                       ".venv/bin/alembic downgrade -1 && .venv/bin/alembic upgrade head", lines[3])
         self.assertIn("tests/integration -m \"not slow\"", lines[4])
-        self.assertEqual(lines[5], "node: cd web && node_modules/.bin/eslint . --max-warnings 0 && node_modules/.bin/tsc -b"
-                                   " && node_modules/.bin/vitest run")
+        self.assertEqual(re.sub(r"--maxWorkers=[12]\b", "--maxWorkers=N", lines[5]),
+                         "node: cd web && node_modules/.bin/eslint . --max-warnings 0 && node_modules/.bin/tsc -b"
+                         " && node_modules/.bin/vitest run --maxWorkers=N")
         probe = self.verify("--print", "probe").stdout
         self.assertIn(".venv/bin/alembic current > /dev/null && echo db-ok", probe)
         self.assertIn("node_modules/.bin/tsc --version) && echo probe-ok", probe)

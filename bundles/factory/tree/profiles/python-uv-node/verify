@@ -22,6 +22,23 @@
 # Runs every area asked for, even after one fails, and exits 1 if any did.
 set -uo pipefail
 
+# Vitest's --maxWorkers (process/factory.md § Test workers): at most max_workers, the strict tier's default share
+# (host/setup.sh: STRICT_CPU_QUOTA 400% across STRICT_RUNNERS 3, rounded up), whose limits sit on the runner user's
+# slice, outside this container, where nothing can read them; fewer when the container's own cgroup shows a smaller
+# CPU quota (rounded up) or memory limit (one worker per 1.5 GiB); at least 1. The flag overrides a config's
+# test.maxWorkers; a suite that must run alone sets fileParallelism: false (or singleFork), which still wins.
+max_workers=2
+workers() {
+  local n=$max_workers q p m cg=${VERIFY_CGROUP_DIR:-/sys/fs/cgroup}
+  if [ -r "$cg/cpu.max" ] && read -r q p < "$cg/cpu.max" && [[ $q =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $p -gt 0 ]]; then
+    [ $(( (q + p - 1) / p )) -lt "$n" ] && n=$(( (q + p - 1) / p ))
+  fi
+  m=$(cat "$cg/memory.max" 2> /dev/null || echo max)
+  [[ $m =~ ^[0-9]+$ ]] && [ $(( m / 1610612736 )) -lt "$n" ] && n=$(( m / 1610612736 ))
+  [ "$n" -ge 1 ] || n=1
+  echo "$n"
+}
+
 here=$(cd "$(dirname "$0")" && pwd)
 python_dir=$(sed -n 's/^python=//p' "$here/verify.conf")
 node_dir=$(sed -n 's/^node=//p' "$here/verify.conf")
@@ -61,7 +78,7 @@ commands_for() {
     integration)
       printf 'integration\t%s\n' "$wrap bash -c 'cd $python_dir && if [ -d tests/integration ]; then .venv/bin/pytest -q -p no:cacheprovider tests/integration -m \"not slow\"; else echo \"verify: no tests/integration in $python_dir\"; fi'" ;;
     node)
-      printf 'node\t%s\n' "cd $node_dir && $bin/eslint . --max-warnings 0 && $bin/tsc -b && $bin/vitest run" ;;
+      printf 'node\t%s\n' "cd $node_dir && $bin/eslint . --max-warnings 0 && $bin/tsc -b && $bin/vitest run --maxWorkers=$(workers)" ;;
     probe)
       printf 'probe\t%s\n' "$wrap bash -c 'cd $python_dir && .venv/bin/alembic current > /dev/null && echo db-ok' && (cd $node_dir && $bin/tsc --version) && echo probe-ok" ;;
   esac

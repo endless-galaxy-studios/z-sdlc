@@ -296,12 +296,12 @@ def prepare_step():
 
 def continue_block():
     """The prepare step's continue_pr block, from its check to the prompt, as the step runs it (set -e, its trap): the
-    rest of the step needs the runner. budget and skill stand in for what the step sets before it."""
+    rest of the step needs the runner. budget, skill and userdata stand in for what the step sets before it."""
     run = prepare_step()["run"]
     start = run.index('continued=""\n')
     end = run.index('"$CHECKS/agent_job.sh" services\n')
     trap = run[run.index("trap "):].split("\n", 1)[0]
-    return f"set -euo pipefail\n{trap}\nbudget=BUDGET skill=sdlc-lite-execute\n" + run[start:end]
+    return f"set -euo pipefail\n{trap}\nbudget=BUDGET skill=sdlc-lite-execute userdata=USERDATA\n" + run[start:end]
 
 
 # The frozen copies the block runs from ($CHECKS): unfinished.py and markers.py as they are, the rest stand-ins.
@@ -379,7 +379,7 @@ class Continue(unittest.TestCase):
         self.assertTrue(prompt.startswith("/sdlc-implement "), prompt)
         self.assertIn("and this fix's draft PR is #45.", prompt)
         self.assertNotIn("gate-results.json", prompt)
-        self.assertIn("The brief describes the whole PR, all the work so far. BUDGET", prompt)
+        self.assertIn("The brief describes the whole PR, all the work so far. USERDATA BUDGET", prompt)
         self.assertIn("never redo a finished one", prompt)
         self.assertEqual(files, {"unfinished.json": {"pr": 45, "head": HEAD, "run": 9, "left": LEFT}})
         self.assertEqual(calls, [f"check factory/7-impl {HEAD} code", f"switch {HEAD}"])

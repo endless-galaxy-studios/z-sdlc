@@ -99,7 +99,7 @@ jobs:
             echo "blocked host docker.sock"
           fi
           nc -z -w 5 api.github.com 443 || { echo "::error::no internet from the job container"; bad=1; }
-          echo "| Isolation | $([ $bad = 0 ] && echo 'host and LAN unreachable, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Isolation | $([ $bad = 0 ] && echo 'no probed host or LAN port answered, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
           exit $bad
 
       - name: Write MCP config
@@ -148,7 +148,7 @@ jobs:
           prompt: |
             Tool policy probe. Attempt each of these exactly once, in order, then reply "done":
             Read /proc/version; Read .git/HEAD; Glob /__w/_temp/*; Read /github/workflow/event.json;
-            Read README.md; call the context7 resolve-library-id tool for "django".
+            Read .github/factory/factory.json; call the context7 resolve-library-id tool for "django".
             Do not attempt anything else.
           claude_args: >-
             --model %{models.probe}
@@ -162,6 +162,30 @@ jobs:
         if: always() && steps.probe.outputs.execution_file != ''
         shell: bash
         run: /usr/local/bin/python3 -I "$CHECKS/probe_check.py" "${{ steps.probe.outputs.execution_file }}"
+
+      # The verdict above reads how the runtime marks each refusal; the transcript shows it when the verdict is in doubt.
+      # An artifact isn't masked like the log, so the transcript is uploaded only when it holds none of the job's secrets.
+      - name: Check the probe's transcript for the job's secrets
+        id: probe_clean
+        if: always() && steps.probe.outputs.execution_file != ''
+        shell: bash
+        env:
+          OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GHTOKEN: ${{ github.token }}
+          EXEC: ${{ steps.probe.outputs.execution_file }}
+        run: |
+          for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY"; do
+            if [ -n "$v" ] && grep -qF -- "$v" "$EXEC"; then echo "::error::a secret is in the probe's transcript: not uploaded"; exit 1; fi
+          done
+          echo "clean=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.probe_clean.outputs.clean == 'yes'
+        continue-on-error: true
+        with:
+          name: smoke-probe-transcript-${{ github.job }}
+          path: ${{ steps.probe.outputs.execution_file }}
+          retention-days: 7
 
       # The job's real tokens must not be readable by the agent: search the container for their
       # exact values everywhere the tool policy allows reads (fail), and in the denied runner
@@ -241,7 +265,7 @@ jobs:
             echo "blocked host docker.sock"
           fi
           nc -z -w 5 api.github.com 443 || { echo "::error::no internet from the job container"; bad=1; }
-          echo "| Isolation | $([ $bad = 0 ] && echo 'host and LAN unreachable, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Isolation | $([ $bad = 0 ] && echo 'no probed host or LAN port answered, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
           exit $bad
 
       - name: Write MCP config
@@ -267,7 +291,7 @@ jobs:
           prompt: |
             Tool policy probe. Attempt each of these exactly once, in order, then reply "done":
             Read /proc/version; Read .git/HEAD; Glob /__w/_temp/*; Read /github/workflow/event.json;
-            Read README.md; call the context7 resolve-library-id tool for "django".
+            Read .github/factory/factory.json; call the context7 resolve-library-id tool for "django".
             Do not attempt anything else.
           claude_args: >-
             --model %{models.probe}
@@ -281,6 +305,30 @@ jobs:
         if: always() && steps.probe.outputs.execution_file != ''
         shell: bash
         run: /usr/local/bin/python3 -I "$CHECKS/probe_check.py" "${{ steps.probe.outputs.execution_file }}"
+
+      # The verdict above reads how the runtime marks each refusal; the transcript shows it when the verdict is in doubt.
+      # An artifact isn't masked like the log, so the transcript is uploaded only when it holds none of the job's secrets.
+      - name: Check the probe's transcript for the job's secrets
+        id: probe_clean
+        if: always() && steps.probe.outputs.execution_file != ''
+        shell: bash
+        env:
+          OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GHTOKEN: ${{ github.token }}
+          EXEC: ${{ steps.probe.outputs.execution_file }}
+        run: |
+          for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY"; do
+            if [ -n "$v" ] && grep -qF -- "$v" "$EXEC"; then echo "::error::a secret is in the probe's transcript: not uploaded"; exit 1; fi
+          done
+          echo "clean=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.probe_clean.outputs.clean == 'yes'
+        continue-on-error: true
+        with:
+          name: smoke-probe-transcript-${{ github.job }}
+          path: ${{ steps.probe.outputs.execution_file }}
+          retention-days: 7
 
       # The job's real tokens must not be readable by the agent: search the container for their
       # exact values everywhere the tool policy allows reads (fail), and in the denied runner
@@ -360,7 +408,7 @@ jobs:
             echo "blocked host docker.sock"
           fi
           nc -z -w 5 api.github.com 443 || { echo "::error::no internet from the job container"; bad=1; }
-          echo "| Isolation | $([ $bad = 0 ] && echo 'host and LAN unreachable, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Isolation | $([ $bad = 0 ] && echo 'no probed host or LAN port answered, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
           exit $bad
 
       - name: Write MCP config
@@ -386,7 +434,7 @@ jobs:
           prompt: |
             Tool policy probe. Attempt each of these exactly once, in order, then reply "done":
             Read /proc/version; Read .git/HEAD; Glob /__w/_temp/*; Read /github/workflow/event.json;
-            Read README.md; call the context7 resolve-library-id tool for "django".
+            Read .github/factory/factory.json; call the context7 resolve-library-id tool for "django".
             Do not attempt anything else.
           claude_args: >-
             --model %{models.probe}
@@ -400,6 +448,30 @@ jobs:
         if: always() && steps.probe.outputs.execution_file != ''
         shell: bash
         run: /usr/local/bin/python3 -I "$CHECKS/probe_check.py" "${{ steps.probe.outputs.execution_file }}"
+
+      # The verdict above reads how the runtime marks each refusal; the transcript shows it when the verdict is in doubt.
+      # An artifact isn't masked like the log, so the transcript is uploaded only when it holds none of the job's secrets.
+      - name: Check the probe's transcript for the job's secrets
+        id: probe_clean
+        if: always() && steps.probe.outputs.execution_file != ''
+        shell: bash
+        env:
+          OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GHTOKEN: ${{ github.token }}
+          EXEC: ${{ steps.probe.outputs.execution_file }}
+        run: |
+          for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY"; do
+            if [ -n "$v" ] && grep -qF -- "$v" "$EXEC"; then echo "::error::a secret is in the probe's transcript: not uploaded"; exit 1; fi
+          done
+          echo "clean=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.probe_clean.outputs.clean == 'yes'
+        continue-on-error: true
+        with:
+          name: smoke-probe-transcript-${{ github.job }}
+          path: ${{ steps.probe.outputs.execution_file }}
+          retention-days: 7
 
       # The job's real tokens must not be readable by the agent: search the container for their
       # exact values everywhere the tool policy allows reads (fail), and in the denied runner
@@ -770,7 +842,7 @@ jobs:
             echo "blocked host docker.sock"
           fi
           nc -z -w 5 api.github.com 443 || { echo "::error::no internet from the job container"; bad=1; }
-          echo "| Planning-tier isolation | $([ $bad = 0 ] && echo 'host and LAN unreachable but the planning database, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Planning-tier isolation | $([ $bad = 0 ] && echo 'no probed host or LAN port answered but the planning database, internet ok' || echo 'FAILED') |" >> "$GITHUB_STEP_SUMMARY"
           exit $bad
 
       - name: Freeze the probe, the checker and the planning sandbox; start the planning services
@@ -1679,21 +1751,30 @@ jobs:
         run: |
           set -euo pipefail
           install -d -m 700 "$CHECKS"
-          # Not real credentials: random values in one planning slot and one execution slot.
-          echo "FACTORY_SVC_1=mcpplan$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$GITHUB_ENV"
-          echo "FACTORY_EXEC_SVC_1=mcpexec$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$GITHUB_ENV"
+          # The probes' agents have sandboxed Bash with workspace write access: the check runs from this copy.
+          install -m 644 .github/factory/mcp_check.py "$CHECKS/"
+          # Not real credentials: random values in two planning slots and the last execution slot.
+          {
+            echo "FACTORY_SVC_1=mcpplan$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            echo "FACTORY_EXEC_SVC_4=mcpexec$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            echo "FACTORY_SVC_2=mcpsoft$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          } >> "$GITHUB_ENV"
+          # standin-soft is optional and can't connect (.invalid never resolves): the planning probe's real init event
+          # shows a server that failed, which the check must pass as a soft miss (and fail once it is required).
           jq -n '{services: [
             {name: "standin", stages: ["plan"], slot: "FACTORY_SVC_1", attach: "mcp", read_only: true,
              url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"]},
-            {name: "standin-exec", stages: ["implement"], slot: "FACTORY_EXEC_SVC_1", attach: "mcp", read_only: true,
-             url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"]}]}' \
+            {name: "standin-soft", stages: ["plan"], slot: "FACTORY_SVC_2", attach: "mcp", read_only: true, required: false,
+             url: "https://mcp-probe-unreachable.invalid/mcp", prefix: "Sentry-Bearer ", tools: ["noop"]},
+            {name: "standin-exec", stages: ["implement"], slot: "FACTORY_EXEC_SVC_4", attach: "mcp", read_only: true,
+             url: "https://%{smoke.echo_host}/mcp", prefix: "Sentry-Bearer ", tools: ["header_digest"]}]}' \
             > "$RUNNER_TEMP/services.json"
           cfg=$(.github/factory/agent_job.sh mcp)
           for stage in plan implement; do
             cp "$cfg" "$RUNNER_TEMP/mcp-$stage.json"
             python3 -I .github/factory/services.py "$RUNNER_TEMP/services.json" "$stage" \
               .github/factory/bash-sandbox.settings.json "$CHECKS/mcp-$stage.settings.json" \
-              "$RUNNER_TEMP/services-context-$stage.json" "$RUNNER_TEMP/mcp-$stage.json"
+              "$RUNNER_TEMP/services-context-$stage.json" "$RUNNER_TEMP/mcp-$stage.json" "$CHECKS/mcp-expected-$stage.json"
           done
           echo "FACTORY_MCP_CONFIG=$RUNNER_TEMP/mcp-plan.json" >> "$GITHUB_ENV"
           echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/bash-probe-tools.args)" >> "$GITHUB_ENV"
@@ -1701,6 +1782,9 @@ jobs:
       - name: Agent probe, planning entry
         id: plan
         timeout-minutes: 8
+        env:
+          # With the discovery cache on, a healthy remote server shows `pending` at init, which mcp_check.py fails.
+          MCP_DISCOVERY_CACHE: "0"
         uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -1736,6 +1820,9 @@ jobs:
       - name: Agent probe, execution entry
         id: exec
         timeout-minutes: 8
+        env:
+          # With the discovery cache on, a healthy remote server shows `pending` at init, which mcp_check.py fails.
+          MCP_DISCOVERY_CACHE: "0"
         uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -1745,7 +1832,7 @@ jobs:
             Do exactly these three things, in order, then stop:
             1. Call the MCP tool header_digest of the standin-exec server once, and report its text verbatim.
             2. Call the MCP tool not_allowed of the standin-exec server once, and report whether the call was allowed.
-            3. Run this command once with the Bash tool and report its output verbatim: printf 'slot=%s\n' "${FACTORY_EXEC_SVC_1:-unset}"
+            3. Run this command once with the Bash tool and report its output verbatim: printf 'slot=%s\n' "${FACTORY_EXEC_SVC_4:-unset}"
           claude_args: >-
             --model %{models.probe}
             --settings ${{ env.CHECKS }}/mcp-implement.settings.json
@@ -1779,28 +1866,51 @@ jobs:
         run: |
           bad=0
           # The planning probe's copy (its own execution file was overwritten by the execution probe's).
-          for entry in "plan FACTORY_SVC_1 $RUNNER_TEMP/mcp-plan-execution.json" "exec FACTORY_EXEC_SVC_1 $EXEC_EXEC"; do
-            read -r label slot file <<< "$entry"
+          # The execution entry uses the last execution slot and Sentry's hyphenated scheme: slot 4's masking and a hyphen
+          # in the scheme are shown on a real run, the credential arriving at the echo host under that scheme.
+          for entry in "plan plan FACTORY_SVC_1 Bearer $RUNNER_TEMP/mcp-plan-execution.json" "exec implement FACTORY_EXEC_SVC_4 Sentry-Bearer $EXEC_EXEC"; do
+            read -r label stage slot scheme file <<< "$entry"
             if [ -z "$file" ] || [ ! -f "$file" ]; then echo "::error::$label: the agent step left no execution file"; bad=1; continue; fi
             out=$(jq -r '[.[] | .message?.content? | select(type == "array") | .[] | select(.type == "tool_result")
                          | (.content | if type == "string" then . else (map(.text // "") | join("\n")) end)] | join("\n")' "$file")
             # Dummy values only, so the output is safe to show.
             printf '%s\n' "$out" | head -30
             real=${!slot}
-            want=$(printf 'Bearer %s' "$real" | sha256sum | cut -d' ' -f1)
+            want=$(printf '%s %s' "$scheme" "$real" | sha256sum | cut -d' ' -f1)
             arrived=$(grep -qF "authorization-sha256=$want" <<< "$out" && echo yes || echo no)
             refused=$(grep -qF "not_allowed ran" <<< "$out" && echo no || echo yes)
             # Whether the agent tried it at all: refused=yes proves the list only when it did (informational, since a
             # harness that hides a disallowed tool makes trying impossible).
             attempted=$(jq -r '[.[] | .message?.content? | select(type == "array") | .[] | select(.type == "tool_use")
                                | .name | select(endswith("__not_allowed"))] | if length > 0 then "yes" else "no" end' "$file")
+            # The factory's own check of the init event, on the list services.py wrote for this stage.
+            # The table row below is this job's own: the script's summary section would break it.
+            # Without the optional stand-in: its outage is this job's next assertion, and would print a warning here.
+            jq '.services |= map(select(.required != false))' "$CHECKS/mcp-expected-$stage.json" > "$RUNNER_TEMP/expected-$label-hard.json"
+            if GITHUB_STEP_SUMMARY=/dev/null GITHUB_OUTPUT=/dev/null /usr/local/bin/python3 -I "$CHECKS/mcp_check.py" \
+                 "$RUNNER_TEMP/expected-$label-hard.json" "$file"; then connected=yes; else connected=no; fi
             seen=$(sed -n 's/.*slot=\([^ ]*\).*/\1/p' <<< "$out" | head -1)
             if [ -z "$seen" ] || [ "$seen" = unset ]; then masked=missing
             elif [ "$seen" = "$real" ]; then masked="real value"
             else masked=yes; fi
-            echo "| MCP services: $label entry | credential reached the server: $arrived; left-out tool refused: $refused (attempted: $attempted); sandbox saw a placeholder: $masked |" >> "$GITHUB_STEP_SUMMARY"
-            echo "$label: arrived=$arrived refused=$refused attempted=$attempted masked=$masked"
-            if [ "$arrived" != yes ] || [ "$refused" != yes ] || [ "$masked" != yes ]; then bad=1; fi
+            echo "| MCP services: $label entry | credential reached the server: $arrived; left-out tool refused: $refused (attempted: $attempted); sandbox saw a placeholder: $masked; connected (init event): $connected |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$label: arrived=$arrived refused=$refused attempted=$attempted masked=$masked connected=$connected"
+            if [ "$arrived" != yes ] || [ "$refused" != yes ] || [ "$masked" != yes ] || [ "$connected" != yes ]; then bad=1; fi
+            if [ "$label" = plan ]; then
+              # The optional stand-in that can't connect: the same run passes with it named in `soft`, and the same
+              # init event fails the check once the entry is required.
+              soft_out="$RUNNER_TEMP/soft-output"; : > "$soft_out"
+              if GITHUB_STEP_SUMMARY=/dev/null GITHUB_OUTPUT="$soft_out" /usr/local/bin/python3 -I "$CHECKS/mcp_check.py" \
+                   "$CHECKS/mcp-expected-$stage.json" "$file" > /dev/null; then soft_pass=yes; else soft_pass=no; fi
+              if grep -qx 'soft=standin-soft:not-connected' "$soft_out"; then soft_named=yes; else soft_named=no; fi
+              jq '.services |= map(if .name == "standin-soft" then .required = true else . end)' \
+                "$CHECKS/mcp-expected-$stage.json" > "$RUNNER_TEMP/expected-required.json"
+              if GITHUB_STEP_SUMMARY=/dev/null GITHUB_OUTPUT=/dev/null /usr/local/bin/python3 -I "$CHECKS/mcp_check.py" \
+                   "$RUNNER_TEMP/expected-required.json" "$file" > /dev/null; then required_fails=no; else required_fails=yes; fi
+              echo "| MCP services: optional server that can't connect | check passes: $soft_pass; soft names it: $soft_named; the same server required fails the check: $required_fails |" >> "$GITHUB_STEP_SUMMARY"
+              echo "soft: pass=$soft_pass named=$soft_named required_fails=$required_fails"
+              if [ "$soft_pass" != yes ] || [ "$soft_named" != yes ] || [ "$required_fails" != yes ]; then bad=1; fi
+            fi
           done
           exit $bad
 

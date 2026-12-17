@@ -148,6 +148,11 @@ jobs:
       prepared: ${{ steps.prepare.outcome }}
       ran: ${{ steps.claude.outcome }}
       packaged: ${{ steps.package.outcome }}
+      # The MCP services check's outcome, and the services that didn't connect, for the failure comment.
+      mcp-check: ${{ steps.mcp.outcome }}
+      mcp: ${{ steps.mcp.outputs.why }}
+      # An optional (required: false) MCP service the run went without: the guards print it in the PR or comment.
+      mcp-soft: ${{ steps.mcp.outputs.soft }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
       stats: ${{ steps.stats.outputs.stats }}
@@ -207,6 +212,9 @@ jobs:
           .github/factory/agent_job.sh freeze planning.json
           install -m 644 .github/factory/planning-sandbox.settings.json "$CHECKS/planning-sandbox.base.json"
           echo "FACTORY_TOOL_ARGS=$(tr '\n' ' ' < .github/factory/plan-tools.args)" >> "$GITHUB_ENV"
+          # CD's user-data rule (user-data.txt, the project's own text; empty turns it off): the revised document is
+          # published, so the prompt carries it, main's, read into a variable so a missing file fails this step.
+          userdata=$(tr '\n' ' ' < .github/factory/user-data.txt)
           # The gate recorded the PR's head; a push since then means CD's review was of another version. The
           # branch may change only what a planning stage may write: this job loads its tree and installs
           # dependencies from it.
@@ -293,6 +301,7 @@ jobs:
             {
               echo "FACTORY_PROMPT<<FACTORY_PROMPT_END"
               echo "/$SKILL Headless resolve for GitHub issue #$ISSUE_NUMBER, deliverable $DELIVERABLE, the $STAGE PR #$PR ($DOCUMENT): no request from CD, and it counts toward no revision limit. $resolve"
+              echo "$userdata"
               echo "Change nothing a conflict didn't need. Return status awaiting-approval once the merge is committed and reviewed, or escalated (nothing is pushed); failed only if nothing could be done (say why). Fill summary (what the merge brought in and what the resolution decided), resolve, verification (the review and its outcome), responses empty and follow_ups. Where the resolution changes the document, keep its Approval Brief true to it."
               echo "Knowledge for each dispatch: name each agent's mapped knowledge files in every dispatch, the writing agent and the reviewer alike, each with what it covers, under the line \"Knowledge for this task: read what bears on it before you start.\" An agent with no entry gets none, and its prompt says so (ops/sdlc/process/knowledge-routing.md, The dispatch-time contract). When $GITHUB_WORKSPACE/.factory/knowledge.json is there, it lists them with what each covers: use it instead of opening the map and every file."
               echo "Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). With 20 minutes left, start nothing new, and stop with status escalated and one major finding whose summary starts Unfinished and says what is left: a resolve that stops pushes nothing."
@@ -308,6 +317,7 @@ jobs:
           {
             echo "FACTORY_PROMPT<<FACTORY_PROMPT_END"
             echo "/$SKILL Headless restart for GitHub issue #$ISSUE_NUMBER, deliverable $DELIVERABLE: CD reviewed the $STAGE PR #$PR ($DOCUMENT, revision $REVISION; the usual limit is $REVISION_LIMIT, and a revision past it still runs) and asked for changes. The review, CD's requests oldest first, the branch and its base are in $ctx; the issue is in $GITHUB_WORKSPACE/.factory/issue-context.json. $restart"
+            echo "$userdata"
             if [ "${merging:-}" = yes ]; then
               echo "This revision starts mid-merge. Read CD's requests first: one that decides how to resolve a conflicted file goes to its resolver. $resolve Then answer CD's requests on top of the merge; the revision's own review covers only what follows the merge. If the resolution stops (CD's decision, or the reviewer finds a side's content lost), stop with status escalated and responses empty, before answering any request: nothing is pushed and none of CD's requests counts as answered."
             fi
@@ -332,11 +342,16 @@ jobs:
         shell: bash
         run: |
           cfg=$("$CHECKS/agent_job.sh" mcp)
-          # External services this stage may use (README § Services), as the plan stage builds them. The base
-          # settings are main's; services.py and services.json are the branch's, which can't change .github/.
+          # External services this stage may use (process/factory.md D2 rules 9 and 10, D3 rule 4), as the plan stage
+          # builds them, with the list the MCP check judges the run by, in the frozen $CHECKS. The base settings,
+          # services.py and services.json are main's (factory_branch.sh switch lays them over the branch).
           python3 -I .github/factory/services.py .github/factory/services.json "$STAGE" \
             "$CHECKS/planning-sandbox.base.json" "$CHECKS/planning-sandbox.settings.json" \
-            "$GITHUB_WORKSPACE/.factory/services-context.json" "$cfg"
+            "$GITHUB_WORKSPACE/.factory/services-context.json" "$cfg" "$CHECKS/mcp-expected.json"
+          # An agent session spent on a run the MCP check can't judge is wasted: an older services.py ignores the
+          # expected-list argument and writes none.
+          [ -s "$CHECKS/mcp-expected.json" ] \
+            || { echo "::error::services.py wrote no expected list at $CHECKS/mcp-expected.json, so the MCP check couldn't judge this run; not starting the agent"; exit 1; }
 
       - name: Mark the agent's start
         if: >-
@@ -353,6 +368,9 @@ jobs:
         timeout-minutes: ${{ fromJSON(env.AGENT_MINUTES) }}
         # Service credential slots (services.py masks all four in the sandbox; unused slots are empty).
         env:
+          # With the discovery cache on, a healthy remote server shows `pending` at init and connects on its first
+          # call, which mcp_check.py counts as not connected.
+          MCP_DISCOVERY_CACHE: "0"
           FACTORY_SVC_1: ${{ secrets.FACTORY_SVC_1 }}
           FACTORY_SVC_2: ${{ secrets.FACTORY_SVC_2 }}
           FACTORY_SVC_3: ${{ secrets.FACTORY_SVC_3 }}
@@ -380,9 +398,21 @@ jobs:
             --permission-mode auto --permission-prompts none
             --max-turns 300
 
+      # A server that didn't connect leaves the agent running without its data and says nothing. Judged from the
+      # runtime's init event against the list written before the agent, by the frozen copy (D2 rule 4): the
+      # workspace's services.json is the agent's by now. It runs when the agent step failed too, for the cause. A
+      # failure stops the job here: nothing is packaged or published. A resolve that needed no agent runs no check.
+      - name: Check the MCP services connected
+        id: mcp
+        if: ${{ !cancelled() && (steps.claude.outputs.execution_file != '' || steps.claude.outcome == 'success') }}
+        shell: bash
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+        run: /usr/local/bin/python3 -I "$CHECKS/mcp_check.py" "$CHECKS/mcp-expected.json" "$EXEC"
+
       - name: Package the commits
         id: package
-        if: steps.claude.outcome == 'success'
+        if: steps.claude.outcome == 'success' && steps.mcp.outcome == 'success'
         shell: bash
         env:
           RESULT: ${{ steps.claude.outputs.structured_output }}
@@ -555,6 +585,7 @@ jobs:
           RESULT: ${{ needs.revise.outputs.result }}
           STATS: ${{ needs.revise.outputs.stats }}
           KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
+          MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
           ISSUE: ${{ needs.gate.outputs.issue }}
           STAGE: ${{ needs.gate.outputs.stage }}
           DOCUMENT: ${{ needs.gate.outputs.document }}
@@ -637,6 +668,7 @@ jobs:
           CLAIM: ${{ inputs.claim }}
           REQUESTS: ${{ needs.gate.outputs.requests }}
           CUTOFF: ${{ needs.gate.outputs.cutoff }}
+          MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
         run: |
           set -euo pipefail
           if [ "${RESOLVE:-}" = true ] || [ "${STOPPED:-}" = yes ]; then
@@ -655,7 +687,12 @@ jobs:
             reason=$(printf '%s' "$RESULT" | jq -r '.reason | gsub("<!--"; "&lt;!--") | gsub("@(?=[A-Za-z0-9])"; "@​") | gsub("#(?=[0-9])"; "#​")')
             # With the run's knowledge record (knowledge_record.py), when there is one.
             k=$(python3 -I .github/factory/knowledge_record.py render --room "${#reason}" || true) nl=$'\n'
-            printf '%s' "**The revision made no change.** $reason${k:+$nl$k$nl$nl} <sub>factory revise · [run]($RUN_URL)</sub>" > comment.md
+            # Every other comment here is the guard's, which carries the notice of an optional service the run went without.
+            notice=$(python3 -I .github/factory/implement_guard.py soft-notice) \
+              || notice=$'\n'"An optional service may have been unavailable to this run; the factory could not build the notice."
+            # Each part its own paragraph (the notice opens with its blank line), the run link last.
+            tail="${notice:+$nl$notice$nl}${k:+$nl$k$nl}"
+            printf '%s' "**The revision made no change.** $reason${tail:+$tail$nl} <sub>factory revise · [run]($RUN_URL)</sub>" > comment.md
             .github/factory/report.sh said "$PR" comment.md \
               || gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
           else
@@ -714,6 +751,10 @@ jobs:
           PREPARED: ${{ needs.revise.outputs.prepared }}
           RAN: ${{ needs.revise.outputs.ran }}
           PACKAGED: ${{ needs.revise.outputs.packaged }}
+          WORKFLOWS: ${{ needs.revise.outputs.workflows }}
+          DEPENDENCY: ${{ needs.revise.outputs.dependency }}
+          MCPCHECK: ${{ needs.revise.outputs.mcp-check }}
+          MCP: ${{ needs.revise.outputs.mcp }}
           LOST: ${{ needs.revise.outputs.lost }}
           LOST_LOG: ${{ needs.revise.outputs.lost-log }}
           CHECKED: ${{ needs.writer.outputs.checked }}
@@ -726,6 +767,19 @@ jobs:
         run: |
           if [ "$GATE" = failure ]; then why="This PR can't be revised by the factory (an open factory spec or plan PR with exactly one document)."
           elif [ "$PREPARED" != success ]; then why="Preparing failed: the requests the gate gave couldn't be read, the branch changes paths a planning stage may not, or the database proxy."
+          # No agent ran, though one should have: not a resolve that merged cleanly or stopped at a workflow or a
+          # dependency file, which run no agent by design.
+          elif [ "$RAN" = skipped ] && [ "${CLEAN:-}" != yes ] && [ -z "${WORKFLOWS:-}${DEPENDENCY:-}" ]; then
+            why="The job failed after preparing and before the agent started (the MCP config step, including its expected-list check)."
+          elif [ "$MCPCHECK" = failure ]; then
+            why="The MCP services check failed; the run page says why."
+            if [ -n "$MCP" ]; then why="The MCP services check failed, so nothing was published: $MCP."; fi
+            # An agent step that failed too: say so, so a crashed agent isn't read as a service failure.
+            if [ "$RAN" != success ]; then
+              if [ -n "$LOST" ]; then why="$why The revise agent $LOST."
+              else why="$why The revise agent failed (usage, time or turn limit, or no result)."; fi
+              if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (revise-doc-session-log)."; fi
+            fi
           elif [ "$RAN" != success ] && [ -n "$LOST" ]; then
             why="The revise agent $LOST."
             if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (revise-doc-session-log)."; fi

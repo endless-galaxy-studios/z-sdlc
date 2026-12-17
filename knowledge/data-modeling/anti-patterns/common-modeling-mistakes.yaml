@@ -11,7 +11,7 @@ spec_relevant: false
 project_applicability:
   relevant_when: "Project has a persistent data model (database, document store)"
   action_if_irrelevant: remove
-last_updated: 2026-05-28
+last_updated: 2026-12-16
 
 gotchas:
   - id: premature-concreteness
@@ -134,3 +134,17 @@ gotchas:
     prevention: "Review async code paths for await boundaries that span open transactions. Use explicit transaction blocks and commit before long-running awaits."
     name: "Idle-in-transaction timeout in async code"
     applies_to: "any async runtime with database transactions — especially Python asyncio with SQLAlchemy async"
+
+  - id: missing-field-not-false
+    severity: high
+    symptom: "A Firestore query for documents whose flag is false (or not true) silently leaves some out"
+    cause: >
+      A document that omits a boolean field is not the same as one that stores false.
+      Firestore indexes only the fields a document has, so where(flag, '==', false)
+      and where(flag, '!=', true) both skip every document without the field. Records
+      written before the field existed, or by code that leaves it out when false, vanish
+      from the result with no error.
+    resolution: "Write the flag on every document, false by default, and backfill the documents that lack it before relying on a == false or != true query."
+    prevention: "When adding a boolean field a query will filter on, set its default in the write path and backfill existing documents in the same change. Review queries on such fields for documents that predate the field."
+    name: "An absent boolean field isn't matched by == false or != true"
+    applies_to: "Firestore; check the equivalent in other document stores (MongoDB's $ne does match a missing field)"

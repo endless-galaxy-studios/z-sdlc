@@ -168,6 +168,121 @@ class ContextAndMcp(unittest.TestCase):
                                               "headers": {"Authorization": "Bearer ${FACTORY_SVC_2}"}}})
         self.assertEqual(svc.mcp_servers([MCP], "spec"), {})
 
+    def test_expected_list_is_the_stages_mcp_services_only(self):
+        services = load([ENV, MCP, EXEC])
+        self.assertEqual(svc.expected(services, "revise"),
+                         {"stage": "revise", "services": [{"name": "memory", "tools": ["mcp__memory__memory_search", "mcp__memory__memory_get"],
+                                                           "required": True}]})
+        # env services aren't MCP servers, and a stage with none has an empty list.
+        self.assertEqual(svc.expected(services, "spec"), {"stage": "spec", "services": []})
+        self.assertEqual(svc.expected(services, "execute")["services"][0]["name"], "memory")
+        self.assertEqual(svc.expected([ENV], "plan")["services"], [])
+
+    def test_expected_tools_are_the_names_the_permissions_allow(self):
+        # One naming rule: the check compares what the settings let the agent call.
+        services = load([EXEC, dict(MCP, tools=["list_issues"], stages=["implement"], slot="FACTORY_EXEC_SVC_2")])
+        allowed = svc.settings(BASE, services, "implement")["permissions"]["allow"]
+        listed = [t for s in svc.expected(services, "implement")["services"] for t in s["tools"]]
+        self.assertEqual(sorted(listed), sorted(allowed))
+        # A planning entry with no tools is allowed as a whole server; there is no tool name to check.
+        self.assertEqual(svc.expected(load([MCP]), "plan")["services"], [{"name": "linear", "tools": [], "required": True}])
+
+
+class Required(unittest.TestCase):
+    """`required` (default true) on an mcp entry: whether the stage's run fails when the server doesn't connect."""
+
+    def test_default_is_true_and_the_value_goes_into_the_expected_list(self):
+        self.assertTrue(svc.expected(load([EXEC]), "implement")["services"][0]["required"])
+        soft = load([dict(EXEC, required=False)])
+        self.assertEqual(soft[0]["required"], False)
+        self.assertIs(svc.expected(soft, "implement")["services"][0]["required"], False)
+        self.assertIs(svc.expected(load([dict(EXEC, required=True)]), "implement")["services"][0]["required"], True)
+
+    def test_a_planning_entry_may_be_optional_too(self):
+        self.assertIs(svc.expected(load([dict(MCP, required=False)]), "plan")["services"][0]["required"], False)
+
+    def test_only_a_boolean_and_only_on_mcp(self):
+        for value in ("false", 0, 1, None, "no", [], {}):
+            with self.assertRaisesRegex(svc.Invalid, "required must be true or false", msg=repr(value)):
+                load([dict(EXEC, required=value)])
+        # An env service has no startup check to require: refused, with the reason, not as an unknown field.
+        for value in (True, False):
+            with self.assertRaisesRegex(svc.Invalid, "required applies only to an attach mcp service"):
+                load([dict(ENV, required=value)])
+
+    def test_it_changes_nothing_but_the_list(self):
+        hard, soft = load([EXEC]), load([dict(EXEC, required=False)])
+        self.assertEqual(svc.settings(BASE, hard, "implement"), svc.settings(BASE, soft, "implement"))
+        self.assertEqual(svc.mcp_servers(hard, "implement"), svc.mcp_servers(soft, "implement"))
+
+
+class OptionalInContext(unittest.TestCase):
+    """The agent's context says which services are optional, so it reports one that is absent instead of implying it checked."""
+
+    def test_an_optional_service_says_so(self):
+        entries = svc.context(load([dict(MCP, required=False)]), "plan")["services"]
+        self.assertIs(entries[0]["required"], False)
+        self.assertIn("optional", entries[0]["note"])
+        self.assertIn("say so in your result", entries[0]["note"])
+
+    def test_a_required_one_does_not(self):
+        entry = svc.context(load([MCP]), "plan")["services"][0]
+        self.assertIs(entry["required"], True)
+        self.assertNotIn("optional", entry["note"])
+
+
+class ExecutionSlots(unittest.TestCase):
+    """Execution stages have four credential slots, as planning does."""
+
+    def test_four_slots_each_used_once(self):
+        self.assertEqual(svc.EXEC_SLOTS, [f"FACTORY_EXEC_SVC_{n}" for n in range(1, 5)])
+        self.assertEqual(len(svc.EXEC_SLOTS), len(svc.SLOTS))
+        entries = [dict(EXEC, name=f"s{n}", slot=f"FACTORY_EXEC_SVC_{n}") for n in range(1, 5)]
+        self.assertEqual(len(load(entries)), 4)
+        masks = {e["name"] for e in svc.settings(BASE, load(entries), "implement")["sandbox"]["credentials"]["envVars"]}
+        for slot in svc.EXEC_SLOTS:
+            self.assertIn(slot, masks)
+        for bad in ("FACTORY_EXEC_SVC_5", "FACTORY_EXEC_SVC_0", "FACTORY_SVC_3"):
+            with self.assertRaisesRegex(svc.Invalid, "slot must be one of"):
+                load([dict(EXEC, slot=bad)])
+        with self.assertRaisesRegex(svc.Invalid, "each used once"):
+            load([entries[3], dict(entries[3], name="again")])
+
+
+class ExpectedFile(unittest.TestCase):
+    """main() writes the expected list only when asked: the six-argument call sites (plan, revise-doc and two in
+    smoke, in three templates) keep working."""
+
+    def run_main(self, *extra):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "services.json").write_text(json.dumps({"services": [EXEC]}))
+            (d / "base.json").write_text(json.dumps(BASE))
+            (d / "mcp.json").write_text('{"mcpServers": {}}')
+            args = ["services.py", str(d / "services.json"), "implement", str(d / "base.json"), str(d / "out.json"),
+                    str(d / "context.json"), str(d / "mcp.json"), *[str(d / e) for e in extra]]
+            old, sys.argv = sys.argv, args
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = svc.main()
+            finally:
+                sys.argv = old
+            return code, {f.name: f.read_text() for f in d.iterdir()}
+
+    def test_written_when_a_path_is_given(self):
+        code, files = self.run_main("expected.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(files["expected.json"]),
+                         {"stage": "implement", "services": [{"name": "memory", "tools": ["mcp__memory__memory_search", "mcp__memory__memory_get"],
+                                                      "required": True}]})
+
+    def test_six_arguments_still_work(self):
+        code, files = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertNotIn("expected.json", files)
+
 
 if __name__ == "__main__":
     unittest.main()

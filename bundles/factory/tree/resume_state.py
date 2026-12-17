@@ -8,11 +8,18 @@ Usage:
       In the agent's repository, after git_guard.sh: writes <out-dir>/work.json, and work.bundle (the
       commits since <base>) and work.patch (uncommitted changes, new files included, ignored ones not)
       when there are any. Prints saved=yes|no.
+  python3 -I resume_state.py soft-save <out-dir>
+      Writes <out-dir>/work.soft.json from MCP_SOFT, before and apart from `save`, so it survives that refusing.
+  python3 -I resume_state.py soft-union <soft> ...
+      Prints the optional MCP services (mcp_check.py's `soft` output) the given values name, as one value.
   python3 -I resume_state.py restore <state-dir> <stage> <main-sha>
       In a fresh checkout of main with full history: checks the saved work and, if every path is one the
       stage may write, checks out the saved commits and applies the patch, then lays main's agent
-      configuration over the tree (hidden from git, as revise does). Prints restored=yes|no, base=<sha>
-      (the saved base, or main) and why=<reason> when it refuses. A refusal is not an error: the run
+      configuration, CODEOWNERS, and services.py and services.json (the stage's MCP step runs them from the
+      tree, and a base from before the MCP check ignores its expected-list argument) over the tree (hidden
+      from git, as revise does). Prints restored=yes|no, base=<sha>
+      (the saved base, or main), soft=<the optional MCP services the earlier runs went without> and why=<reason> when
+      it refuses. A refusal is not an error: the run
       continues from main, as it did before work was saved.
   python3 -I resume_state.py base <base> <main>
       In the agent's repository, after git_guard.sh: prints base=<sha>, the base the agent's commits sit on.
@@ -40,7 +47,10 @@ import implement_guard as guard  # noqa: E402
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MAX_PATCH_BYTES = 2_000_000
-CONFIG = (".claude", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".github/CODEOWNERS")
+# services.py and services.json: the stage's MCP step runs them from the working tree, and an older base's copy
+# writes no expected list for the MCP check (factory_branch.sh switch lays them over the same way).
+CONFIG = (".claude", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".github/CODEOWNERS",
+          ".github/factory/services.py", ".github/factory/services.json")
 # What the job writes into the workspace for itself (gitignored there too).
 SKIP = (".factory/",)
 
@@ -179,14 +189,40 @@ def work_base(base, main):
     return main if ancestor(base, main) and ancestor(main, "HEAD") else base
 
 
+SOFT_FILE = "work.soft.json"
+
+
+def save_soft(out):
+    """Write <out>/work.soft.json: the optional MCP services this run, and every run before it that was resumed into it,
+    went without (MCP_SOFT, the job's own `soft` output). A resumed run's notice is the union, so the PR body can't claim
+    data an earlier segment never had. Its own file, written before anything that can refuse (the work tree's save, a
+    failed git_guard.sh), by the frozen copy from the frozen check's output."""
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / SOFT_FILE).write_text(json.dumps({"soft_missing": guard.soft_union(os.environ.get("MCP_SOFT", ""))}))
+
+
+def saved_soft(state):
+    """The saved state's optional-service misses (the artifact is a download: only parsed pairs, or SOFT_BAD, leave
+    here). No file is no misses."""
+    try:
+        raw = json.loads((state / SOFT_FILE).read_text()).get("soft_missing", "")
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return guard.SOFT_BAD
+    return guard.soft_union(raw)
+
+
 def restore(state, stage, main):
     state = pathlib.Path(state)
+    soft = saved_soft(state)
     if not (state / "work.json").is_file():
-        return {"restored": "no", "base": main, "why": "no saved work"}
+        return {"restored": "no", "base": main, "soft": soft, "why": "no saved work"}
     try:
         base, head, patch = check(state, stage, main, guard.fallback_paths())
     except (Refused, guard.Refused, ValueError, OSError) as e:
-        return {"restored": "no", "base": main, "why": str(e)}
+        return {"restored": "no", "base": main, "soft": soft, "why": str(e)}
     git("checkout", "-q", "--detach", head)
     if patch:
         git("apply", "--whitespace=nowarn", str(patch))
@@ -203,7 +239,7 @@ def restore(state, stage, main):
     if others.strip():
         with open(".git/info/exclude", "a") as f:
             f.write(others if others.endswith("\n") else others + "\n")
-    return {"restored": "yes", "base": base, "commits": git("rev-list", "--count", f"{base}..HEAD").strip(),
+    return {"restored": "yes", "base": base, "soft": soft, "commits": git("rev-list", "--count", f"{base}..HEAD").strip(),
             "patch": "yes" if patch else "no"}
 
 
@@ -219,6 +255,12 @@ def main():
         except Refused as e:
             print(f"::warning::the work tree wasn't saved: {e}", file=sys.stderr)
             print("saved=no")
+        return 0
+    if cmd == "soft-save":
+        save_soft(sys.argv[2])
+        return 0
+    if cmd == "soft-union":
+        print(f"soft={guard.soft_union(*sys.argv[2:])}")
         return 0
     if cmd == "base":
         try:

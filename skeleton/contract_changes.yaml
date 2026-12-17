@@ -763,3 +763,32 @@ changes:
       before this release stops the migration at its version gate, before
       any merge: upgrade the adapter. Drift in the new copies means an
       adapter that declares support and didn't rewrite them.
+
+  - id: "0037"
+    date: "2026-12-16"
+    title: "The factory fails a stage whose MCP service didn't connect, services can be optional, and a user-data seed"
+    type: other
+    changelog_ref: "2026-12-16: CD's answers on the factory's open questions, the code half: a stage fails when its MCP service doesn't connect, optional services, four execution slots, the user-data rule, a standard evidence helper, a worker cap, and fixtures by tar [contract-change]"
+    notes: >
+      For a project with the factory bundle. A stage that wires an MCP
+      service (services.json, attach: mcp) now fails when one doesn't
+      connect at startup (mcp_check.py against the stage's init event);
+      a project with no MCP service sees no change. services.json entries
+      take an optional `required` (default true, MCP entries only):
+      nothing to back-fill, and a project marks a third party's server
+      `required: false` when its outage shouldn't stop runs. The
+      execution stages get four credential slots (FACTORY_EXEC_SVC_1 to
+      _4; the new two are optional repository secrets). The new seed
+      `.github/factory/user-data.txt` is written where the project has
+      none (seeds are never overwritten), and every planning and
+      execution prompt reads it, with a warn-only email note on the PR:
+      a project whose stages see no user data empties the file. The
+      bundle now ships the standard evidence helper
+      (`.github/factory/evidence_helper.mjs`): a project with the browser
+      route switches it on in its Playwright fixture and config
+      (process/factory.md § Reproducing in a browser) and deletes its
+      own helper; until it does, its own keeps working. Every profile
+      that runs Vitest passes --maxWorkers (at most 2), which overrides a
+      config's test.maxWorkers; a suite that must run alone sets
+      fileParallelism: false. Fixtures reach the agent job as a tar, so
+      file modes survive.

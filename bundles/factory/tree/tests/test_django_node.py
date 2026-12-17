@@ -164,11 +164,12 @@ class Verify(Repo):
         wrap = f"{self.opt}/with-test-services"
         self.assertRegex(cmds["django"], re.escape("exec timeout -k 30 ") + r"\d+ " + re.escape(
             f"{wrap} bash -c 'cd api && python manage.py test --settings=proj.settings_test --noinput --parallel=1'"))
+        cmds = {k: re.sub(r"--maxWorkers=[12]\b", "--maxWorkers=N", v) for k, v in cmds.items()}
         self.assertEqual(cmds["app"], "cd app && node_modules/.bin/eslint . && node_modules/.bin/tsc --noEmit"
-                                      " && node_modules/.bin/vitest run"
+                                      " && node_modules/.bin/vitest run --maxWorkers=N"
                                       " && NODE_OPTIONS=--max-old-space-size=4096 node_modules/.bin/vite build")
         self.assertEqual(cmds["web"], "cd web && node_modules/.bin/eslint . && node_modules/.bin/tsc --noEmit"
-                                      " && node_modules/.bin/vitest run"
+                                      " && node_modules/.bin/vitest run --maxWorkers=N"
                                       " && NEXT_TELEMETRY_DISABLED=1 node_modules/.bin/next build")
 
     def test_next_build_gets_placeholders_for_the_names_the_example_lists_and_never_their_values(self):

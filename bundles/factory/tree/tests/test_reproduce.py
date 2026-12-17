@@ -161,6 +161,36 @@ class Comment(unittest.TestCase):
         self.assertNotIn("<!-- x", body)
         self.assertNotIn("@someone", body)
 
+    def test_a_headline_promises_a_plan_only_when_the_issue_waits_for_one(self):
+        no_spec = {"path": "", "content": ""}
+        for status in ("reproduced", "partially-reproduced", "blocked"):
+            r = result(status=status, reason="why", spec=result()["spec"] if status != "blocked" else no_spec)
+            waiting = rr.comment(r, "42", RUN)
+            held = rr.comment(r, "42", RUN, waiting=False)
+            self.assertIn(rr.HEADLINE[status], waiting)
+            self.assertNotIn("Planning", held)
+            self.assertIn("isn't waiting for a plan, so this run starts none", held)
+        # A run that didn't reproduce the bug asks CD either way.
+        r = result(status="not-reproduced", reason="why", tried=["x"], spec=no_spec)
+        self.assertEqual(rr.comment(r, "42", RUN, waiting=False), rr.comment(r, "42", RUN))
+
+    def test_main_reads_plan_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "r.json"
+            path.write_text(json.dumps(result(status="blocked", reason="why", spec={"path": "", "content": ""})))
+            env = {k: v for k, v in os.environ.items() if not k.startswith("EVIDENCE_")}
+            for waiting, words in (("yes", "Planning goes on"), ("no", "starts none"), (None, "Planning goes on")):
+                e = dict(env)
+                e.pop("PLAN_WAITING", None)
+                if waiting:
+                    e["PLAN_WAITING"] = waiting
+                out = pathlib.Path(tmp) / f"out-{waiting}"
+                r = subprocess.run([sys.executable, "-I", str(FACTORY / "reproduce_report.py"), str(path), "42", RUN,
+                                    str(out)], capture_output=True, text=True, env=e)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertIn(words, (out / "comment.md").read_text())
+                self.assertEqual((out / "next").read_text().strip(), "plan")
+
     def test_main(self):
         with tempfile.TemporaryDirectory() as tmp:
             for status, nxt in (("reproduced", "plan"), ("blocked", "plan"), ("not-reproduced", "needs-input")):

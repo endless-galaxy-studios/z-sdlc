@@ -55,6 +55,18 @@ whose brief is missing or empty is refused, whatever the run's status: a run tha
 cost, turns and models, read from the runtime's record in the agent job; without it the record says they
 weren't recorded.
 
+An optional MCP service the run went without (MCP_SOFT in the environment, from mcp_check.py's `soft` output): the
+body or comment leads with a line built here from validated names and fixed phrases (soft_notice), so the agent can't
+claim it checked a service it didn't have. The report jobs print the same line, for the comments no guard renders, with
+`implement_guard.py soft-notice` (MCP_SOFT in the environment). A resumed planning run's misses include its earlier
+segments' (resume_state.py soft-save and soft-union). A continued execution's segments are separate runs with no kept
+state, so its final PR body names only the last segment's misses and each earlier gate stop's comment carried that
+segment's own.
+
+The user-data rule (user-data.txt beside this file): a code stage's body or comment also
+carries a warn-only note when an added line holds email-shaped text (email_notice: where, never what). A project that
+empties user-data.txt turns the rule off, the prompt line and this note both.
+
 Browser evidence (ops/sdlc/process/factory.md D6 rule 7): evidence.py's record from the agent job, in EVIDENCE_MANIFEST,
 and the IDs of the artifacts the job uploaded, in EVIDENCE_REPORT, EVIDENCE_VIDEO and EVIDENCE_TRACE. The guard builds
 every link itself, from <run-url> and an ID, and the archive path from factory.json's `evidence.archive`. The agent's
@@ -554,7 +566,7 @@ def merge_skipped_line(why):
 
 
 def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=(), focus_error="", evidence=(),
-                   ledger="", head="", overlaps=(), knowledge=(), resolution=None, skipped="", stopped=""):
+                   ledger="", head="", overlaps=(), knowledge=(), resolution=None, skipped="", stopped="", notes=""):
     """The revision comment on the PR. The writer's marker opens it; factory-revise.yml counts them. The ledger's
     marker (the requests it answered) is the second line, in the leading block, after the count every reader of
     `factory-revise: N` anchors on. `flags` is focus_flags() over this revision's commits; `focus_error` says why
@@ -566,12 +578,15 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
     a conflicted PR, which merged the default branch first: merge, merged, conflicted, default_branch, pr_head) puts
     what the resolution chose before CD's requests, and its factory-resolve marker, resolved, in the leading block after
     the ledger. `skipped` says why a conflicted PR's revision didn't merge first (workflows, dependency). `stopped` is the
-    head's stop record (stopped_marker()), the leading block's last line, after the verification's copy."""
+    head's stop record (stopped_marker()), the leading block's last line, after the verification's copy. `notes` is the
+    workflow's own notices (soft_notice() and the email note), after the count."""
     lead_markers = [f"<!-- factory-revise: {revision} -->"] + ([ledger] if ledger else [])
     if resolution:
         lead_markers.append(markers.marker("resolve", {"v": 1, "head": resolution["pr_head"],
                                                        "merged": resolution["merged"], "status": "resolved"}))
     lines = lead_markers + ["", f"**{revision_count(revision, limit)}:** {literal(result['summary'])}", ""]
+    if notes:
+        lines += [notes, ""]
     if result["status"] == "escalated":
         lines += [f"**Escalated:** {literal(result['reason'])} The open findings are below.", ""]
     if result["status"] == "awaiting-approval":
@@ -670,16 +685,17 @@ def remerge_lines(merge, conflicted, run_url):
 
 
 def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, stats=None, flags=(),
-                    focus_error="", evidence=(), pr_head="", knowledge=(), stopped=""):
+                    focus_error="", evidence=(), pr_head="", knowledge=(), stopped="", notes=""):
     """A resolve's comment on the PR (resolve-only: no request, so no factory-revise marker, and it counts toward no
     revision limit). Its factory-resolve marker opens it: the PR head it started from, the default branch's commit it
-    merged, and resolved, which makes this PR head tried (one try per head)."""
+    merged, and resolved, which makes this PR head tried (one try per head). `notes` is the workflow's own notices
+    (soft_notice() and the email note), after the opening line."""
     record = markers.marker("resolve", {"v": 1, "head": pr_head, "merged": merged, "status": "resolved"})
     kept = {k["path"]: k["kept"] for k in result.get("resolve") or []}
     files = ", ".join(path_text(p) for p in conflicted)
     lines = [record] + ([stopped] if stopped else [])
     lines += ["", f"**Merged `{default_branch}` at `{merged[:7]}` into this PR:** resolved conflicts in {files}. "
-             f"{literal(result['summary'])}", "", "### What each resolution kept", ""]
+             f"{literal(result['summary'])}", ""] + ([notes, ""] if notes else []) + ["### What each resolution kept", ""]
     lines += [f"- {path_text(p)}: {literal(kept[p]) if p in kept else 'no note from the agent'}" for p in conflicted]
     lines += [""] + remerge_lines(merge, conflicted, run_url)
     fixes = git("rev-list", "--reverse", "--no-merges", f"{merge}..refs/factory/head").split()
@@ -930,6 +946,157 @@ def commit_changes(sha, auto=None):
     return git("diff-tree", "-r", "-z", "--no-renames", "--root", "--no-commit-id", sha, binary=True)
 
 
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def added_lines(patch):
+    """(path, line number, text) for every line a unified patch adds. It follows the hunk headers' counts, so a line is an
+    added one only inside a hunk, and a line whose content starts with `++` or `@@` is neither a file header nor skipped.
+    `path` is "" when the patch doesn't name one (a deletion, a quoted name)."""
+    path, old, new, number = "", 0, 0, 0
+    for line in patch.split("\n"):
+        if old > 0 or new > 0:
+            if line.startswith("+"):
+                new -= 1
+                yield path, number, line[1:]
+                number += 1
+            elif line.startswith("-"):
+                old -= 1
+            elif line.startswith(" "):
+                old -= 1
+                new -= 1
+                number += 1
+            continue
+        m = HUNK.match(line)
+        if m:
+            old = int(m.group(1)) if m.group(1) is not None else 1
+            number, new = int(m.group(2)), int(m.group(3)) if m.group(3) is not None else 1
+        elif line.startswith("diff --git "):
+            path = ""
+        elif line.startswith("+++ b/"):
+            path = line[6:].split("\t")[0]
+
+
+# CD's user-data rule (2026-12-06) is a prompt (user-data.txt); this is its warn-only echo. An added line holding an
+# email-shaped string gets a note in the PR body or comment, never a refusal. The scan anchors at each `@` and looks back
+# and ahead a bounded distance, so no input is slow, and it skips what is never a person's address.
+LOCAL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
+EMAIL_DOMAIN = re.compile(r"((?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,24})(?![A-Za-z0-9-])")
+USERINFO = re.compile(r"://[^/\s@]{0,150}$")
+RESERVED_DOMAINS = ("example.com", "example.org", "example.net", "gserviceaccount.com", "users.noreply.github.com")
+RETINA_LABEL = re.compile(r"\d+(?:\.\d+)?x\.")
+RESERVED_TLDS = {"example", "test", "invalid", "localhost"}
+FACTORY_ADDRESSES = {"noreply@anthropic.com", "noreply@github.com"}
+MAX_AT_SIGNS = 100
+MAX_EMAIL_NOTES = 5
+
+
+def has_email(text):
+    """Whether `text` holds an email-shaped string that isn't a reserved example address, URL userinfo, `git@host:`, a
+    service account or an address the factory writes (a suffix match on a label boundary: `evilexample.com` isn't
+    `example.com`)."""
+    at = -1
+    for _ in range(MAX_AT_SIGNS):
+        at = text.find("@", at + 1)
+        if at < 0:
+            return False
+        start = at
+        while start > 0 and at - start < 64 and text[start - 1] in LOCAL_CHARS:
+            start -= 1
+        m = EMAIL_DOMAIN.match(text, at + 1) if start < at else None
+        if not m:
+            continue
+        local, domain = text[start:at].lower(), m.group(1).lower()
+        # `icon@2x.png`, `logo@1.5x.webp`: a retina asset name, never an address.
+        if RETINA_LABEL.match(domain) \
+                or domain.rsplit(".", 1)[-1] in RESERVED_TLDS or f"{local}@{domain}" in FACTORY_ADDRESSES \
+                or any(domain == d or domain.endswith("." + d) for d in RESERVED_DOMAINS):
+            continue
+        if (local == "git" and text[m.end():m.end() + 1] == ":") or USERINFO.search(text[max(0, start - 160):start]):
+            continue
+        return True
+    return False
+
+
+def email_locations(base, head, merged=""):
+    """(path, line) of every added line in base..head that holds an email-shaped string, in order, once each; with
+    <merged> (a run that merged the default branch), never the default branch's own commits. Never raises: the note is
+    a courtesy, not a gate."""
+    found = []
+    try:
+        for sha in git("rev-list", head, f"^{base}", *([f"^{merged}"] if merged else [])).split():
+            patch = git("diff-tree", "-p", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--root",
+                        "--no-commit-id", sha, binary=True).decode("utf-8", errors="replace")
+            for path, number, text in added_lines(patch):
+                if has_email(text) and (path, number) not in found:
+                    found.append((path, number))
+                    if len(found) > 1000:
+                        return found
+    except Exception:  # noqa: BLE001 - a warn-only note never costs the run
+        return found
+    return found
+
+
+USER_DATA = pathlib.Path(__file__).resolve().parent / "user-data.txt"
+
+
+def user_data_rule():
+    """Whether the project keeps the user-data rule on: user-data.txt beside this file holds text. A project that empties
+    it turns off the prompt line and the email note both; a missing file keeps the note (the prompt steps fail without
+    it, so a run never gets this far without one)."""
+    try:
+        return bool(USER_DATA.read_text().strip())
+    except FileNotFoundError:
+        return True
+    except (OSError, UnicodeDecodeError):
+        return True
+
+
+EMAIL_NOTE_SHORT = "**Email-shaped text was added.** Check it isn't real user data (the factory only flags it)."
+
+
+def with_notes(build, options):
+    """build(notes) with the fullest notes that fit MAX_POST. The email note is warn-only, so past the cap it shrinks
+    to a fixed line (no paths), then goes, before it could refuse the run; the soft notice always stays."""
+    body = build(options[0])
+    for notes in options[1:]:
+        if len(body.encode()) <= MAX_POST:
+            break
+        body = build(notes)
+    return body
+
+
+def note_options(stage, base, head, merged=""):
+    """The workflow's own notes for a body or comment, fullest first (with_notes): the soft notice for an optional MCP
+    service the run went without (MCP_SOFT), and, for a code stage while the project keeps the user-data rule on, the
+    email note."""
+    soft = soft_notice(os.environ.get("MCP_SOFT", ""))
+    email = email_notice(email_locations(base, head, merged)) \
+        if stage in CODE_STAGES + ("revise",) and user_data_rule() else ""
+    full = "\n\n".join(n for n in (soft, email) if n)
+    short = "\n\n".join(n for n in (soft, EMAIL_NOTE_SHORT if email else "") if n)
+    options = [full]
+    for n in (short, soft):
+        if n not in options:
+            options.append(n)
+    return options
+
+
+def email_notice(locations):
+    """The line a PR body or comment carries when added lines hold email-shaped text: where, never what."""
+    if not locations:
+        return ""
+    shown = []
+    for path, number in locations[:MAX_EMAIL_NOTES]:
+        name = "a file whose name looks like an email address" if has_email(path) \
+            else path_text(path) if path else "a changed file"
+        shown.append(f"{name} line {number}")
+    more = len(locations) - MAX_EMAIL_NOTES
+    return ("**Email-shaped text was added in:** " + ", ".join(shown) + (f", and {more} more" if more > 0 else "")
+            + ". Line numbers are where a commit added the line; a later commit may have moved it. Check it isn't real "
+            "user data (the factory only flags it).")
+
+
 def check_commits(bundle, base, allowed_prefix=None, merged=None):
     """The bundle's commits on <base>, checked; (head, the paths they change). <merged>, for a resolve (process/
     factory.md § Resolving conflicts): the default branch's commit the oldest of them, a merge, brought in. Then the
@@ -1053,8 +1220,10 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
         patch = git("diff-tree", "-p", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "-U0",
                     *against, binary=True)
         total += len(patch)
-        for line in patch.decode("utf-8", errors="replace").split("\n"):
-            if line.startswith("+") and not line.startswith("+++") and TOKEN.search(line):
+        # Hunk by hunk: an added line that starts with `++` is still an added line (a `+++` test would skip it). The
+        # whole-object scan above already sees every new file version; this names the commit.
+        for _, _, text in added_lines(patch.decode("utf-8", errors="replace")):
+            if TOKEN.search(text):
                 raise Refused(f"commit {sha[:12]} adds a credential-like string")
 
         if TOKEN.search(git("log", "-1", "--format=%an%n%ae%n%cn%n%ce%n%B", sha)):
@@ -1540,6 +1709,73 @@ def fit_knowledge(render, knowledge):
     return text
 
 
+# mcp_check.py's `soft` output, as soft_output() writes it: `name:not-connected` or `name:tool-missing=tool+tool`,
+# comma-separated. The two files are frozen apart, so each states the format; test_mcp_check round-trips them.
+_TOOL = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
+SOFT_PAIR = re.compile(rf"([a-z][a-z0-9-]{{0,30}}):(?:(not-connected)|tool-missing=({_TOOL}(?:\+{_TOOL})*))")
+SOFT_CAP = 8
+SOFT_UNREADABLE = ("**An optional service wasn't available to this run** (the factory couldn't read which). The agent "
+                   "worked without it, so nothing it says about that service was checked by the run.")
+
+
+def soft_pairs(raw):
+    """mcp_check.py's `soft` value as (name, tools) pairs, tools None for a service that wasn't connected; None when it
+    doesn't parse, and [] when it's empty."""
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    pairs = []
+    for item in raw.split(","):
+        m = SOFT_PAIR.fullmatch(item)
+        if not m:
+            return None
+        pairs.append((m.group(1), m.group(3).split("+") if m.group(3) else None))
+    return pairs
+
+
+SOFT_BAD = "unreadable"
+
+
+def soft_union(*raws):
+    """The `soft` values of one deliverable's runs (a resumed session's earlier runs and this one) as one value: well-formed
+    pairs, each once, in order. A value that doesn't parse makes the whole result SOFT_BAD, which soft_notice words as its
+    fixed line (and which stays so through later unions): a miss that can't be read is never silently dropped. Pairs past
+    SOFT_CAP are dropped, which no stage reaches: each lists at most four services."""
+    seen = []
+    for raw in raws:
+        if raw is None or raw == "":
+            continue
+        pairs = soft_pairs(raw) if isinstance(raw, str) else None
+        if pairs is None:
+            return SOFT_BAD
+        for name, tools in pairs:
+            code = "not-connected" if tools is None else "tool-missing=" + "+".join(tools)
+            if f"{name}:{code}" not in seen:
+                seen.append(f"{name}:{code}")
+    return ",".join(seen[:SOFT_CAP])
+
+
+def soft_notice(raw):
+    """The paragraph a PR body or comment carries when an optional MCP service (`required: false`) wasn't available to
+    the run: mcp_check.py's `soft` output, from the frozen job record, rebuilt here from validated names and fixed
+    phrases, so neither the runtime's text nor the agent's can shape it. "" when nothing was missing; a fixed line
+    when the value can't be read, never nothing."""
+    pairs = soft_pairs(raw)
+    if pairs is None:
+        return SOFT_UNREADABLE
+    if not pairs:
+        return ""
+    said = []
+    for name, tools in pairs:
+        if tools is None:
+            said.append(f"`{name}` wasn't connected, so the agent had no data from it")
+        else:
+            said.append(f"`{name}` connected but didn't offer {', '.join(f'`{t}`' for t in tools)}; any other tools "
+                        "listed for it were available")
+    return ("**Optional services missing from this run:** " + "; ".join(said) + ". The run went on without them, "
+            "and nothing the agent says about what they hold was checked by the run.")
+
+
 def run_stats(stats):
     """Cost, turns and models from the agent job's record of the run, or None."""
     if not isinstance(stats, dict):
@@ -1779,7 +2015,7 @@ def code_sections(result, stage, paths, exists, flags, focus_error, evidence, us
 
 def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists=None, present=None, plan_gates=None,
             flags=(), focus_error="", release=None, evidence=(), user_changes=USER_CHANGES_HEADING, revisable=None,
-            parts=None, document=None, moved=None, head="", overlaps=(), knowledge=()):
+            parts=None, document=None, moved=None, head="", overlaps=(), knowledge=(), notes=""):
     """The PR description. A code PR's is rendered from the result's brief, in the template's fixed order; a document
     PR's is the committed document's own (`document`, published_document(): a plan's or spec's Approval Brief, a split
     record), with the factory's lines around it. `parts` is a split's, from its split record. `exists` says whether a
@@ -1793,7 +2029,8 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     and is left out, with a line in the record saying so, when it would push the body past MAX_POST (markers.fit).
     `overlaps` is overlap_lines() over the whole PR: a code PR lists them under Review focus. `knowledge` is the
     knowledge dropdown of the run that wrote this body (knowledge_lines()), after the agent record;
-    the copy goes before it does when the body is at its size cap."""
+    the copy goes before it does when the body is at its size cap. `notes` is the workflow's own notices (an optional
+    MCP service the run went without, and the email note), after the opening line."""
     present = paths if present is None else present
     exists = exists or (lambda path: pathlib.Path(path).exists())
     code = stage in CODE_STAGES
@@ -1815,6 +2052,8 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     elif not code:
         lines += [f"**{escape(result['deliverable'])} {stage}, for your approval:** `{escape(result['document'])}`. "
                   f"Merging this PR approves it and starts the next stage; closing it stops the issue.", ""]
+    if notes:
+        lines += [notes, ""]
     if result.get("status") == "unfinished":
         lines += [f"**Unfinished:** the run stopped before it finished, with this left: {literal(result['reason'])} "
                   f"The issue's comment says how to carry it on.", ""]
@@ -1912,6 +2151,12 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
 
 
 def main():
+    if sys.argv[1:2] == ["soft-notice"]:
+        # A report job's comment: the notice for MCP_SOFT (the agent job's `mcp-soft` output), after a blank line, or nothing.
+        notice = soft_notice(os.environ.get("MCP_SOFT", ""))
+        if notice:
+            print(f"\n{notice}")
+        return 0
     bundle, base, result_path, issue, run_url, out_dir = sys.argv[1:7]
     stage = sys.argv[7] if len(sys.argv) > 7 else "implement"
     stats_path = sys.argv[8] if len(sys.argv) > 8 else ""
@@ -1983,10 +2228,10 @@ def main():
             # Where to look and the knowledge record, from git's own merge: what the resolution and its fixes changed.
             flags = focus_flags(rules, auto, head)
             stopped = stopped_marker(result, head, resolve=True)
-            body = fit_knowledge(lambda k: resolve_comment(result, run_url, paths, merge, merged, conflicted,
-                                                           default_branch, stats, flags, focus_error, evidence,
-                                                           pr_head=base, knowledge=k, stopped=stopped),
-                                 knowledge_lines())
+            body = with_notes(lambda n: fit_knowledge(
+                lambda k: resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, stats, flags,
+                                          focus_error, evidence, pr_head=base, knowledge=k, stopped=stopped, notes=n),
+                knowledge_lines()), note_options(stage, base, head, merged))
         elif stage == "revise":
             revision, limit = int(os.environ["REVISION"]), int(os.environ["REVISION_LIMIT"])
             # Past the limit still runs (CD, 2026-12-13): only a revision below 1 is wrong.
@@ -2016,13 +2261,12 @@ def main():
                                       stopped_marker(result, head))
             # The optional parts never cost the post: the verification's copy gives way first (markers.fit), then the
             # knowledge dropdown, then the overlap list.
-            body = fit(lambda o: fit_knowledge(lambda k: revise_comment(result, revision, limit, run_url, paths, stats,
-                                                                        flags, focus_error, evidence, ledger=ledger,
-                                                                        head=head, overlaps=o, knowledge=k,
-                                                                        resolution=resolution, skipped=skipped,
-                                                                        stopped=stopped),
-                                               knowledge_lines()),
-                       overlap_lines(read_overlaps(), "since"), MAX_POST)
+            body = with_notes(lambda n: fit(lambda o: fit_knowledge(
+                lambda k: revise_comment(result, revision, limit, run_url, paths, stats, flags, focus_error, evidence,
+                                         ledger=ledger, head=head, overlaps=o, knowledge=k, resolution=resolution,
+                                         skipped=skipped, stopped=stopped, notes=n),
+                knowledge_lines()), overlap_lines(read_overlaps(), "since"), MAX_POST),
+                note_options(stage, base, head, merged))
         else:
             # Changed paths that exist at the head: a move is one file, at its new path.
             present = git_names(git("diff", "--name-only", "-z", "-M", "--diff-filter=d", base, head, binary=True))
@@ -2033,15 +2277,14 @@ def main():
             flags, user_changes = focus_flags(rules, start, head), publish_user_changes_heading()
             # The optional parts never cost the post: the brief's copy gives way first (markers.fit), then the
             # knowledge dropdown, then the overlap list.
-            body = fit(lambda o: fit_knowledge(lambda k: pr_body(result, issue, run_url, paths, stage, stats,
-                                                                 present=present, plan_gates=plan_gates, flags=flags,
-                                                                 focus_error=focus_error, release=release,
-                                                                 evidence=evidence, user_changes=user_changes,
-                                                                 parts=parts, document=document,
-                                                                 moved=(moved_from, base) if moved_from else None,
-                                                                 head=head, overlaps=o, knowledge=k),
-                                               knowledge_lines(BODY_KNOWLEDGE)),
-                       overlap_lines(read_overlaps()) if stage in CODE_STAGES else [], MAX_POST)
+            body = with_notes(lambda n: fit(lambda o: fit_knowledge(
+                lambda k: pr_body(result, issue, run_url, paths, stage, stats, present=present, plan_gates=plan_gates,
+                                  flags=flags, focus_error=focus_error, release=release, evidence=evidence,
+                                  user_changes=user_changes, parts=parts, document=document,
+                                  moved=(moved_from, base) if moved_from else None, head=head, overlaps=o, knowledge=k,
+                                  notes=n),
+                knowledge_lines(BODY_KNOWLEDGE)), overlap_lines(read_overlaps()) if stage in CODE_STAGES else [],
+                MAX_POST), note_options(stage, base, head))
             # A continued execution's body is rewritten only when it's done, so its gate stop's comment lists
             # what this segment changed.
             if focus_error and stage in CODE_STAGES:

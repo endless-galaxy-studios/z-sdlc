@@ -72,6 +72,7 @@
 #                         (the catalog's): a Next ID line both changed, and nothing else beside it, takes the side
 #                         with the higher ID, its line as that side wrote it (`Next ID: **D24**` or
 #                         `**Next ID:** D24`; the default branch's on a tie). The result is written to <main>
+# (resume_state.py restore lays the same files over a restored plan base.)
 # check and switch run in an agent job before its agent, from the frozen copy in $CHECKS, check first.
 set -euo pipefail
 

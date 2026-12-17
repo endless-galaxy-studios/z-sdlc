@@ -1,0 +1,1 @@
+User data rule: never copy a user's data (emails, names, account fields, text a user wrote, anything the data services return about a person) into a commit, a test fixture, evidence or the PR brief. Use synthetic data instead, with the reserved example domains (example.com, example.org, example.net) for addresses, and scrub such fields from anything you quote.

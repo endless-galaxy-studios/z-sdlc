@@ -37,6 +37,124 @@ Each entry contains:
 
 ---
 
+## 2026-12-16: CD's answers on the factory's open questions, the code half: a stage fails when its MCP service doesn't connect, optional services, four execution slots, the user-data rule, a standard evidence helper, a worker cap, and fixtures by tar [contract-change]
+
+**Origin:** CD's answers (2026-12-16, the entry below has the text half), and fixes a project that installed the
+bundle built and proved on v3.2: z-sdlc reviewed each before (its fail-closed check, its optional services and four
+slots, its user-data rule and its smoke fixes), and they are ported here onto v4's code, since v4 rewrote what they
+sat on. Fixes found in a project go straight into the bundle (CD, 2026-10-12) and to the incubator with
+`--to-incubator`.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`:**
+   - **A stage fails when one of its MCP services doesn't connect** (`mcp_check.py`, new): `services.py` writes the
+     stage's expected list before the agent, and the check reads the init event after it, in implement and execute,
+     revise, plan and spec, and revise-doc, on every path v4 added (a continued execution, a pause, the replay onto a
+     newer default branch, a resumed or lost plan). `MCP_DISCOVERY_CACHE=0` on every agent step.
+     `workflow_policy.py`'s `mcp_check_failures` holds every agent job that builds settings with `services.py` to
+     that shape, and `tests/test_planning_probe.py` covers a dropped, moved or weakened check.
+   - **Optional services and four execution slots:** `required` (MCP entries, default true) makes an outage soft
+     (missing from init, not connected, a missing tool) but never a defect (a rejected entry, one listed twice, an
+     unknown status); the factory's code writes the notice (`implement_guard.py soft-notice`) and a resumed plan keeps
+     its earlier part's misses (`resume_state.py soft-save`, `soft-union`). `FACTORY_EXEC_SVC_1` to `_4`.
+     `factory-smoke`'s `mcp-services` job uses slot 4 with Sentry's scheme and an optional stand-in that can't connect.
+   - **The user-data rule:** every planning and execution prompt reads `user-data.txt`; `implement_guard.py` warns on
+     the PR about email-shaped strings the commits add outside the example domains (file and line, never the address,
+     at most five); an empty file turns both off. The commit check's credential scan reads added lines by the diff's
+     own hunk counts (`added_lines()`), where it took any line starting `+++` for a file header (the whole-object
+     scan already caught a key on such a line: tested, refused).
+   - **Smoke's two fixes:** node-firebase's `test-services.sh` reads `ss`'s addresses in either notation (a container
+     with IPv6 on shows `127.0.0.2` as `[::ffff:127.0.0.2]`, which stopped three smoke jobs) and holds the fixed ports
+     to an allowlist (a listener on every address passed before). The tool-policy probe reads
+     `.github/factory/factory.json`, not `README.md`, which a project may not have, and `probe_check.py` takes a
+     refusal from the result's error flag alone, not the word "denied" anywhere; the transcript is uploaded when it
+     holds none of the job's secrets. Smoke's isolation line says what it checked: "no probed host or LAN port
+     answered".
+   - **A standard evidence helper** (`evidence_helper.mjs` and its types, new; `tests/evidence_helper_check.mjs` and
+     `tests/test_evidence_helper.py`): the pilot project's helper, made generic, so a project switches it on with a
+     few lines instead of keeping its own (CD, 2026-12-16). Its tests run offline with stand-ins; no browser-host run
+     has used it yet.
+   - **A worker cap:** every profile that runs Vitest passes `--maxWorkers`, at most 2 (the strict tier's default
+     share), at least 1 (`tests/test_test_workers.py` keeps the four copies identical and the cap in step with
+     `host/setup.sh`).
+   - **Fixtures by tar,** so a fetched binary keeps its execute bit; the fixtures job's comments say a secret is
+     optional.
+   - **A reproduce report** promises a plan only when the issue is waiting for one (`PLAN_WAITING`).
+2. **`bundles/factory/seed/user-data.txt`** (new) and its entry in `import.json`'s `seed` list; the seed
+   `factory.json`'s `fixtures._doc`.
+3. **`process/factory.md`:** D2 rule 9 (the check, `required`, four slots), rule 10 (smoke's new probe), D3 rule 6
+   (the user-data rule), § Reproducing in a browser (the evidence helper), and the helper's wording in rules 5 and 7
+   and the migration list; the mirrored rule's copies in `sdlc-implement`, `sdlc-revise` and `sdlc-reproduce`.
+4. **`skeleton/contract_changes.yaml`:** 0037.
+
+**Rationale:** each closes a gap a real run found, and the project that found it stops carrying its own copy.
+
+---
+
+## 2026-12-16: CD's answers on the factory's open questions, the text half: fixtures without a secret, any content behind a service, Railway's IaC, a backup before a data change, change checks' pictures, test workers, and projects adopt as little as possible
+
+**Origin:** CD went through the factory's open questions one by one (2026-12-16), most of them raised by a project
+that installed the bundle (the second one after the pilot project), and asked for all of them before v4 is cut
+again (no project had migrated to it).
+
+**Changes made:**
+
+1. **`process/factory.md`:**
+   - **D2 rule 7:** fixtures are for anything the offline agent job can't fetch itself; a source that needs no secret
+     leaves `secret` empty (the job already handled it: the export, the leak check and `workflow_policy.py` all skip
+     an empty name). The job packs the directory with tar, so a fetched binary keeps its execute bit (the code
+     follows in the bundle's import entry).
+   - **D2 rule 9:** its last sentence, "Point an execution entry only at content CD's own reviewed sources write", and
+     the warning before it go. The services the stages need (a project's database, its search, its error tracker)
+     all return text other people write, so the sentence ruled out the services the stages are meant to have; the
+     rule's other requirements still bound an entry.
+   - **D4 rule 13:** a release-branch project's broker may run an operation that changes data when a backup comes
+     earlier in the same gate, and undoing it is CD restoring that backup. Railway's `.railway/railway.ts` never takes
+     effect on a deploy (Railway's docs: "Railway doesn't read `.railway/` during deploys"), only through `railway
+     config apply`, which is CD's, as a production gate; `railway.json` and `railway.toml` are deprecated and stop
+     being read on 2027-01-01. Railway has no read-only token, so no factory job holds one, and the factory never uses
+     Railway's apply-on-merge Action (rule 14).
+   - **D6 rule 3:** "the browser looks up no name itself" covers Chrome only. Playwright's own request APIs under a
+     client's context proxy run in its server on the host and can make the host look a name up; the outbound block
+     still refuses the connection, and closing the lookup would take a change on the browser host, outside the
+     bundle (read from Playwright 1.60's source, not observed).
+   - **§ Reproducing in a browser:** a browser check of a change, not a bug (execute's UI smoke check, a review
+     round's Step 0.5), ships its pictures the same way: one spec on the project's harness, its files under
+     `.factory/evidence/` with `bug` false, and a reproduction's verifying run and filmed pass still last. A project's
+     execute run drove the browser 11 times and its PR got no pictures. The mirrored rule also says a component test
+     (jsdom) is no reason to skip the browser for a bug a user sees: a project's implement run skipped it that way.
+   - **§ Stack Profiles:** § Test workers (every profile that runs Vitest caps `--maxWorkers` at 2, at least 1, since
+     the strict tier's limits sit on the runner user's slice, which the job's container can't see: one project's job
+     started 36 workers and slow suites timed out; the code follows in the bundle's import entry); `test-services.sh`'s
+     listener check reads IPv6-mapped addresses, and Docker leaves IPv6 off by default, so a profile tested on a
+     workstation can pass where the runner host fails; `tsx`'s command-line tool exits in the sandbox (`listen EPERM`
+     on its IPC pipe), so scripts use `node --import tsx`; node-firebase's requirements say a test setup drops
+     `FIREBASE_CONFIG` under `firebase emulators:exec`, which sets it, and which firebase-admin reads ahead of
+     `GCLOUD_PROJECT`.
+2. **`skills/sdlc-implement`, `sdlc-revise`, `sdlc-reproduce`:** the mirrored browser rule, as above, and the
+   mirrored sandbox rule gains **Long output**: Claude Code saves a result too long to return under `/github/home`,
+   which the tool policy denies (`Read(//github/**)`), so a project's execute run was refused all six reads of its
+   saved outputs. An allow never carves out of a deny, and a `!` pattern can't reach a `//` rule, so narrowing the deny
+   would mean listing every other path under `/github` as a deny of its own, which can't be checked off a runner.
+   Instead the agent sends a long command's output to a file under `.factory/` and searches it. A service's tool
+   result that's cut to a preview stays unreadable: the agent asks it again more narrowly.
+3. **`skills/sdlc-execute`, `sdlc-lite-execute`:** in a factory run, the UI smoke check is one spec on the project's
+   harness (`repro-<issue>-smoke-<slug>.spec.ts`, so the pattern that runs reproduction specs picks it up), kept for
+   the stage and run once more in § 4 after the last fix, before a reproduction's runs, then deleted unless the plan
+   keeps it.
+4. **`process/production-gates.md`:** the rollback line allows a data change on a broker that can't roll back, after
+   a backup in the same gate.
+5. **`knowledge/data-modeling/anti-patterns/common-modeling-mistakes.yaml`:** `missing-field-not-false`: a Firestore
+   document that omits a boolean isn't matched by `== false` or `!= true`.
+6. **`CLAUDE.md`, `process/project-section-markers.md`:** projects adopt as little as possible (CD, 2026-12-16): what
+   two projects implement with only trivial differences ships as upstream's standard, which a project switches on.
+
+**Rationale:** each answer closes a gap a real run found, in the docs every project reads, so no project has to learn
+it again or carry its own copy.
+
+---
+
 ## 2026-12-16: A re-run says its comment once, smoke probes the pause hook, and the replay takes the higher `Next ID` (the factory imported from the incubator, 9bbaac9..bd4f666)
 
 **Origin:** v4.0.0's follow-ups (CD, 2026-12-16: ship them all as v4.0.1), and a live run whose writer job, re-run

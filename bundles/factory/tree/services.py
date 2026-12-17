@@ -1,12 +1,12 @@
-"""External services for factory agents (.github/factory/services.json; README § Services).
+"""External services for factory agents (.github/factory/services.json; process/factory.md D2 rules 9 and 10).
 
-Usage: python3 -I services.py <services.json> <stage> <base-settings> <out-settings> <context-out> <mcp-config>
+Usage: python3 -I services.py <services.json> <stage> <base-settings> <out-settings> <context-out> <mcp-config> [<expected-out>]
 
 Builds a stage's sandbox settings from a frozen base file plus the services that stage may use, writes
 a non-secret services context for the agent, and adds MCP servers to the MCP config. Credentials sit
 in fixed slots, GitHub secrets the agent step's env references literally (a workflow can't name a secret
 at runtime): FACTORY_SVC_1..4 for the planning stages (plan, spec; the factory-planning environment's
-secrets) and FACTORY_EXEC_SVC_1..2 for the execution stages (implement, execute, revise; repository
+secrets) and FACTORY_EXEC_SVC_1..4 for the execution stages (implement, execute, revise; repository
 secrets). The slot values never pass through this script.
 
 - env services (planning only): the slot is masked in the Bash sandbox (sandboxed commands see a
@@ -18,6 +18,12 @@ secrets). The slot values never pass through this script.
   redirect to another origin but keeps a custom header, so the credential reaches no URL but the configured one.
   The tools the agent may call are the entry's `tools` (all the server's when an entry gives none, for
   planning only): they go into the settings' permissions.allow, and auto mode can't prompt for others.
+- With <expected-out>, the stage's mcp services (names and final tool names, built as the permissions' are) are also written there, for mcp_check.py to
+  judge the run by after the agent. An entry's `required` (default true; mcp entries only) goes with each: a server with
+  required false that doesn't connect, or lacks a listed tool, doesn't fail the run: mcp_check.py reports it as
+  soft_missing, which the publish guard prints in the PR or comment (the `tools` allowlist still keeps a missing tool
+  uncallable). Give it a path the agent can't write (the frozen $CHECKS): the agent step
+  starts with the workspace's services.json, which the agent may have changed by the time the run is judged.
 - Every slot is masked in every run, configured or not, so a secret set for a service another stage
   uses never reaches sandboxed Bash in plain text (the env scrub only strips credential-shaped names).
 - A service is wired only for the stages it lists, and an entry's stages come from one tier: planning
@@ -26,7 +32,7 @@ secrets). The slot values never pass through this script.
 - Masking limits where a credential goes, not what it can do: every entry must declare read_only, CD's
   attestation that the credential itself is read-only at its source (the key can't write on the server,
   a database login has only SELECT; a service's own read-only mode or a tools list isn't enough, D2 rule
-  8). A response that echoes request headers back would show the agent the real value, so never point a
+  9). A response that echoes request headers back would show the agent the real value, so never point a
   real credential at one.
 """
 
@@ -36,7 +42,7 @@ import re
 import sys
 
 SLOTS = [f"FACTORY_SVC_{n}" for n in range(1, 5)]
-EXEC_SLOTS = [f"FACTORY_EXEC_SVC_{n}" for n in range(1, 3)]
+EXEC_SLOTS = [f"FACTORY_EXEC_SVC_{n}" for n in range(1, 5)]
 STAGES = {"plan", "spec"}
 EXEC_STAGES = {"implement", "execute", "revise"}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -67,7 +73,10 @@ def load(path):
         names.add(name)
         where = f"service {name}"
         allowed = {"name", "stages", "slot", "attach", "read_only", "domains", "auth"} if s.get("attach") == "env" \
-            else {"name", "stages", "slot", "attach", "read_only", "url", "prefix", "tools"}
+            else {"name", "stages", "slot", "attach", "read_only", "url", "prefix", "tools", "required"}
+        if "required" in s and s.get("attach") != "mcp":
+            raise Invalid(f"{where}: required applies only to an attach mcp service (an env service has no startup "
+                          f"check to require)")
         if set(s) - allowed:
             raise Invalid(f"{where}: unknown fields {sorted(set(s) - allowed)}")
         stages = s.get("stages")
@@ -106,6 +115,8 @@ def load(path):
             if not isinstance(s.get("prefix", ""), str) \
                     or not re.fullmatch(r"(?:[A-Za-z](?:[A-Za-z-]{0,18}[A-Za-z])? ?)?", s.get("prefix", "")):
                 raise Invalid(f"{where}: prefix must be a short scheme such as 'Bearer ' or 'Sentry-Bearer '")
+            if "required" in s and not isinstance(s["required"], bool):
+                raise Invalid(f"{where}: required must be true or false")
         else:
             raise Invalid(f"{where}: attach must be env or mcp")
     return services
@@ -115,12 +126,22 @@ def for_stage(services, stage):
     return [s for s in services if stage in s["stages"]]
 
 
+def mcp_services(services, stage):
+    """The stage's MCP services: what is wired into its config, its permissions and its expected list."""
+    return [s for s in for_stage(services, stage) if s["attach"] == "mcp"]
+
+
+def tool_names(s):
+    """The final names of the tools an entry lists, as the runtime shows and permits them. mcp_check.py compares
+    these verbatim."""
+    return [f"mcp__{s['name']}__{t}" for t in s.get("tools", [])]
+
+
 def mcp_tools(services, stage):
     """The MCP tools the stage's agent may call: each entry's tools, or its whole server when it lists none."""
     names = []
-    for s in for_stage(services, stage):
-        if s["attach"] == "mcp":
-            names += [f"mcp__{s['name']}__{t}" for t in s["tools"]] if s.get("tools") else [f"mcp__{s['name']}"]
+    for s in mcp_services(services, stage):
+        names += tool_names(s) or [f"mcp__{s['name']}"]
     return names
 
 
@@ -161,20 +182,32 @@ def context(services, stage):
                             "note": "the variable holds a placeholder; the proxy swaps in the real value "
                                     "only on requests to these domains"})
         else:
-            entries.append({"name": s["name"], "tools": s.get("tools", []),
-                            "note": "use its MCP tools (the listed ones, or all of the server's when none are listed); "
-                                    "its credential never reaches the sandbox"})
+            note = ("use its MCP tools (the listed ones, or all of the server's when none are listed); "
+                    "its credential never reaches the sandbox")
+            required = s.get("required", True)
+            if not required:
+                note += ("; this service is optional: if its tools aren't available to you, say so in your result "
+                         "and never imply you checked it")
+            entries.append({"name": s["name"], "mcp_server": s["name"], "tools": s.get("tools", []),
+                            "required": required, "note": note})
     return {"services": entries}
 
 
 def mcp_servers(services, stage):
     return {s["name"]: {"type": "http", "url": s["url"],
                         "headers": {"Authorization": f"{s.get('prefix', '')}${{{s['slot']}}}"}}
-            for s in for_stage(services, stage) if s["attach"] == "mcp"}
+            for s in mcp_services(services, stage)}
+
+
+def expected(services, stage):
+    """The MCP servers the stage's run must have connected, and the tools each must offer (mcp_check.py)."""
+    return {"stage": stage, "services": [{"name": s["name"], "tools": tool_names(s), "required": s.get("required", True)}
+                                         for s in mcp_services(services, stage)]}
 
 
 def main():
     path, stage, base_path, out_path, context_path, mcp_path = sys.argv[1:7]
+    expected_path = sys.argv[7] if len(sys.argv) > 7 else None
     try:
         services = load(path)
         base = json.loads(pathlib.Path(base_path).read_text())
@@ -187,6 +220,8 @@ def main():
             raise Invalid(f"service names clash with existing MCP servers: {sorted(clash)}")
         mcp.setdefault("mcpServers", {}).update(extra)
         pathlib.Path(mcp_path).write_text(json.dumps(mcp) + "\n")
+        if expected_path:
+            pathlib.Path(expected_path).write_text(json.dumps(expected(services, stage)) + "\n")
     except (Invalid, OSError, ValueError) as e:
         print(f"::error::services: {e}")
         return 1

@@ -172,6 +172,16 @@ class AnotherProject(unittest.TestCase):
                 self.assertIn("0 violations", r.stdout)
 
     @unittest.skipUnless(HAS_YAML, "needs PyYAML")
+    def test_the_policy_runs_isolated(self):
+        # The factory runs its scripts with -I, which keeps the script's own directory off sys.path unless the script
+        # puts it there; workflow_policy.py imports services.py from beside itself.
+        if subprocess.run([sys.executable, "-I", "-c", "import yaml"], capture_output=True).returncode:
+            self.skipTest("PyYAML isn't importable under -I here")
+        r = subprocess.run([sys.executable, "-I", str(FACTORY / "workflow_policy.py"), str(self.out), str(self.factory)],
+                           capture_output=True, text=True, cwd=self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    @unittest.skipUnless(HAS_YAML, "needs PyYAML")
     def test_the_policy_reads_the_labels_from_factory_json(self):
         # With this project's factory.json, the other project's planning jobs are on unknown runners.
         shutil.copy(FACTORY / "factory.json", self.factory / "factory.json")
@@ -236,6 +246,31 @@ class Fixtures(unittest.TestCase):
                 self.assertNotIn("ART_API_KEY", jobs[1])
         code, output = self.policy()
         self.assertEqual(code, 0, output)
+
+    @unittest.skipUnless(HAS_YAML, "needs PyYAML")
+    def test_the_fixtures_travel_as_a_tar(self):
+        import yaml
+        # An artifact is a zip, which drops file modes: the fixtures job packs a tar before its upload, and every
+        # agent job that downloads the artifact unpacks it, under the same condition, before anything else runs.
+        for name, downloads in (("factory-implement.yml", 2), ("factory-revise.yml", 1)):
+            jobs = yaml.safe_load(self.rendered[name])["jobs"]
+            with self.subTest(workflow=name):
+                steps = jobs["fixtures"]["steps"]
+                upload = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+                self.assertEqual(steps[upload]["with"]["path"], "${{ runner.temp }}/factory-fixtures.tar")
+                self.assertIn("tar -cf \"$RUNNER_TEMP/factory-fixtures.tar\"", steps[upload - 1]["run"])
+                seen = 0
+                for job_id, job in jobs.items():
+                    steps = job.get("steps") or []
+                    for i, step in enumerate(steps):
+                        if (str(step.get("uses", "")).startswith("actions/download-artifact@")
+                                and (step.get("with") or {}).get("name") == "factory-fixtures"):
+                            seen += 1
+                            unpack = steps[i + 1]
+                            self.assertEqual(unpack.get("name"), "Unpack the fixtures", job_id)
+                            self.assertEqual(unpack.get("if"), step.get("if"), job_id)
+                            self.assertIn("tar -xf", unpack["run"])
+                self.assertEqual(seen, downloads)
 
     def test_a_projects_own_fixtures_job_is_its_own(self):
         # The policy reads every workflow; a project's ci.yml may have a job of that name.

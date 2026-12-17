@@ -48,8 +48,13 @@ Allowlists, not blocklists:
   .github/factory/*-tools.args file that exists; no env (workflow, job or agent step) that sets
   FACTORY_TOOL_ARGS, an Anthropic variable or a token, or references any secret but CONTEXT7_API_KEY.
   The services' credential slots are the exception, in an agent step whose job builds its settings with
-  services.py: FACTORY_SVC_1..4 in a planning job only, FACTORY_EXEC_SVC_1..2 in an implement or
-  revise job only, each exactly its own secret (process/factory.md, D2 rule 8 and D3 rule 4).
+  services.py: FACTORY_SVC_1..4 in a planning job only, FACTORY_EXEC_SVC_1..4 in an implement or
+  revise job only, each exactly its own secret (process/factory.md, D2 rule 9 and D3 rule 4).
+- The MCP check (mcp_check.py): a stage's agent job that builds its settings with services.py passes it the
+  expected list in the frozen $CHECKS and won't start the agent without one; every agent step there turns the MCP
+  discovery cache off (MCP_DISCOVERY_CACHE "0"); one step with id `mcp`, after the last agent step, runs the frozen
+  check on that list unless the run was cancelled; and the package step needs it to have passed. Smoke's probes,
+  which check their own runs, are exempt.
 - The OAuth secret appears only as an agent step's claude_code_oauth_token, or in the step env of
   a run step in an agent job (the probes and scans that compare against it).
 - The factory App's key appears only as the private-key input of actions/create-github-app-token,
@@ -100,7 +105,10 @@ import sys
 
 import yaml
 
+# The factory directory's own modules, found beside this file so the script also runs under `python3 -I`: the
+# credential slots are defined in services.py once, and it validates the services.json checked below.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import services  # noqa: E402
 import settings as factory_settings  # noqa: E402
 
 ACTION = "anthropics/claude-code-action@"
@@ -138,14 +146,17 @@ FLAG_VALUES = {
 ENV_NAME = re.compile(r"TOKEN|^ANTHROPIC_|^CLAUDE_CODE_OAUTH|^FACTORY_TOOL_ARGS$|_PAT$|PRIVATE_KEY", re.I)
 
 
-SERVICE_SLOTS = {f"FACTORY_SVC_{n}" for n in range(1, 5)}
-EXEC_SERVICE_SLOTS = {f"FACTORY_EXEC_SVC_{n}" for n in range(1, 3)}
+SERVICE_SLOTS = set(services.SLOTS)
+EXEC_SERVICE_SLOTS = set(services.EXEC_SLOTS)
 # The execution stages' workflows (implement and execute share factory-implement.yml), on the strict tier.
 EXECUTION_WORKFLOWS = {"factory-implement.yml", "factory-revise.yml"}
 SERVICES_RUN = re.compile(r"python3 -I \.github/factory/services\.py \.github/factory/services\.json ")
 PLANNING_WORKFLOWS = {"factory-plan.yml", "factory-spec.yml", "factory-revise-doc.yml"}
 # The planning stages' sandbox probe (D2 rule 5): proven in their tier and job setup, so it runs where they run.
 PLANNING_PROBES = {("factory-smoke.yml", "planning-sandbox")}
+# The MCP check's step, exactly: the frozen script on the frozen list, against the agent step's execution file.
+MCP_EXPECTED = '"$CHECKS/mcp-expected.json"'
+MCP_CHECK_RUN = f'/usr/local/bin/python3 -I "$CHECKS/mcp_check.py" {MCP_EXPECTED} "$EXEC"'
 PRODUCTION_WORKFLOW = "factory-gate.yml"
 # Its one job on the production runner; CD's gates go through the broker there too, so no hosted job takes the
 # production environment.
@@ -493,6 +504,36 @@ def sandbox_failures(name, job, workflow_env, agent_steps):
     return failures
 
 
+def mcp_check_failures(name, steps):
+    """A stage job that builds its settings with services.py judges its run by the MCP check before anything leaves it
+    (process/factory.md D2 rule 9): see the module docstring. A step left out, reordered or weakened would let a run
+    whose service never connected publish as if it had the data."""
+    failures = []
+    agents = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith(ACTION)]
+    for s in steps[:agents[0]]:
+        run = str(s.get("run", ""))
+        # The services.py call, its continued lines joined, ends with the list; and the agent never starts without one.
+        calls = [line for line in run.replace("\\\n", " ").split("\n") if SERVICES_RUN.search(line)]
+        if calls and (any(not line.rstrip().endswith(MCP_EXPECTED) for line in calls)
+                      or f"[ -s {MCP_EXPECTED} ]" not in run):
+            failures.append(f"{name}: services.py must write the MCP check's list ($CHECKS/mcp-expected.json), and the "
+                            "step must refuse to start the agent without it")
+    for i in agents:
+        if str((steps[i].get("env") or {}).get("MCP_DISCOVERY_CACHE", "")) != "0":
+            failures.append(f"{name} / {steps[i].get('name', 'agent step')}: MCP_DISCOVERY_CACHE must be \"0\" where the "
+                            "MCP check judges the run")
+    checks = [i for i, s in enumerate(steps) if s.get("id") == "mcp"]
+    packages = [i for i, s in enumerate(steps) if s.get("id") == "package"]
+    if len(checks) != 1 or checks[0] < agents[-1] or str(steps[checks[0]].get("run", "")).strip() != MCP_CHECK_RUN \
+            or "!cancelled()" not in str(steps[checks[0]].get("if", "")):
+        failures.append(f"{name}: needs one step with id mcp after its last agent step, running {MCP_CHECK_RUN} "
+                        "unless the run was cancelled")
+    elif not packages or any(i < checks[0] or "steps.mcp.outcome == 'success'" not in str(steps[i].get("if", ""))
+                             for i in packages):
+        failures.append(f"{name}: its package step must come after the MCP check and need steps.mcp.outcome == 'success'")
+    return failures
+
+
 def agent_failures(name, job, workflow_env, factory_dir, workflow_name=""):
     failures = []
     steps = job.get("steps") or []
@@ -511,10 +552,12 @@ def agent_failures(name, job, workflow_env, factory_dir, workflow_name=""):
 
     envs = [("workflow", workflow_env), ("job", job.get("env") or {})]
     envs += [(s.get("name", "agent step"), s.get("env") or {}) for s in steps if str(s.get("uses", "")).startswith(ACTION)]
-    # Service credential slots (README § Services) may reach an agent step, each exactly its own secret,
+    # Service credential slots (process/factory.md D2 rule 9) may reach an agent step, each exactly its own secret,
     # when the job builds its sandbox settings with services.py, which masks every slot: a planning job its
-    # own four, an execution job (strict tier) its own two. A planning slot never reaches a strict-tier job.
+    # own four, an execution job (strict tier) its own four. A planning slot never reaches a strict-tier job.
     builds_services = any(SERVICES_RUN.search(str(s.get("run", ""))) for s in steps[:first_agent])
+    if builds_services and workflow_name != "factory-smoke.yml":
+        failures += mcp_check_failures(name, steps)
     for where, env in envs:
         for key, value in env.items():
             planning = workflow_name in PLANNING_WORKFLOWS or (workflow_name, name) in PLANNING_PROBES
@@ -891,8 +934,6 @@ def main():
     # The services the planning stages may use: a malformed entry would fail every planning run.
     services_file = factory_dir / "services.json"
     if services_file.exists():
-        sys.path.insert(0, str(factory_dir))
-        import services  # noqa: E402 (the factory directory's own module)
         try:
             services.load(services_file)
         except services.Invalid as e:

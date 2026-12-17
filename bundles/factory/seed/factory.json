@@ -24,7 +24,7 @@
     "host_probes": ""
   },
   "stack": {
-    "_doc": "The stack profile (profiles/<profile>/: the job image, install.sh, test-services.sh, with-test-services, verify) and where this project keeps what it works on. agent_job.sh reads these at run time. Two optional keys, for a profile that reads them (django-node): test_settings, the settings module its manage.py commands run under, and suite_minutes, the full suite's serial time on the runner host plus a margin (process/factory-runbook.md § 3.5), without which only labelled test runs start.",
+    "_doc": "The stack profile (profiles/<profile>/: the job image, install.sh, test-services.sh, with-test-services, verify) and where this project keeps what it works on. agent_job.sh reads these at run time. Two optional keys, for a profile that reads them (django-node): test_settings, the settings module its manage.py commands run under, and suite_minutes, the full suite's serial time on the runner host plus a margin (process/factory-runbook.md § 3.5), without which only labelled test runs start. And gates, for every profile: the project's own CI checks that no verify area runs (process/factory.md \u00a7 Stack Profiles, Project gates), a list of plain command lines, each a direct call of a file CODEOWNERS owns, which verify runs last in its default set; leave it out for none.",
     "profile": "python-node",
     "python": "api",
     "node": "web",
@@ -33,7 +33,7 @@
     "env": {}
   },
   "fixtures": {
-    "_doc": "Test fixtures whose source needs a secret (process/factory.md, D2 rule 7). When path is set, the implement and revise workflows run a fixtures job on a GitHub-hosted runner: it checks out the default branch, restores path from the Actions cache (key: cache_key-<hash of key_files>), and on a miss installs the apt packages and runs run with the repository secret named by secret in its environment, under that name. It refuses fixtures that hold the secret, then hands path to the agent job as an artifact, which puts it in the workspace before the agent starts. The agent job never holds the secret. path must be gitignored. Leave path empty for none.",
+    "_doc": "Test fixtures the offline agent job can't fetch itself (process/factory.md, D2 rule 7): data from a source that needs a secret, or a tool's release binary that needs none. When path is set, the implement and revise workflows run a fixtures job on a GitHub-hosted runner: it checks out the default branch, restores path from the Actions cache (key: cache_key-<hash of key_files>), and on a miss installs the apt packages and runs run, with the repository secret named by secret in its environment under that name when secret is set (leave it empty for a source that needs none). It refuses fixtures that hold the secret, packs path with tar so file modes survive (an executable stays executable), and hands it to the agent job as an artifact, which unpacks it in the workspace before the agent starts. The agent job never holds the secret. path must be gitignored. Leave path empty for none.",
     "path": "",
     "run": "",
     "secret": "",

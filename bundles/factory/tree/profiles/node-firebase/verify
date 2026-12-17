@@ -9,8 +9,8 @@
 #   no area      lint, typecheck and test
 #   lint         in every package with a lint script: eslint . (no warnings)
 #   typecheck    in every package with a typecheck script: tsc --noEmit -p tsconfig.json
-#   test         in every package with a test script: vitest run (--maxWorkers sized to the job's CPU
-#                quota), through with-test-services. GCLOUD_PROJECT is set to <database>-<package directory's name>, whose
+#   test         in every package with a test script: vitest run (--maxWorkers at most 2, fewer under a smaller
+#                visible limit), through with-test-services. GCLOUD_PROJECT is set to <database>-<package directory's name>, whose
 #                Firestore data is cleared first; Storage is reset as a whole; a suite on fixed project ids clears its own
 #   changed      test, but only what the run's commits touch: vitest run --changed <base> --passWithNoTests
 #   vite         in every package with a build script and a Vite config: vite build
@@ -20,8 +20,8 @@
 #   --print      print the commands and run nothing (to run a narrower one, such as a single test file)
 # The packages other packages depend on through workspace: versions (build=) are built first, with tsc -p, so their
 # output reaches lint, typecheck and the tests in the same run; their outputs are gitignored.
-# --maxWorkers=<n> (the job's CPU budget, at least 2) is on every vitest command line, so it overrides a config's
-# test.maxWorkers: a project that needs a lower number for its tests can't set it in its config file under verify.
+# --maxWorkers=<n> (at most 2, at least 1: workers() below) is on every vitest command line, so it overrides a
+# config's test.maxWorkers: a suite that must run alone sets fileParallelism: false, which still wins.
 # Runs every area asked for, even after one fails, and exits 1 if any did.
 # Internal: `verify __reset <project>` (clears the Firestore project, resets Storage and puts its rules back) and
 # `verify __probe`.
@@ -174,18 +174,20 @@ case "${1:-}" in
   __probe) probe; exit $? ;;
 esac
 
-# vitest's --maxWorkers: the job's CPU budget, not os.availableParallelism(), which ignores a cgroup quota (the strict
-# tier's limit is a quota, so Vitest would start a worker per host core). At most one worker per 1.5 GiB of the job's
-# memory limit, and at least 2 (the project's suites are not meant to run on one).
+# Vitest's --maxWorkers (process/factory.md § Test workers): at most max_workers, the strict tier's default share
+# (host/setup.sh: STRICT_CPU_QUOTA 400% across STRICT_RUNNERS 3, rounded up), whose limits sit on the runner user's
+# slice, outside this container, where nothing can read them; fewer when the container's own cgroup shows a smaller
+# CPU quota (rounded up) or memory limit (one worker per 1.5 GiB); at least 1. The flag overrides a config's
+# test.maxWorkers; a suite that must run alone sets fileParallelism: false (or singleFork), which still wins.
+max_workers=2
 workers() {
-  local n q p m cg=${VERIFY_CGROUP_DIR:-/sys/fs/cgroup}
-  n=$(nproc 2> /dev/null || echo 2)
+  local n=$max_workers q p m cg=${VERIFY_CGROUP_DIR:-/sys/fs/cgroup}
   if [ -r "$cg/cpu.max" ] && read -r q p < "$cg/cpu.max" && [[ $q =~ ^[0-9]+$ && $p =~ ^[0-9]+$ && $p -gt 0 ]]; then
-    n=$(( (q + p - 1) / p ))
+    [ $(( (q + p - 1) / p )) -lt "$n" ] && n=$(( (q + p - 1) / p ))
   fi
   m=$(cat "$cg/memory.max" 2> /dev/null || echo max)
   [[ $m =~ ^[0-9]+$ ]] && [ $(( m / 1610612736 )) -lt "$n" ] && n=$(( m / 1610612736 ))
-  [ "$n" -ge 2 ] || n=2
+  [ "$n" -ge 1 ] || n=1
   echo "$n"
 }
 

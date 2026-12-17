@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import re
+import shutil
 import os
 import pathlib
 import shutil
@@ -310,6 +311,13 @@ class Commits(unittest.TestCase):
         with self.assertRaisesRegex(guard.Refused, "credential"):
             self.check()
 
+    def test_refuses_a_commit_that_adds_a_plus_plus_token_line(self):
+        # The added line is `++ghp_...`: in a diff it begins `+++`, which a naive parser reads as a file header.
+        self.write("api/x.py", "x = 1\n++ghp_" + "a" * 30 + "\n")
+        self.commit("add")
+        with self.assertRaisesRegex(guard.Refused, "credential"):
+            self.check()
+
     def test_refuses_a_large_blob_even_if_deleted(self):
         (self.src / "big.bin").write_bytes(os.urandom(300_000))
         self.commit("big")
@@ -482,6 +490,216 @@ def without_writer_markers(body):
     return "\n".join(l for l in body.split("\n") if l not in markers and not re.fullmatch(r"<!-- factory-pr: v1 [a-z]+ -->", l)
                      and not re.fullmatch(r"<!-- factory-brief: \{[^<>\n]*\} -->", l))
 
+
+
+class SoftNotice(unittest.TestCase):
+    """An optional MCP service the run went without: the guards print a line built from validated names and fixed
+    phrases, in every PR body and comment, so the agent can't claim it checked what it never had."""
+
+    def test_empty_means_nothing_was_missing(self):
+        self.assertEqual(guard.soft_notice(""), "")
+        self.assertEqual(guard.soft_notice(None), "")
+        self.assertEqual(guard.soft_notice("  \n"), "")
+
+    def test_each_failure_type_has_its_own_wording(self):
+        down = guard.soft_notice("sentry:not-connected")
+        self.assertIn("`sentry` wasn't connected, so the agent had no data from it", down)
+        self.assertNotIn("didn't offer", down)
+        renamed = guard.soft_notice("sentry:tool-missing=find_issues")
+        self.assertIn("`sentry` connected but didn't offer `find_issues`; any other tools listed for it were available", renamed)
+        self.assertNotIn("had no data from it", renamed)
+        self.assertNotIn("wasn't connected", renamed)
+        both = guard.soft_notice("a:not-connected,b-c:tool-missing=x+y_1")
+        self.assertIn("`a` wasn't connected", both)
+        self.assertIn("`b-c` connected but didn't offer `x`, `y_1`", both)
+        self.assertIn("nothing the agent says about what they hold was checked by the run", both)
+
+    def test_a_value_that_does_not_parse_is_a_fixed_line_never_text_from_it(self):
+        for raw in ["sentry", "sentry:down", "Sentry:not-connected", "x\n::error::y", "a:not-connected,",
+                    "<!-- x -->:not-connected", "+3", "a:not-connected,+3", "a" * 40 + ":not-connected",
+                    "a:tool-missing", "a:tool-missing=", "a:tool-missing=x+", "a:not-connected=x", "a:tool-missing=1x"]:
+            line = guard.soft_notice(raw)
+            self.assertEqual(line, guard.SOFT_UNREADABLE, raw)
+            self.assertNotIn("::error", line)
+
+    def test_union_keeps_well_formed_pairs_once(self):
+        self.assertEqual(guard.soft_union("", None, "a:not-connected"), "a:not-connected")
+        self.assertEqual(guard.soft_union("a:not-connected", "b:tool-missing=t,a:not-connected"),
+                         "a:not-connected,b:tool-missing=t")
+        # A value that doesn't parse is never dropped silently: the result is the sentinel the notice words as its fixed
+        # line, and it stays so through later unions. A long one is capped.
+        for junk in ("junk,a:not-connected", 7, ["a:not-connected"], "x\n::error::y"):
+            self.assertEqual(guard.soft_union(junk, "b:not-connected"), guard.SOFT_BAD, repr(junk))
+        self.assertEqual(guard.soft_union(guard.soft_union("junk"), "b:not-connected"), guard.SOFT_BAD)
+        self.assertEqual(guard.soft_notice(guard.SOFT_BAD), guard.SOFT_UNREADABLE)
+        many = ",".join(f"s{n}:not-connected" for n in range(12))
+        self.assertEqual(guard.soft_union(many).count(":"), guard.SOFT_CAP)
+
+    def test_the_command_a_report_job_runs(self):
+        run = lambda soft: subprocess.run([sys.executable, "-I", str(FACTORY / "implement_guard.py"), "soft-notice"],
+                                          capture_output=True, text=True, env={**os.environ, "MCP_SOFT": soft})
+        out = run("sentry:not-connected")
+        self.assertEqual(out.returncode, 0)
+        self.assertTrue(out.stdout.startswith("\n**Optional services missing from this run:**"), out.stdout)
+        self.assertEqual(run("").stdout, "")
+        self.assertEqual(run("garbage").stdout, "\n" + guard.SOFT_UNREADABLE + "\n")
+
+    def test_it_leads_a_pr_body_and_a_revision_comment(self):
+        notice = guard.soft_notice("sentry:not-connected")
+        r = Result()
+        for stage in ("implement", "execute"):
+            body = guard.pr_body(r.ok(), "7", "https://r", ["a"], stage, None, lambda p: True, notes=notice)
+            self.assertIn(notice + "\n", body)
+        body = guard.pr_body(r.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, notes=notice,
+                             document="## The problem\n\nThe plan's own words.\n")
+        self.assertIn(notice + "\n", body)
+        self.assertLess(body.index(notice), body.index("## The problem"))
+        self.assertNotIn("Optional services missing", guard.pr_body(r.ok(), "7", "https://r", ["a"], "implement", None,
+                                                                   lambda p: True))
+        comment = guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["a"], notes=notice)
+        self.assertIn(notice, comment)
+        self.assertNotIn("Optional services missing", guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["a"]))
+
+
+class AddedLines(unittest.TestCase):
+    """The patch parser follows hunk headers' counts: only inside a hunk is a line an added one."""
+
+    PATCH = ("diff --git a/x.py b/x.py\nindex 1..2 100644\n--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,3 @@\n"
+             "-old\n+new\n+++bob@corp.io\n+@@ -9 +9 @@\n"
+             "diff --git a/y.py b/y.py\n--- /dev/null\n+++ b/y.py\n@@ -0,0 +1 @@\n+++ b/evil.py\n")
+
+    def test_a_line_starting_with_plus_plus_is_an_added_line(self):
+        self.assertEqual(list(guard.added_lines(self.PATCH)), [
+            ("x.py", 1, "new"), ("x.py", 2, "++bob@corp.io"), ("x.py", 3, "@@ -9 +9 @@"), ("y.py", 1, "++ b/evil.py")])
+
+    def test_the_credential_scan_sees_such_a_line(self):
+        # The old test skipped any added line that began with `+++`, so "++" + a token was never looked at.
+        patch = "--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+++" + "ghp_" + "a" * 30 + "\n"
+        self.assertTrue(any(guard.TOKEN.search(t) for _, _, t in guard.added_lines(patch)))
+
+    def test_context_lines_and_no_newline_markers_count_right(self):
+        patch = "+++ b/z\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n\\ No newline at end of file\n d\n+++ b/after\n"
+        self.assertEqual(list(guard.added_lines(patch)), [("z", 2, "c")])
+
+
+class EmailNote(unittest.TestCase):
+    """The warn-only note for email-shaped text in an execution run's added lines (CD's user-data rule, 2026-12-06)."""
+
+    def test_what_is_flagged(self):
+        for text in ["bob@corp.io", "ask bob.smith+tag@mail.corp.io now", "<a@b.co>", "A@B.COM", "x@evilexample.com",
+                     "x@example.com.evil.io", "me@x2.com", "me@2xl.io", "x@notexample.org", "a" * 70 + "@corp.io", "ssh git@github.com/o/r",
+                     "see https://host.io/x?mail=a@corp.io"]:
+            self.assertTrue(guard.has_email(text), text)
+
+    def test_what_is_skipped(self):
+        for text in ["icon@2x.png", "logo@3x.webp", "img@1.5x.svg", "", "no at sign", "user@example.com", "U@EXAMPLE.ORG", "u@a.b.example.net", "u@h.example",
+                     "u@h.TEST", "u@h.invalid", "u@h.localhost", "u@localhost", "7+x@users.noreply.github.com",
+                     "noreply@anthropic.com", "noreply@github.com", "svc@proj.iam.gserviceaccount.com",
+                     "svc@x.gserviceaccount.com", "pkg@1.2.3", "@types/node", "a@b", "git clone git@github.com:o/r.git",
+                     "https://user@host.io/x", "https://user:pw@host.io", "postgres://u:p@db.corp.io:5432/x"]:
+            self.assertFalse(guard.has_email(text), text)
+
+    def test_no_input_is_slow(self):
+        import time
+        for line in ["a" * 500_000, "a." * 250_000, "a@" * 250_000, "@" * 500_000, "a@" + "b." * 250_000, "a-" * 250_000,
+                     "x@" + "a" * 500_000 + ".com", "a@b." * 125_000, "@a.b" * 100_000, "://" * 100_000 + "@"]:
+            start = time.monotonic()
+            guard.has_email(line)
+            self.assertLess(time.monotonic() - start, 2, line[:20])
+
+    def test_the_note_names_places_and_never_the_address(self):
+        note = guard.email_notice([("src/a.py", 2), ("docs/b.md", 14)])
+        self.assertEqual(note, "**Email-shaped text was added in:** `src/a.py` line 2, `docs/b.md` line 14. Line numbers "
+                               "are where a commit added the line; a later commit may have moved it. Check it isn't real "
+                               "user data (the factory only flags it).")
+        self.assertEqual(guard.email_notice([]), "")
+
+    def test_at_most_five_places(self):
+        note = guard.email_notice([(f"f{n}.py", n) for n in range(1, 9)])
+        self.assertIn("`f5.py` line 5, and 3 more.", note)
+        self.assertNotIn("f6.py", note)
+
+    def test_a_file_name_that_looks_like_an_address_is_not_printed(self):
+        note = guard.email_notice([("ann@corp.io.txt", 1), ("a b.py", 2)])
+        self.assertIn("a file whose name looks like an email address line 1", note)
+        self.assertNotIn("ann", note)
+        self.assertNotIn("corp.io", note)
+
+
+class UserDataPrompt(unittest.TestCase):
+    """CD's user-data rule (2026-12-06) is one file the prompts read, as the tools.args files are read. The file is the
+    project's (a seed): its own words, or empty to turn the rule off. Missing, every prompt step fails, so this fails."""
+
+    def setUp(self):
+        import render
+        self.rendered = render.render_all(FACTORY, FACTORY / "templates")
+        self.rule = (FACTORY / "user-data.txt").read_text()
+
+    def test_the_text_says_the_rule(self):
+        if not self.rule.strip():
+            self.skipTest("this project turned the user-data rule off (an empty user-data.txt)")
+        if not self.rule.startswith("User data rule:"):
+            self.skipTest("this project words the user-data rule its own way")
+        self.assertEqual(self.rule.count("\n"), 1)  # one line: it goes through `tr` into an env file
+        for phrase in ("emails", "names", "account fields", "commit", "test fixture", "evidence", "PR brief", "synthetic",
+                       "example.com"):
+            self.assertIn(phrase, self.rule)
+
+    def test_implement_and_revise_read_the_file_and_do_not_repeat_it(self):
+        implement, revise = self.rendered["factory-implement.yml"], self.rendered["factory-revise.yml"]
+        self.assertIn("userdata=$(tr '\\n' ' ' < .github/factory/user-data.txt)", implement)
+        prompts = re.findall(r'echo "FACTORY_PROMPT=/(?:\$skill|sdlc-implement)[^\n]*', implement)
+        self.assertEqual(len(prompts), 2)
+        for prompt in prompts:
+            self.assertIn("$userdata $budget", prompt)
+        self.assertIn("userdata=$(tr '\\n' ' ' < .github/factory/user-data.txt)\n          echo \"FACTORY_USER_DATA=$userdata\"", revise)
+        self.assertIn("${{ env.FACTORY_USER_DATA }} ${{ env.FACTORY_BUDGET }}\"", revise)
+        self.assertIn("prompt: \"/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ", revise)
+        for name, text in self.rendered.items():
+            self.assertNotIn("User data rule", text, name)
+            if self.rule.strip():
+                self.assertNotIn(self.rule.split(",")[0], text, name)
+
+    def test_planning_prompts_carry_the_rule_too(self):
+        plan, revise_doc = self.rendered["factory-plan.yml"], self.rendered["factory-revise-doc.yml"]
+        read = "userdata=$(tr '\\n' ' ' < .github/factory/user-data.txt)"
+        for name, text in (("factory-plan.yml", plan), ("factory-revise-doc.yml", revise_doc)):
+            self.assertEqual(text.count(read), 1, name)
+        # Plan, spec and the full-plan restart share one printf, so every mode's prompt carries it, after its rules for
+        # what the stage may commit.
+        self.assertIn('"$hygiene" "$userdata" "$knowledge"', plan)
+        self.assertLess(plan.index(read), plan.index('"$hygiene" "$userdata"'))
+        # The revise-doc prompt opens with the skill, so the rule follows its first line.
+        self.assertRegex(revise_doc, r'echo "/\$SKILL Headless[^\n]*\n\s+echo "\$userdata"')
+        self.assertLess(revise_doc.index(read), revise_doc.index('echo "$userdata"'))
+
+    READ = "userdata=$(tr '\\n' ' ' < .github/factory/user-data.txt)"
+
+    def test_every_read_is_the_one_line_an_emptied_file_turns_off(self):
+        # A project turns the rule off by emptying user-data.txt (CD, 2026-12-16): every prompt reads it with this one
+        # line, so an empty or whitespace-only file leaves nothing in the prompt, and a missing one fails the step.
+        reads = 0
+        for name, text in self.rendered.items():
+            for line in text.split("\n"):
+                if "user-data.txt" in line and not line.strip().startswith("#"):
+                    self.assertEqual(line.strip(), self.READ, name)
+                    reads += 1
+        self.assertEqual(reads, 5)  # implement, reproduce, revise, plan, revise-doc
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / ".github/factory").mkdir(parents=True)
+            script = f"set -euo pipefail; {self.READ}; printf '%s' \"$userdata\""
+            for content, want in (("", ""), (" \n\n", ""), ("Keep user data out.\n", "Keep user data out.")):
+                (pathlib.Path(d) / ".github/factory/user-data.txt").write_text(content)
+                out = subprocess.run(["bash", "-c", script], cwd=d, capture_output=True, text=True)
+                self.assertEqual((out.returncode, out.stdout.strip()), (0, want), repr(content))
+            (pathlib.Path(d) / ".github/factory/user-data.txt").unlink()
+            self.assertNotEqual(subprocess.run(["bash", "-c", script], cwd=d, capture_output=True).returncode, 0)
+
+    def test_reproduce_carries_the_rule(self):
+        implement = self.rendered["factory-implement.yml"]
+        prompt = re.search(r'echo "FACTORY_PROMPT=/sdlc-reproduce[^\n]*', implement).group(0)
+        self.assertIn("$userdata Time budget", prompt)
+        self.assertLess(implement.index("userdata=$(tr", implement.index("sdlc-reproduce") - 400), implement.index(prompt))
 
 
 class Result(unittest.TestCase):
@@ -1751,6 +1969,89 @@ class FocusDiffs(unittest.TestCase):
         self.write("app/migrations/0002.py", "op = 1\n")
         self.commit("agent")
         run("git", "switch", "-q", "main", cwd=self.src)
+
+    def agent_adds(self, files):
+        run("git", "switch", "-q", "-c", "agent", cwd=self.src)
+        for path, text in files:
+            self.write(path, text)
+        self.commit("agent")
+        run("git", "switch", "-q", "main", cwd=self.src)
+
+    def test_main_notes_added_email_text_in_a_pr_body_without_the_address(self):
+        self.agent_adds([("app/a.py", "x = 1\n# ask jane.doe@corp.io\n"), ("app/b.py", "ok = 'u@example.com'\n++c = 'bob@corp.io'\n")])
+        body, _ = self.publish(self.base, "implement", Result().ok())
+        self.assertIn("**Email-shaped text was added in:** `app/a.py` line 2, `app/b.py` line 2.", body)
+        self.assertNotIn("jane", body)
+        self.assertNotIn("corp.io", body)
+
+    def test_main_notes_it_in_a_revision_comment(self):
+        self.agent_adds([("app/a.py", "# jane@corp.io\n")])
+        comment, _ = self.publish(self.base, "revise", Revise().ok(),
+                                  env={"REVISION": "1", "REVISION_LIMIT": "3", "REVISION_LEDGER": LEDGER})
+        self.assertIn("**Email-shaped text was added in:** `app/a.py` line 1.", comment)
+        self.assertNotIn("jane", comment)
+
+    def test_main_notes_nothing_for_reserved_addresses_and_never_fails_a_run(self):
+        self.agent_adds([("app/a.py", "a = 'user@example.com'\nb = 'git@github.com:o/r.git'\n")])
+        body, _ = self.publish(self.base, "implement", Result().ok())
+        self.assertNotIn("Email-shaped", body)
+
+    def test_a_note_and_the_missing_service_notice_share_the_notices_part(self):
+        self.agent_adds([("app/a.py", "# jane@corp.io\n")])
+        body, _ = self.publish(self.base, "implement", Result().ok(), env={"MCP_SOFT": "sentry:not-connected"})
+        self.assertLess(body.index("Optional services missing"), body.index("Email-shaped text"))
+        self.assertLess(body.index("Email-shaped text"), body.index("## The problem"))
+
+    def test_the_note_never_pushes_the_body_over_the_cap(self):
+        # The body's own optional parts (the brief's copy) give way first (markers.fit); with them gone, the note shrinks
+        # to its fixed line, then goes. The copy is left out here, so the note is all that can give way.
+        self.agent_adds([("app/a.py", "# jane@corp.io\n")])
+        no_copy = mock.patch.object(guard, "with_copy", lambda build, line: build(None))
+        no_copy.start()
+        self.addCleanup(no_copy.stop)
+        with mock.patch.object(guard, "email_notice", return_value=""):
+            plain, _ = self.publish(self.base, "implement", Result().ok())
+        shutil.rmtree(self.root / "dst")
+        size = len(plain.encode())
+        # Room for the fixed line but not the full note: the fixed line, no paths.
+        with mock.patch.object(guard, "MAX_POST", size + len(guard.EMAIL_NOTE_SHORT) + 2):
+            short, _ = self.publish(self.base, "implement", Result().ok())
+        self.assertIn(guard.EMAIL_NOTE_SHORT, short)
+        self.assertNotIn("app/a.py", short.split("## The problem")[0])
+        shutil.rmtree(self.root / "dst")
+        with mock.patch.object(guard, "email_notice", return_value="x" * 5000), \
+                mock.patch.object(guard, "MAX_POST", size + 20):
+            dropped, _ = self.publish(self.base, "implement", Result().ok())
+        self.assertNotIn("Email-shaped", dropped)
+        self.assertLessEqual(len(dropped.encode()), size + 20)
+
+    def test_an_emptied_user_data_file_turns_the_email_note_off(self):
+        self.agent_adds([("app/a.py", "# jane@corp.io\n")])
+        empty, kept = self.root / "user-data-empty.txt", self.root / "user-data-kept.txt"
+        empty.write_text(" \n")
+        kept.write_text("Keep user data out of commits.\n")
+        with mock.patch.object(guard, "USER_DATA", empty):
+            off, _ = self.publish(self.base, "implement", Result().ok(), env={"MCP_SOFT": "sentry:not-connected"})
+        self.assertNotIn("Email-shaped", off)
+        # The soft notice isn't the user-data rule's: it stays.
+        self.assertIn("Optional services missing", off)
+        shutil.rmtree(self.root / "dst")
+        with mock.patch.object(guard, "USER_DATA", kept):
+            on, _ = self.publish(self.base, "implement", Result().ok())
+        self.assertIn("**Email-shaped text was added in:** `app/a.py` line 1.", on)
+
+    def test_the_rule_is_on_unless_the_file_is_emptied(self):
+        d = pathlib.Path(tempfile.mkdtemp(dir=self.root))
+        for content, on in (("", False), ("  \n\t\n", False), ("Keep user data out.\n", True)):
+            (d / "user-data.txt").write_text(content)
+            with mock.patch.object(guard, "USER_DATA", d / "user-data.txt"):
+                self.assertEqual(guard.user_data_rule(), on, repr(content))
+        with mock.patch.object(guard, "USER_DATA", d / "missing.txt"):
+            self.assertTrue(guard.user_data_rule())
+
+    def test_the_locations_helper_never_raises(self):
+        os.chdir(self.src)
+        self.assertEqual(guard.email_locations("0" * 40, "1" * 40), [])
 
     def test_main_implement_in_a_shallow_checkout(self):
         self.agent_adds_a_migration()

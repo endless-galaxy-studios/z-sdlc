@@ -1,11 +1,12 @@
 """The node-firebase stack profile (profiles/node-firebase/): agent_job.sh services' third argument, `record` (the
 workspace's packages and the checks each can run), `verify`, `install.sh`, `with-test-services` and
-`test-services.sh`'s input checks. test-services.sh itself needs root, bubblewrap and the image's emulators: it is
-proven in the job image (process/factory.md, Stack Profiles), not here."""
+`test-services.sh`'s input and listener checks. The rest of test-services.sh needs root, bubblewrap and the image's
+emulators: it is proven in the job image (process/factory.md, Stack Profiles), not here."""
 
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,13 @@ def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return path
+
+
+def services_function(name):
+    """One function of test-services.sh, as written there."""
+    m = re.search(rf"^{name}\(\) {{\n.*?^}}\n", (PROFILE / "test-services.sh").read_text(), re.S | re.M)
+    assert m, name
+    return m.group(0)
 
 
 def package(root, directory, scripts=(), deps=(), name=None, tsconfig=False, files=()):
@@ -232,11 +240,11 @@ class VerifyNodeFirebase(Workspace):
         # lint, typecheck and test only: vite is its own area.
         self.assertFalse([ln for ln in lines if ln.startswith("vite ") or ln.startswith("changed ")])
 
-    def test_max_workers_is_at_least_two(self):
+    def test_max_workers_is_between_one_and_two(self):
         for ln in self.printed("test"):
             if ln.startswith("test "):
                 n = int(ln.rsplit("--maxWorkers=", 1)[1].split("'")[0].split()[0])
-                self.assertGreaterEqual(n, 2)
+                self.assertIn(n, (1, 2))
 
     def test_vite_and_changed_are_areas_of_their_own(self):
         vite = self.printed("vite")
@@ -421,7 +429,7 @@ class VerifyNodeFirebase(Workspace):
         self.assertIn("== verify typecheck packages/x:", r.stdout)
         self.assertIn("verify: passed: typecheck", r.stdout)
 
-    def test_max_workers_follows_the_cgroup_cpu_quota_and_memory_limit(self):
+    def test_max_workers_is_capped_at_two_and_follows_a_smaller_cgroup_limit(self):
         def workers(cpu, memory):
             cg = self.root / "cgroup"
             cg.mkdir(exist_ok=True)
@@ -431,11 +439,13 @@ class VerifyNodeFirebase(Workspace):
             line = [ln for ln in r.stdout.splitlines() if ln.startswith("test packages/api")][0]
             return int(line.rsplit("--maxWorkers=", 1)[1].split("'")[0].split()[0])
         gib = 1024 ** 3
-        self.assertEqual(workers("400000 100000", str(10 * gib)), 4)    # the quota, under the memory bound (6)
-        self.assertEqual(workers("250000 100000", "max"), 3)            # rounded up
+        self.assertEqual(workers("max 100000", "max"), 2)               # no limit it can see: the cap
+        self.assertEqual(workers("400000 100000", str(10 * gib)), 2)    # a bigger quota: still the cap
         self.assertEqual(workers("800000 100000", str(3 * gib)), 2)     # memory: 3 GiB / 1.5 GiB
-        self.assertEqual(workers("100000 100000", "max"), 2)            # never fewer than two
-        self.assertEqual(workers("800000 100000", str(2 * gib)), 2)     # the floor over a smaller memory bound
+        self.assertEqual(workers("100000 100000", "max"), 1)            # one CPU: one worker
+        self.assertEqual(workers("50000 100000", "max"), 1)             # half a CPU, rounded up
+        self.assertEqual(workers("800000 100000", str(2 * gib)), 1)     # memory: 2 GiB / 1.5 GiB
+        self.assertEqual(workers("800000 100000", str(gib)), 1)         # never fewer than one
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_the_probe_finds_the_firestore_client_through_firebase_admin(self):
@@ -690,6 +700,76 @@ class TestServicesInputs(unittest.TestCase):
         (self.ws / "storage.rules").unlink()
         (self.ws / "storage.rules").symlink_to(outside)
         self.refused("resolves outside the workspace")
+
+
+class TestServicesListeners(unittest.TestCase):
+    """test-services.sh's two listener checks, fed ss rows in both notations a listener on 127.0.0.2 can have: plain
+    IPv4, and IPv4-mapped IPv6 as a JVM's dual-stack sockets show where the container has IPv6."""
+
+    PRELUDE = ('set -euo pipefail\nfail() { echo "test-services: $1" >&2; exit 1; }\n'
+               'uid=1500 private=127.0.0.2 fs_port=8180 st_port=9199\n')
+    BRIDGES = ('LISTEN 0 5 127.0.0.1:8180 0.0.0.0:* users:(("socat",pid=10,fd=5)) uid:1500 ino:1 sk:1 <->\n'
+               'LISTEN 0 5 127.0.0.1:9199 0.0.0.0:* users:(("socat",pid=11,fd=5)) uid:1500 ino:2 sk:2 <->\n')
+
+    def check(self, call, rows):
+        functions = "".join(map(services_function, ("listen_addr", "check_emulator_listeners", "check_port_private")))
+        return subprocess.run(["bash", "-c", self.PRELUDE + functions + call + "\necho checked\n"], input=rows,
+                              capture_output=True, text=True)
+
+    def passes(self, call, rows):
+        r = self.check(call, rows)
+        self.assertEqual((r.returncode, r.stdout), (0, "checked\n"), r.stderr)
+
+    def refused(self, call, rows, why):
+        r = self.check(call, rows)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(why, r.stderr)
+
+    @staticmethod
+    def java(local, uid=1500):
+        return f'LISTEN 0 50 {local} [::]:* users:(("java",pid=20,fd=30)) uid:{uid} ino:3 sk:3 <->\n'
+
+    def test_the_private_address_passes_in_either_notation(self):
+        self.passes("check_emulator_listeners", self.BRIDGES + self.java("127.0.0.2:9150") +
+                    self.java("[::ffff:127.0.0.2]:4400") + self.java("[::ffff:127.0.0.2]:39203"))
+
+    def test_any_listener_on_127_0_0_1_but_the_bridges_is_refused_in_either_notation(self):
+        for port in (4400, 8180, 9199):  # the bridged ports too, when it isn't socat that holds them
+            for local in (f"127.0.0.1:{port}", f"[::ffff:127.0.0.1]:{port}"):
+                with self.subTest(local=local):
+                    self.refused("check_emulator_listeners", self.BRIDGES + self.java(local),
+                                 f"listens on 127.0.0.1:{port}, reachable from the sandbox")
+
+    def test_a_listener_anywhere_else_is_refused(self):
+        for local in ("0.0.0.0:4400", "*:4400", "[::]:4400", "[::1]:4400", "[::ffff:203.0.113.5]:4400", "203.0.113.5:4400",
+                      "127.0.0.1%lo:4400", "[::ffff:127.0.0.2]%lo:4400"):
+            with self.subTest(local=local):
+                self.refused("check_emulator_listeners", self.BRIDGES + self.java(local), "not on loopback only")
+
+    def test_other_users_rows_are_not_the_emulators(self):
+        self.passes("check_emulator_listeners", self.BRIDGES + self.java("0.0.0.0:22", uid=0))
+        self.refused("check_emulator_listeners", self.java("0.0.0.0:22", uid=0), "ss listed no listener of uid 1500")
+
+    def test_both_bridges_must_be_seen(self):
+        self.refused("check_emulator_listeners", self.BRIDGES.splitlines(keepends=True)[0] + self.java("127.0.0.2:9150"),
+                     "were not both seen listening")
+
+    def test_a_hub_or_websocket_port_anywhere_but_the_private_address_is_refused(self):
+        for local in ("127.0.0.1:4400", "[::ffff:127.0.0.1]:4400", "0.0.0.0:4400", "*:4400", "[::]:4400", "[::1]:4400",
+                      "127.0.0.1%lo:4400", "[::ffff:127.0.0.1]%lo:4400", "203.0.113.5:4400"):
+            with self.subTest(local=local):
+                self.refused("check_port_private 4400", f"LISTEN 0 50 {local} [::]:*\n",
+                             f"port 4400 listens on {local}, not on 127.0.0.2 only")
+
+    def test_a_hub_or_websocket_port_on_the_private_address_or_nowhere_passes(self):
+        for rows in ("", "LISTEN 0 50 127.0.0.2:4400 0.0.0.0:*\n", "LISTEN 0 50 [::ffff:127.0.0.2]:4400 [::]:*\n"):
+            with self.subTest(rows=rows):
+                self.passes("check_port_private 4400", rows)
+
+    def test_the_script_runs_both_checks_on_ss_s_rows(self):
+        script = (PROFILE / "test-services.sh").read_text()
+        self.assertIn('check_emulator_listeners <<< "$rows"', script)
+        self.assertIn('check_port_private "$port" <<< "$out"', script)
 
 
 class Profile(unittest.TestCase):

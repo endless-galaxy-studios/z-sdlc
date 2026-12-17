@@ -28,8 +28,9 @@ def write(root, path, text):
     f.write_text(text)
 
 
-def run(*args, cwd):
-    out = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], cwd=cwd, capture_output=True, text=True)
+def run(*args, cwd, env=None):
+    out = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], cwd=cwd, capture_output=True, text=True,
+                         env={**os.environ, **env} if env else None)
     assert out.returncode == 0, out.stdout + out.stderr
     return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
 
@@ -43,6 +44,9 @@ class Base(unittest.TestCase):
         git("init", "-q", "-b", "main", cwd=self.src)
         write(self.src, ".claude/skills/x/SKILL.md", "old skill\n")
         write(self.src, "CLAUDE.md", "old\n")
+        # The services list and the script that reads it, which the stage's MCP step runs from the working tree.
+        write(self.src, ".github/factory/services.py", "old services.py\n")
+        write(self.src, ".github/factory/services.json", '{"services": []}\n')
         write(self.src, "docs/_index.md", "catalog\n")
         write(self.src, "api/app.py", "code\n")
         write(self.src, ".gitignore", ".factory/\n.env\n")
@@ -72,6 +76,8 @@ class Base(unittest.TestCase):
         """The restart: main may have moved on (newer skills), a fresh full clone of it."""
         if main_moves:
             write(self.src, ".claude/skills/x/SKILL.md", "new skill\n")
+            write(self.src, ".github/factory/services.py", "new services.py\n")
+            write(self.src, ".github/factory/services.json", '{"services": ["new"]}\n')
             write(self.src, "api/app.py", "newer code\n")
             git("add", "-A", cwd=self.src)
             git("commit", "-q", "-m", "main moves", cwd=self.src)
@@ -176,6 +182,83 @@ class WorkBase(Base):
         self.assertIsNone(self.measure(self.ws, "nope", self.base))
 
 
+class OptionalServicesCarryForward(Base):
+    """The optional MCP services (mcp_check.py's `soft` output) a run went without are kept with its session, so a
+    resumed run's notice names them too: the earlier segment's work was done without that data. They have their own file,
+    written apart from the work tree's save, so no refusal of that save (or a failed git_guard.sh) loses them."""
+
+    def save_with(self, soft, work=True):
+        run("soft-save", str(self.state), cwd=self.ws, env={"MCP_SOFT": soft})
+        return run("save", str(self.state), self.base, cwd=self.ws) if work else None
+
+    def test_a_saved_miss_comes_back_on_restore(self):
+        self.work(commits=[("docs/current_work/specs/d1_x_spec.md", "draft\n")])
+        self.assertEqual(self.save_with("sentry:not-connected")["saved"], "yes")
+        self.assertEqual(json.loads((self.state / "work.soft.json").read_text())["soft_missing"], "sentry:not-connected")
+        ws2, main = self.fresh()
+        self.assertEqual(self.restore(ws2, main)["soft"], "sentry:not-connected")
+
+    def test_nothing_missing_restores_nothing(self):
+        self.work(commits=[("docs/current_work/specs/d1_x_spec.md", "draft\n")])
+        self.save_with("")
+        ws2, main = self.fresh()
+        self.assertEqual(self.restore(ws2, main)["soft"], "")
+
+    def test_the_union_is_what_the_next_save_stores(self):
+        # Segment 1 went without sentry; segment 2 (resumed) went without typesense's tool. Segment 2's job output is the
+        # union (the plan template's soft step), and that is what it saves for segment 3.
+        self.work(commits=[("docs/current_work/specs/d1_x_spec.md", "draft\n")])
+        self.save_with("sentry:not-connected")
+        ws2, main = self.fresh()
+        prior = self.restore(ws2, main)["soft"]
+        union = run("soft-union", prior, "typesense:tool-missing=search", cwd=ws2)["soft"]
+        self.assertEqual(union, "sentry:not-connected,typesense:tool-missing=search")
+        self.assertEqual(run("soft-union", prior, "sentry:not-connected", cwd=ws2)["soft"], "sentry:not-connected")
+        self.assertEqual(run("soft-union", "", "", cwd=ws2)["soft"], "")
+
+    def test_a_refused_restore_still_carries_the_misses(self):
+        # The session resumes even when its work tree can't be restored, so the notice must still name what it lacked.
+        self.work(commits=[("api/app.py", "not a document\n")])
+        self.save_with("sentry:not-connected")
+        ws2, main = self.fresh()
+        out = self.restore(ws2, main)
+        self.assertEqual((out["restored"], out["soft"]), ("no", "sentry:not-connected"))
+
+    def test_a_session_kept_without_work_json_keeps_its_misses(self):
+        # git_guard.sh failing in the lost step, or the work tree's save refusing: no work.json, the misses still saved.
+        self.save_with("sentry:not-connected", work=False)
+        self.assertFalse((self.state / "work.json").exists())
+        ws2, main = self.fresh()
+        out = self.restore(ws2, main)
+        self.assertEqual((out["restored"], out["soft"]), ("no", "sentry:not-connected"))
+
+    def test_an_oversized_patch_refuses_the_save_not_the_misses(self):
+        self.work(uncommitted=[("docs/big.md", "x" * (rs.MAX_PATCH_BYTES + 10))])
+        run("soft-save", str(self.state), cwd=self.ws, env={"MCP_SOFT": "sentry:not-connected"})
+        self.assertEqual(run("save", str(self.state), self.base, cwd=self.ws)["saved"], "no")
+        self.assertEqual(self.restore(*self.fresh())["soft"], "sentry:not-connected")
+
+    def test_no_saved_state_carries_nothing(self):
+        ws2, main = self.fresh()
+        self.assertEqual(self.restore(ws2, main)["soft"], "")
+
+    def test_a_value_that_does_not_parse_becomes_the_fixed_lines_sentinel(self):
+        # The state is a downloaded artifact: whatever the file says reaches an output and a comment only as parsed
+        # pairs, and a value that can't be read becomes the sentinel the notice words as its fixed line, never nothing.
+        ws2, main = self.fresh()
+        self.state.mkdir(parents=True, exist_ok=True)
+        for bad in ("evil\nsoft=x::error::y", "<!-- a -->:not-connected", "a:not-connected,junk", 7, ["a:not-connected"]):
+            (self.state / "work.soft.json").write_text(json.dumps({"soft_missing": bad}))
+            self.assertEqual(self.restore(ws2, main)["soft"], "unreadable", repr(bad))
+        (self.state / "work.soft.json").write_text("not json")
+        self.assertEqual(self.restore(ws2, main)["soft"], "unreadable")
+        # Nesting deep enough that json.loads raises RecursionError on every supported Python.
+        (self.state / "work.soft.json").write_text('{"soft_missing": ' + "[" * 10**6 + "]" * 10**6 + "}")
+        self.assertEqual(self.restore(ws2, main)["soft"], "unreadable")
+        (self.state / "work.soft.json").write_text("{}")
+        self.assertEqual(self.restore(ws2, main)["soft"], "")
+
+
 class SaveAndRestore(Base):
     def test_round_trip(self):
         self.work(commits=[("docs/current_work/specs/d1_x_spec.md", "draft 1\n")],
@@ -199,6 +282,11 @@ class SaveAndRestore(Base):
         # main's agent configuration is laid over the older tree and hidden from git.
         self.assertEqual((ws2 / ".claude/skills/x/SKILL.md").read_text(), "new skill\n")
         self.assertNotIn(".claude", git("status", "--porcelain", cwd=ws2))
+        # So are the services list and its script: a base from before the expected list ran its own copy, wrote none,
+        # and failed the MCP check on every reply.
+        self.assertEqual((ws2 / ".github/factory/services.py").read_text(), "new services.py\n")
+        self.assertEqual((ws2 / ".github/factory/services.json").read_text(), '{"services": ["new"]}\n')
+        self.assertNotIn("services", git("status", "--porcelain", cwd=ws2))
         # The code is the saved base's, not main's: the restored commits sit on their own base.
         self.assertEqual((ws2 / "api/app.py").read_text(), "code\n")
 

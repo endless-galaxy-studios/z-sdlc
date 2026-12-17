@@ -13,7 +13,8 @@ the writer builds them itself.
 Writes <out-dir>/comment.md and <out-dir>/next: `plan` when the run reproduced the bug, partly reproduced it or was
 blocked (planning goes on; a blocked run says the cause is unconfirmed), `needs-input` when it didn't reproduce
 it (CD answers before any plan is written, and the reply restarts the reproduce step). Exits 1 on a result it
-won't post, saying why.
+won't post, saying why. PLAN_WAITING=no (the issue isn't at factory:ready-to-plan, so the job starts no plan) makes
+the headline say so instead of promising one.
 
 A run that didn't reproduce the bug asks CD what would let it, and the writer builds that question, not the agent:
 its comment carries the factory-questions marker (questions.py) after the stage marker, with the summary as what was
@@ -41,6 +42,17 @@ HEADLINE = {
                             "the summary says which part didn't reproduce.",
     "not-reproduced": "**Not reproduced.** The steps and variations below all behaved, so nothing is planned yet.",
     "blocked": "**Not confirmed: the reproduce step was blocked.** Planning goes on, with the cause unconfirmed.",
+}
+# When the issue isn't waiting for a plan (CD re-triaged it, or it waits on CD's answer: PLAN_WAITING=no), the job
+# starts none, so the headline doesn't promise one.
+NOT_WAITING = {
+    "reproduced": "**Reproduced in a real browser.** The issue isn't waiting for a plan, so this run starts none; the "
+                  "failing spec below is there for the one that follows.",
+    "partially-reproduced": "**Partly reproduced in a real browser.** The issue isn't waiting for a plan, so this run "
+                            "starts none; the summary says which part didn't reproduce.",
+    "not-reproduced": HEADLINE["not-reproduced"],
+    "blocked": "**Not confirmed: the reproduce step was blocked.** The issue isn't waiting for a plan, so this run "
+               "starts none, and the cause is unconfirmed.",
 }
 
 
@@ -97,14 +109,14 @@ def question(result):
     return markers.marker(questions.NAME, questions.payload("reproduce", asks))
 
 
-def comment(result, issue, run_url, evidence=(), spec_text=True, knowledge=(), marker=True):
+def comment(result, issue, run_url, evidence=(), spec_text=True, knowledge=(), marker=True, waiting=True):
     status = result["status"]
     lines = []
     if status == "not-reproduced":
         # Stage marker first (D1 rule 5): CD's reply restarts the reproduce step. The question's marker next, in the
         # same leading block, unless the comment is too long for it.
         lines += ["<!-- factory-stage: reproduce -->"] + ([question(result)] if marker else []) + [""]
-    lines += [HEADLINE[status], "", guard.literal(result["summary"])]
+    lines += [(HEADLINE if waiting else NOT_WAITING)[status], "", guard.literal(result["summary"])]
     if result["reason"].strip():
         label = "What blocked it" if status == "blocked" else "What would change it" \
             if status == "not-reproduced" else "Note"
@@ -160,6 +172,7 @@ def main():
         result = json.loads(pathlib.Path(result_path).read_text())
         check(result)
         record = os.environ.get("EVIDENCE_MANIFEST", "")
+        waiting = os.environ.get("PLAN_WAITING", "yes") != "no"
         evidence = guard.evidence_lines(record,
                                         {k: os.environ.get(f"EVIDENCE_{k.upper()}", "") for k in ("report", "video", "trace")},
                                         run_url, issue, guard.evidence_archive())
@@ -169,7 +182,7 @@ def main():
         # marker only if it must (markers.fit's rule: a marker never costs a post). The knowledge record fits into
         # whatever is left, or stands aside (guard.fit_knowledge).
         for spec_text, marker in ((True, True), (False, True), (False, False)):
-            body = guard.fit_knowledge(lambda k: comment(result, issue, run_url, evidence, spec_text, k, marker),
+            body = guard.fit_knowledge(lambda k: comment(result, issue, run_url, evidence, spec_text, k, marker, waiting),
                                        knowledge)
             if len(body.encode()) <= guard.MAX_POST:
                 break

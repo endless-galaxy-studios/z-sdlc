@@ -110,12 +110,18 @@ def main():
             stats = json.loads(pathlib.Path(stats_path).read_text()) if stats_path else None
         except (OSError, ValueError):
             stats = None
+        # An optional MCP service this run went without (MCP_SOFT, the agent job's frozen check): in both. Known gap: the
+        # PR body is rebuilt from the revised brief, so it names only the services this revision went without; a miss
+        # noted by the planning run that opened the PR isn't carried over (that run's session state is gone by now). The
+        # comment above it on the PR still has it.
+        soft = g.soft_notice(os.environ.get("MCP_SOFT", ""))
         # The run's knowledge dropdown in both: the comment keeps it, the body shows the latest run's.
         if resolve_only:
             r = resolution
             comment = g.fit_knowledge(
                 lambda k: g.resolve_comment({**result, "status": "done"}, run_url, paths, r["merge"], merged,
-                                            r["conflicted"], default_branch, stats, pr_head=base, knowledge=k),
+                                            r["conflicted"], default_branch, stats, pr_head=base, knowledge=k,
+                                            notes=soft),
                 g.knowledge_lines())
         else:
             if os.environ.get("MERGE_SKIPPED", "") not in ("",) + tuple(g.MERGE_SKIPPED):
@@ -124,7 +130,8 @@ def main():
             comment = g.fit_knowledge(
                 lambda k: g.revise_comment({**result, "status": "escalated" if result["status"] == "escalated" else "done"},
                                            revision, limit, run_url, paths, stats, ledger=ledger, knowledge=k,
-                                           resolution=resolution, skipped=os.environ.get("MERGE_SKIPPED", "")),
+                                           resolution=resolution, skipped=os.environ.get("MERGE_SKIPPED", ""),
+                                           notes=soft),
                 g.knowledge_lines())
         # The revised document's Approval Brief, and the plan's gates and release, read as a plan run's publish
         # reads them, the release branch included.
@@ -138,7 +145,7 @@ def main():
         body = g.fit_knowledge(
             lambda lines: g.pr_body({k: v for k, v in result.items() if k not in REVISION_KEYS + ("resolve",)}, issue, run_url,
                                     pr_paths, stage, stats, present=present, plan_gates=plan_gates, release=release,
-                                    document=document, knowledge=lines),
+                                    document=document, knowledge=lines, notes=soft),
             g.knowledge_lines(g.BODY_KNOWLEDGE))
         # Refused before anything is pushed: a post GitHub won't take would leave the push without its record.
         for name, text in (("comment", comment), ("description", body)):

@@ -149,31 +149,54 @@ for pid in $pids; do
 done
 [ "$rules_ok" = yes ] || fail "the Firestore emulator's command line doesn't name $conf/firestore.rules after --rules"
 
+# A listener's address, from ss's local address and port. ss writes an IPv6 socket's IPv4-mapped address as
+# [::ffff:a.b.c.d], and that socket takes IPv4 connections to a.b.c.d, so it is read as a.b.c.d. A JVM's listeners are
+# such sockets wherever the container has IPv6 (Docker leaves it off by default, so a local run can show only IPv4).
+listen_addr() {
+  local a=${1%:*}
+  a=${a#\[}
+  a=${a%\]}
+  printf '%s\n' "${a#::ffff:}"
+}
+# The emulators' user's listeners, as `ss -H -ltnpe` rows on stdin.
+check_emulator_listeners() {
+  local laddr rest addr port seen_fs=no seen_st=no counted=0
+  while read -r _ _ _ laddr _ rest; do
+    [[ $rest =~ (^|[[:space:]])uid:$uid([[:space:]]|$) ]] || continue
+    counted=$((counted + 1))
+    addr=$(listen_addr "$laddr") port=${laddr##*:}
+    case $addr in
+      "$private") ;;
+      127.0.0.1)
+        if [ "$port" = "$fs_port" ] && [[ $rest == *'"socat"'* ]]; then seen_fs=yes
+        elif [ "$port" = "$st_port" ] && [[ $rest == *'"socat"'* ]]; then seen_st=yes
+        else fail "the emulators' user listens on 127.0.0.1:$port, reachable from the sandbox"; fi ;;
+      *) fail "the emulators' user listens on $laddr, not on loopback only" ;;
+    esac
+  done
+  [ "$counted" -gt 0 ] || fail "ss listed no listener of uid $uid"
+  [ "$seen_fs" = yes ] && [ "$seen_st" = yes ] || fail "the bridged ports $fs_port and $st_port were not both seen listening"
+}
+# Port $1's listeners, of any user, as `ss -H -ltn` rows on stdin: only the emulators' own, on $private. A list of
+# allowed addresses, not refused ones, since 127.0.0.1, every address, ::1 and scoped forms such as 127.0.0.1%lo can
+# all be reachable from the sandbox.
+check_port_private() {
+  local laddr
+  while read -r _ _ _ laddr _; do
+    [ -n "$laddr" ] || continue
+    [ "$(listen_addr "$laddr")" = "$private" ] || fail "port $1 listens on $laddr, not on $private only"
+  done
+}
 # Fail closed if the confinement didn't take.
 # Every listening socket of the emulators' user (ss run as that user, which is the one that can name the processes):
 # on 127.0.0.1 only the two bridged ports (socat's), everything else on $private. The sandbox's proxy allows CONNECT to
 # `localhost` on any port, which is 127.0.0.1, so a listener there would be reachable from the sandbox; the Firestore
 # emulator's ephemeral JVM ports follow its host setting, and measured on $private, not on 127.0.0.1.
 rows=$(runuser -u "$user" -- ss -H -ltnpe 2> /dev/null) || fail "ss failed: the emulators' listeners can't be checked"
-seen_fs=no seen_st=no counted=0
-while read -r _ _ _ local _ rest; do
-  [[ $rest =~ (^|[[:space:]])uid:$uid([[:space:]]|$) ]] || continue
-  counted=$((counted + 1))
-  addr=${local%:*} port=${local##*:}
-  case $addr in
-    "$private") ;;
-    127.0.0.1)
-      if [ "$port" = "$fs_port" ] && [[ $rest == *'"socat"'* ]]; then seen_fs=yes
-      elif [ "$port" = "$st_port" ] && [[ $rest == *'"socat"'* ]]; then seen_st=yes
-      else fail "the emulators' user listens on 127.0.0.1:$port, reachable from the sandbox"; fi ;;
-    *) fail "the emulators' user listens on $local, not on loopback only" ;;
-  esac
-done <<< "$rows"
-[ "$counted" -gt 0 ] || fail "ss listed no listener of uid $uid"
-[ "$seen_fs" = yes ] && [ "$seen_st" = yes ] || fail "the bridged ports $fs_port and $st_port were not both seen listening"
+check_emulator_listeners <<< "$rows"
 for port in 4000 4400 4500 9150; do
   out=$(ss -H -ltn "sport = :$port") || fail "ss failed: port $port can't be checked"
-  [[ $out != *127.0.0.1:* ]] || fail "port $port is on 127.0.0.1, reachable from the sandbox"
+  check_port_private "$port" <<< "$out"
 done
 # The emulators' processes run as that user and hold only the variables they were given (started under env -i). The
 # oldest of each is the parent; each environment is read as that user.

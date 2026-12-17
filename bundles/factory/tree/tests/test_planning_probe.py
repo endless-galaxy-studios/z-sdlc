@@ -85,12 +85,12 @@ if __name__ == "__main__":
 class ServiceSlotTiers(unittest.TestCase):
     """Each tier's service credentials stay in their tier: FACTORY_SVC_n (planning) only in planning agent
     jobs, FACTORY_EXEC_SVC_n (execution) only in implement and revise agent jobs, and either only where the
-    job builds its settings with services.py, which masks every slot (process/factory.md, D2 rule 8, D3)."""
+    job builds its settings with services.py, which masks every slot (process/factory.md, D2 rule 9, D3)."""
 
     def setUp(self):
         self.assertEqual(policy.configure(FACTORY), [])
         rendered = render.render_all(FACTORY, FACTORY / "templates")
-        self.flows = {name: yaml.safe_load(rendered[name]) for name in ("factory-implement.yml", "factory-plan.yml")}
+        self.flows = {name: yaml.safe_load(rendered[name]) for name in ("factory-implement.yml", "factory-revise.yml", "factory-plan.yml", "factory-revise-doc.yml")}
 
     def agent_job(self, workflow):
         jobs = self.flows[workflow]["jobs"]
@@ -107,13 +107,102 @@ class ServiceSlotTiers(unittest.TestCase):
                  for s in job["steps"]]
         return dict(job, steps=steps)
 
+    EXECUTION = ("factory-implement.yml", "factory-revise.yml")
+
+    def agent_env_problems(self, workflow, agent, bare=False):
+        """The agent step's env, exactly: its tier's slots (the execution workflows, implement and revise, hold
+        FACTORY_EXEC_SVC_1..4; the planning workflows, plan and revise-doc, FACTORY_SVC_1..4), and
+        MCP_DISCOVERY_CACHE, as the string "0", in all four (an unlisted key would carry any value, a token
+        included, past the guards). `bare` is the planning brief rewrite: no slot, nothing judges it, no env at all."""
+        want = policy.EXEC_SERVICE_SLOTS if workflow in self.EXECUTION else policy.SERVICE_SLOTS
+        env = dict(agent.get("env") or {})
+        problems = []
+        if bare:
+            return [f"env keys {sorted(env)}, expected none"] if env else []
+        cache = env.pop("MCP_DISCOVERY_CACHE", None)
+        if cache != "0":
+            problems.append(f"MCP_DISCOVERY_CACHE is {cache!r}, expected '0'")
+        if set(env) != want:
+            problems.append(f"env keys {sorted(env)}, expected {sorted(want)}")
+        return problems
+
     def test_the_rendered_workflows_hold(self):
         for workflow in self.flows:
             name, job = self.agent_job(workflow)
             self.assertEqual(self.failures(workflow, name, job), [], workflow)
             agent = next(s for s in job["steps"] if str(s.get("uses", "")).startswith(policy.ACTION))
-            want = policy.EXEC_SERVICE_SLOTS if workflow == "factory-implement.yml" else policy.SERVICE_SLOTS
-            self.assertEqual(set(agent["env"]), want, workflow)
+            self.assertEqual(self.agent_env_problems(workflow, agent), [], workflow)
+
+    def test_the_cache_switch_is_not_a_free_env_key(self):
+        for workflow, bad in (("factory-plan.yml", "1"), ("factory-plan.yml", "${{ github.token }}"),
+                              ("factory-revise-doc.yml", "${{ github.token }}"),
+                              ("factory-implement.yml", "${{ github.token }}"), ("factory-revise.yml", "${{ github.token }}")):
+            name, job = self.agent_job(workflow)
+            moved = self.with_agent_env(job, {"MCP_DISCOVERY_CACHE": bad})
+            agent = next(s for s in moved["steps"] if str(s.get("uses", "")).startswith(policy.ACTION))
+            self.assertNotEqual(self.agent_env_problems(workflow, agent), [], (workflow, bad))
+
+    def test_an_unlisted_key_on_an_execution_agent_step_is_caught(self):
+        for workflow in self.flows:
+            name, job = self.agent_job(workflow)
+            moved = self.with_agent_env(job, {"FOO": "${{ github.token }}"})
+            agent = next(s for s in moved["steps"] if str(s.get("uses", "")).startswith(policy.ACTION))
+            self.assertIn("env keys", " ".join(self.agent_env_problems(workflow, agent)), workflow)
+
+    def test_every_planning_agent_step_pins_the_cache_switch(self):
+        # Every step that loads the MCP config, the brief rewrite included, not only the first agent step.
+        for workflow in ("factory-plan.yml", "factory-revise-doc.yml"):
+            _, job = self.agent_job(workflow)
+            agents = [s for s in job["steps"] if str(s.get("uses", "")).startswith(policy.ACTION)
+                      and "--mcp-config" in s["with"]["claude_args"]]
+            self.assertGreaterEqual(len(agents), 1, workflow)
+            for step in agents:
+                self.assertEqual(self.agent_env_problems(workflow, step, bare=step.get("id") == "shorten"), [],
+                                 f"{workflow}: {step.get('name')}")
+
+    def test_both_tiers_have_four_slots_in_services_py_the_policy_and_the_agent_steps(self):
+        import services
+        self.assertEqual(policy.EXEC_SERVICE_SLOTS, set(services.EXEC_SLOTS))
+        self.assertEqual(policy.SERVICE_SLOTS, set(services.SLOTS))
+        self.assertEqual(len(policy.EXEC_SERVICE_SLOTS), 4)
+        for workflow in self.EXECUTION:
+            _, agent = self.agent_job(workflow)
+            step = next(s for s in agent["steps"] if str(s.get("uses", "")).startswith(policy.ACTION))
+            slots = {k: v for k, v in step["env"].items() if k.startswith("FACTORY_EXEC_SVC_")}
+            self.assertEqual(slots, {f"FACTORY_EXEC_SVC_{n}": f"${{{{ secrets.FACTORY_EXEC_SVC_{n} }}}}" for n in range(1, 5)},
+                             workflow)
+
+    def mcp_failures(self, workflow, job):
+        name, _ = self.agent_job(workflow)
+        return [f for f in self.failures(workflow, name, job) if "MCP" in f or "mcp" in f]
+
+    def test_every_job_that_wires_services_has_the_mcp_check(self):
+        for workflow in self.flows:
+            name, job = self.agent_job(workflow)
+            self.assertEqual(policy.mcp_check_failures(name, job["steps"]), [], workflow)
+            self.assertEqual(sum(1 for s in job["steps"] if s.get("id") == "mcp"), 1, workflow)
+
+    def test_the_policy_refuses_a_job_whose_mcp_check_was_dropped_moved_or_weakened(self):
+        for workflow in self.flows:
+            _, job = self.agent_job(workflow)
+            steps = job["steps"]
+            i = next(n for n, s in enumerate(steps) if s.get("id") == "mcp")
+            package = next(n for n, s in enumerate(steps) if s.get("id") == "package")
+            first = next(n for n, s in enumerate(steps) if str(s.get("uses", "")).startswith(policy.ACTION))
+            cases = {
+                "dropped": steps[:i] + steps[i + 1:],
+                "before the agent": steps[:first] + [steps[i]] + [s for n, s in enumerate(steps[first:], first) if n != i],
+                "another list": steps[:i] + [dict(steps[i], run=steps[i]["run"].replace("mcp-expected", "other"))] + steps[i + 1:],
+                "skipped on failure": steps[:i] + [dict(steps[i], **{"if": "steps.claude.outcome == 'success'"})] + steps[i + 1:],
+                "package not gated": steps[:package] + [dict(steps[package], **{"if": "always()"})] + steps[package + 1:],
+                "no expected list": [dict(s, run=str(s["run"]).replace(' "$CHECKS/mcp-expected.json"\n', "\n"))
+                                     if "services.py .github/factory/services.json" in str(s.get("run", "")) else s
+                                     for s in steps],
+            }
+            for why, changed in cases.items():
+                self.assertNotEqual(self.mcp_failures(workflow, dict(job, steps=changed)), [], f"{workflow}: {why}")
+            cache = self.with_agent_env(job, {"MCP_DISCOVERY_CACHE": "1"})
+            self.assertNotEqual(self.mcp_failures(workflow, cache), [], f"{workflow}: cache on")
 
     def test_a_planning_slot_never_reaches_an_execution_job(self):
         name, job = self.agent_job("factory-implement.yml")

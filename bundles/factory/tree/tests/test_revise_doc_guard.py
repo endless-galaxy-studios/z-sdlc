@@ -95,12 +95,12 @@ class Fixture(unittest.TestCase):
                 self.merge_base]
         return root, dst, args
 
-    def run_guard(self, res, revision="2", limit="5", document=DOC):
+    def run_guard(self, res, revision="2", limit="5", document=DOC, **env):
         root, dst, args = self.checkout(res)
         out = subprocess.run([sys.executable, "-I", str(SCRIPT), *args],
                              cwd=dst, capture_output=True, text=True,
                              env=dict(os.environ, REVISION=revision, REVISION_LIMIT=limit, DOCUMENT=document,
-                                      DELIVERABLE="D15", REVISION_LEDGER=LEDGER))
+                                      DELIVERABLE="D15", REVISION_LEDGER=LEDGER, **env))
         return out, root / "out"
 
     def run_with_settings(self, res, settings):
@@ -131,6 +131,17 @@ class Fixture(unittest.TestCase):
 
 
 class ReviseDocGuard(Fixture):
+    def test_an_optional_service_the_run_went_without_is_in_the_comment_and_the_body(self):
+        self.revise()
+        out, o = self.run_guard(result(), MCP_SOFT="sentry:not-connected")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        for name in ("comment.md", "pr-body.md"):
+            self.assertIn("**Optional services missing from this run:** `sentry` wasn't connected", (o / name).read_text(),
+                          name)
+        out, o = self.run_guard(result())
+        for name in ("comment.md", "pr-body.md"):
+            self.assertNotIn("Optional services missing", (o / name).read_text(), name)
+
     def test_accepts_and_renders(self):
         self.revise()
         out, o = self.run_guard(result())

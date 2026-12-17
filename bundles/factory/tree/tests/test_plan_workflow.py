@@ -453,7 +453,7 @@ class McpSlots(unittest.TestCase):
                     self.assertTrue(slots, f"{template.name}: {name} loads the services' MCP config without their slots")
                     if not job_wide:
                         planning = {f"FACTORY_SVC_{n}" for n in range(1, 5)}
-                        execution = {f"FACTORY_EXEC_SVC_{n}" for n in range(1, 3)}
+                        execution = {f"FACTORY_EXEC_SVC_{n}" for n in range(1, 5)}
                         self.assertIn(slots, (planning, execution), f"{template.name}: {name}")
                     checked += 1
         self.assertGreaterEqual(checked, 5)
