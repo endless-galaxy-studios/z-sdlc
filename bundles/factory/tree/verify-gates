@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# The project's own CI checks that no verify area runs (process/factory.md § Stack Profiles, Project gates): factory.json's
+# stack.gates, which agent_job.sh workspace checks and writes to verify.conf as gate= lines before the agent starts.
+# Every profile's verify runs this as its `gates` area, and adds that area to its default set when the project lists any.
+# Installed read-only at /opt/factory beside verify and verify.conf.
+# Usage: verify-gates [--print | --any]
+#   (none)       run every gate from the current directory (the repository's root), each even after one fails, inside
+#                the run's time (below); exit 1 if any failed, 2 if none is listed or a line isn't a plain command
+#   --print      print each gate's command and run nothing
+#   --any        exit 0 when the project lists a gate, 1 when it lists none (verify's default set asks)
+# A gate is one plain command line: words of letters, digits and ._/@=:,+- (a path, a flag, an environment assignment),
+# at most 200 characters, with no quote, $, `, ;, &, |, <, >, (, ), *, ? or newline, so nothing but the words reaches
+# bash -c. agent_job.sh workspace applies the same shape before it writes the line; this checks it again.
+# Time: verify.conf's ceiling= (the Bash call's, in ms) less 120 s, and no later than 300 s before its deadline= (the
+# agent step's stop) when there is one, bounds all the gates together, each run under `timeout` with what's left, so
+# verify returns inside the call and before the step is stopped. A gate that hasn't room to start fails as not run.
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+conf=$here/verify.conf
+gate_ok() { # <command>
+  [[ ${#1} -ge 1 && ${#1} -le 200 && $1 =~ ^[A-Za-z0-9._/@=:,+-]+( [A-Za-z0-9._/@=:,+-]+)*$ ]]
+}
+gates=()
+while IFS= read -r line || [ -n "$line" ]; do
+  gate_ok "$line" || { echo "verify: a gate= line in $conf isn't a plain command: ${line:0:80}" >&2; exit 2; }
+  gates+=("$line")
+done < <(sed -n 's/^gate=//p' "$conf" 2> /dev/null)
+
+case "${1:-}" in
+  --any) [ ${#gates[@]} -gt 0 ]; exit $? ;;
+  --print|"") ;;
+  *) echo "verify-gates: unknown option $1 (--print, --any)" >&2; exit 2 ;;
+esac
+[ ${#gates[@]} -gt 0 ] || { echo "verify: no gate= line in $conf: factory.json's stack.gates lists the project's gates, and agent_job.sh workspace records them" >&2; exit 2; }
+if [ "${1:-}" = --print ]; then
+  for g in "${gates[@]}"; do echo "gate: $g"; done
+  exit 0
+fi
+
+ceiling=$(sed -n 's/^ceiling=//p' "$conf" 2> /dev/null)
+[[ $ceiling =~ ^[1-9][0-9]{0,9}$ ]] || ceiling=600000
+end=$(( $(date +%s) + ceiling / 1000 - 120 ))
+deadline=$(sed -n 's/^deadline=//p' "$conf" 2> /dev/null)
+if [[ $deadline =~ ^[1-9][0-9]{8,10}$ ]] && [ $(( deadline - 300 )) -lt "$end" ]; then end=$(( deadline - 300 )); fi
+
+echo "note: these are the project's own CI checks (factory.json's stack.gates), run from the repository's root. A gate that already fails on the run's base isn't this run's to fix: say so in the result."
+failed=()
+for g in "${gates[@]}"; do
+  left=$(( end - $(date +%s) ))
+  if [ "$left" -lt 10 ]; then
+    echo "== verify gate: $g (not run: the run's time is spent)"
+    failed+=("$g")
+    continue
+  fi
+  echo "== verify gate: $g"
+  # Not the loop's input: a gate that reads its stdin would take the next gate's line.
+  # The job image has coreutils' timeout; a machine without it (a developer's Mac) runs the gate uncapped.
+  if command -v timeout > /dev/null; then timeout -k 10 "$left" bash -c "$g" < /dev/null; else bash -c "$g" < /dev/null; fi
+  status=$?
+  [ "$status" -ne 124 ] || echo "verify: gate timed out after ${left}s: $g"
+  [ "$status" -eq 0 ] || failed+=("$g")
+done
+if [ ${#failed[@]} -gt 0 ]; then
+  printf 'verify: failed gate: %s\n' "${failed[@]}"
+  exit 1
+fi
+echo "verify: passed: ${#gates[@]} gates"

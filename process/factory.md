@@ -78,7 +78,7 @@ Posting under several identities would silently break resume, and an agent holdi
      - **A posted reply is acted on as posted.** The factory never tracks an edit or a delete; a correction is a new reply, and where two of CD's replies disagree the newer one wins.
      - **CD never says a thing twice unless nothing else can work.** A request a run couldn't finish passes to the next run; an answer CD gave where the stage doesn't read (a PR) reaches the stage through the handler's claim.
      - **No work is done twice.** A start that waited in a queue checks again what it would start, and skips what has already started or finished.
-     - **Nothing is marked ready that isn't.** Carry-on marks a PR ready only when its head has no unfinished work.
+     - **Nothing is marked ready that isn't.** Carry-on records a PR's head ready only when it has no unfinished work, and `factory-ci.yml` marks it ready once CI passes (rule 8).
      - **An older gate waiting for CD's approval is handled first,** while its request still stands: a later request for that gate waits for it, and the answer says so, with its link. A request a newer one replaces (the PR moved to a new head, or CD asked for the gate again: D4 rule 17) is cancelled instead, since approving it would only be refused, and the PR says which run takes its place.
      - **Nothing waits in silence.** Whenever the factory waits (for CD's answer, an approval, another run, a queue, a halt, a hold), the item says so once: what it waits on, and what ends the wait.
    - **intake,** hosted and read-only, reads the item and CD's pending replies (`reply_state.py`): CD's comments (people.py) minus the IDs the ledger (rule 5) consumed, and none from before the handler first wrote, so the first run after a migration acts on nothing old. It reads the state, and the first row of § The reply handler's actions that matches.
@@ -94,6 +94,14 @@ Posting under several identities would silently break resume, and an agent holdi
    - **Every pass checks its own item's claims** (CD, 2026-12-15): one that started nothing after 15 minutes, or whose run failed, is released once, as the sweep would, and the handler reads the item again. The hourly sweep is hourly only when GitHub starts schedules on time.
    - **The hourly sweep** (`reply_sweep.py`; GitHub can start a schedule hours late, so a dispatch of `factory-reply.yml` with item `all` and source `sweep` runs it now) visits issues with a factory label or an open factory PR, the App's weekly improve reports (which carry no label) and release PRs (items of their own), but not an issue the App triaged that has since lost its label and has no open PR, which a reply there reaches again; it frees what no drain will: replies waiting with no run of the item working (a run that never reached its drain, a classifier that failed with nothing coming); a claim whose action starts a run that no run cites after 15 minutes, or whose run failed, which it releases once (never one older than a day, whose run may be past the runs it can see); and a classifier queued over 15 minutes, which gets one notice, with its run, that the replies runner isn't taking work. Then it says the waits nothing else said (`wait_notice.py sweep`, above).
    - **notice** says once when intake or the classifier failed: the reply stays pending, and the next pass reads it.
+
+8. **A finished code PR is handed over ready once CI passes** (CD, 2026-12-16: "wait for ci. on green, mark ready. on red, triage the failure and report. take action if it's something an agent can act on or escalate to me if it needs CD"). Implement opens every code PR as a draft, and a head the factory finished clean is recorded `ready` in its stop record (`unfinished.py`, `"ready": true`): implement's `done` with nothing critical or major open, no gate left and no response for CD's call (a new PR, a continued fix, an execution's last segment), a revision that finishes clean, a CI fix that finishes clean, a resolve of a head that was ready, and CD's carry-on that accepts a draft's open findings or finishes it. Carry-on no longer marks a PR ready itself.
+   - **The watch:** `factory-ci.yml` runs when a CI run on a `factory/**` branch finishes (`workflow_run`, a `workflows: ["**"]` glob; the job skips any workflow whose name starts `factory-`), and when a writer that recorded a head ready dispatches it with the PR, for CI that finished before the record. Its `look` job is hosted, read-only and runs no agent (`ci_result.py look`): it reads the default branch's required checks at the PR's head (rulesets' `required_status_checks` through the rules for a branch, and branch protection's contexts), or every check on the head when none is required; a re-run's newest attempt counts.
+   - **Green** (every check that decides passed): a ready draft is marked ready for review, and the PR says so; the contents token is made only for that.
+   - **Red** (one failed, nothing still running), on a ready head: the PR gets one report per head, naming each failed check, its job and step and the end of its log (scrubbed of anything credential-shaped, at most five jobs), then one action. A job cancelled, timed out or never started, or a log that says the runner or the network failed, re-runs once per head (`gh run rerun --failed`). The same check failing on the default branch too isn't the PR's: CD decides (`factory:escalated`). Otherwise the factory starts a CI fix (§ Resolving conflicts, The CI fix), at most `limits.ci_fixes` per PR (2 by default), counted from its `factory-ci` markers; past that, CD decides. The revision limit never refuses a revision (CD, 2026-12-13), so this is the CI fixes' own bound. A red head the factory didn't finish (it waits on CD, or a run is working) gets the report only.
+   - **Waiting:** a check that decides never ran on the head (skipped, or never started once CI's run finished), on a ready draft, is said once on the PR, since a project's CI may skip drafts (nothing waits in silence); CD can mark the PR ready, and CI runs then. A halted issue gets nothing: CI's next run after the halt decides.
+   - **Markers:** each factory-ci comment opens with `<!-- factory-ci: {"v":1,"head":...,"action":...,"run":...} -->`; the factory acts once per head and action, and the marker counts the CI fixes.
+   - **Unproven until a real run:** that GitHub's `workflows: ["**"]` glob fires for a project's CI runs on factory branches (the name check is the backstop), and the log patterns read as the runner's or the network's failure.
 
 ### Forbids
 
@@ -893,6 +901,23 @@ merged paths.
 **Merge methods.** A PR with a merge commit merges with a merge commit, and GitHub reports it not rebaseable. A project
 that allows only rebase merges can't take a resolve.
 
+
+### The CI fix
+
+A revision the factory starts, not CD (D1 rule 8): `factory-revise.yml` with `ci_run` (the factory-ci run whose report
+says what failed) and `ci_head` (the head CI failed on).
+- **The gate:** `revise_gate.sh ci` checks the PR is a code PR still at that head (a push since means CI's own run
+  decides again). It takes no requester and counts no revision, and holds the fix as a resolve is held: a production
+  gate to pass, a halted issue, a head the factory carries on from, or another revise run; a hold gets one line on the
+  PR. The gate job downloads the report from that run, and only from a factory-ci run.
+- **The context:** `agent_job.sh ci-context` gives the agent `.factory/ci-context.json`, the PR's facts with `requests:
+  []` and `ci` (the checks, each failed job's step and log tail). `sdlc-revise` § A CI fix says what to do with it.
+- **Publishing:** only when it's done, as a resolve. Its comment opens with a `factory-ci` marker (`fixed`) instead of
+  `factory-revise: N` and lists what CI failed where CD's requests would stand; its stop record says `ready` when it
+  finished clean, and CI runs again on its push.
+- **A stopped fix** (escalated or failed) pushes nothing: it says why on the PR, with a `factory-ci` marker (`escalate`)
+  for the head CI failed on, and marks the PR `factory:escalated`.
+
 ## The knowledge record
 
 Every agent the factory dispatches is meant to read the knowledge its map gives it
@@ -1046,7 +1071,7 @@ The factory owns every label starting `factory:`. `bootstrap.py` creates these a
 | Label | Set by | Meaning |
 |---|---|---|
 | `factory:triage` | CD | Opt-in: run triage on this issue. The apply step removes it. |
-| `factory:ready-for-dispatch` | triage | Small and clear. Implement, review, then open a draft PR. |
+| `factory:ready-for-dispatch` | triage | Small and clear. Implement, review, then open a PR, a draft until CI passes (D1 rule 8). |
 | `factory:ready-to-plan` | triage | Needs a plan. The triage comment names the tier (lite or full). The run stops at a plan or spec PR. |
 | `factory:needs-input` | any stage | Waiting on CD. The question comment carries `<!-- factory-stage: <stage> -->`, and its questions as `factory-questions` (rule 5), each option with a code CD can reply with. CD's reply restarts that stage, through the reply handler (D1 rule 7), or gets an answer when it only asks. |
 | `factory:wait` | triage | Doesn't fit now. The comment says what would change that. |
@@ -1136,8 +1161,8 @@ the default run an agent makes once before it finishes includes them, and `verif
 that already fails on the run's base isn't the run's to fix, and the result says so. Each runs in the sandbox, from
 the checkout: no network, no secret. With none listed, `verify` is what it was. `tests/test_project_gates.py`
 holds every profile to the area, so a migration can't switch the gates off unseen. A project's pilot run passed
-`verify` and failed CI's bundle-size check, which no area ran; once the factory waits for CI (D1, the PR handed over
-ready), CI would catch it too, at the cost of a CI run and a revision.
+`verify` and failed CI's bundle-size check, which no area ran; once the factory waits for CI (D1 rule 8), CI would catch it
+too, at the cost of a CI run and a revision.
 
 `verify` calls the tools, never a Makefile or package.json script, so a check a project's build
 script chains in is left to CI on the PR unless the project lists it as a gate. It runs the project's own
@@ -1813,6 +1838,17 @@ project's previous version with the release's.
   them fails in CI. Replace it with the seed's, which checks the project's paths against `implement_guard.refused`,
   and carry the project's own path lists into it (Enablement step 9). It's a seed, so the migration lists this
   for CD. The project's CODEOWNERS needs no change.
+- **The CI watch:** `factory-ci.yml` is new → nothing to set up (its jobs are GitHub-hosted, in the writer
+  environment), but a finished code PR now stays a draft until the default branch's required checks pass (D1 rule
+  8). A project whose CI skips draft PRs sees a notice that a required check never ran: CD marks the PR ready, or
+  the project's CI runs on drafts. `limits.ci_fixes` (2) needs no line unless CD wants another number.
+- **Project gates:** `verify-gates` is new → a project whose CI runs checks no `verify` area runs lists them in
+  `factory.json`'s `stack.gates` (§ Stack Profiles, Project gates); one that carried its own gates area in a
+  profile's `verify` drops it.
+- **MCP services fail closed, and the user-data seed:** `mcp_check.py` is new → a stage that wires an MCP service
+  now fails when one doesn't connect (D2 rule 9); mark a third party's server `required: false` where an outage
+  shouldn't stop runs. `user-data.txt` is written where the project has none; a project whose stages see no user
+  data empties it.
 - **The evidence helper:** `evidence_helper.mjs` or `evidence_film.mjs` is new or changed → nothing to do where the project has switched the helper on, which loads the film module. A project still on a helper of its own switches to the standard (§ Reproducing in a browser, The evidence helper) and deletes its own
   (D6 rule 7): `filmContext` on the recorded context, `caption` at each step, a `gesture` for its specs to wrap the
   bug's moves and presses in, and the video's `shows` ending with `paceClaim(page)` for the recorded page (the rest

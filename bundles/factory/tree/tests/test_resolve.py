@@ -627,7 +627,7 @@ class Workflow(unittest.TestCase):
         gate = self.jobs["gate"]
         self.assertEqual(gate["permissions"]["actions"], "read")
         self.assertEqual(self.step("gate", "id", "gate")["run"],
-                         ".github/factory/revise_gate.sh ${{ inputs.resolve && 'resolve' || 'code' }}")
+                         ".github/factory/revise_gate.sh ${{ inputs.resolve && 'resolve' || inputs.ci_run && 'ci' || 'code' }}")
 
     def test_the_job_merges_before_the_agent(self):
         run = self.step("revise", "id", "prepare")["run"]
@@ -819,7 +819,7 @@ class Workflow(unittest.TestCase):
         post = self.step("writer", "name", "Post the revision comment")["run"]
         self.assertIn("python3 -I .github/factory/resolve_notice.py", post)
         self.assertEqual(self.step("writer", "name", "Mark the revision limit")["if"],
-                         "needs.revise.outputs.bundle == 'yes' && !inputs.resolve")
+                         "needs.revise.outputs.bundle == 'yes' && !inputs.resolve && inputs.ci_run == ''")
 
 
 

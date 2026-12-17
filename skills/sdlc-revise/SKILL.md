@@ -45,7 +45,7 @@ This skill always runs headless, in the factory's sandbox (`.github/factory/impl
 8. **CI may not run the kept spec.** Where the project's end-to-end suite doesn't run in CI, or doesn't pick up the spec's file, the result says so: the spec is the stage's own evidence.
 <!-- MIRROR-END: factory.md#factory-browser -->
 
-**Flow:** read the review and the PR → decide each request → dispatch → verify → review the revision → commit → return JSON. In **resolve mode** (the context file is `resolve-context.json`, with `"mode": "resolve"`) there are no requests: follow § Resolve mode instead of steps 1 to 6. **A revision of a conflicted PR** has both: when `resolve-context.json` is beside the revise-context, the factory has merged the default branch in for you to resolve first (§ A revision of a conflicted PR).
+**Flow:** read the review and the PR → decide each request → dispatch → verify → review the revision → commit → return JSON. In **resolve mode** (the context file is `resolve-context.json`, with `"mode": "resolve"`) there are no requests: follow § Resolve mode instead of steps 1 to 6. In a **CI fix** (the context file is `ci-context.json`) there are no requests either: follow § A CI fix. **A revision of a conflicted PR** has both: when `resolve-context.json` is beside the revise-context, the factory has merged the default branch in for you to resolve first (§ A revision of a conflicted PR).
 
 ## Preconditions
 
@@ -159,6 +159,21 @@ The default branch moved since this PR opened, and a merge of it now conflicts. 
 7. **Return** `done` with `resolve` listing each conflicted file and what its resolution kept, `responses` empty and `gate` empty, `summary` saying what the merge brought in and what the resolution decided. A resolve never stops at a production gate, never asks one, and changes nothing a conflict didn't need, fix commits aside: CD's review comments aren't its input.
 
 **When the agent can't write a conflicted file** (a root `package.json` or lock file, `.github`, `.claude`): stop with `escalated`, naming it; CD merges it. The factory stops before you start when a dependency file conflicts.
+
+## A CI fix
+
+The factory started this revision, not CD: the PR's CI failed at `base`, the head the factory finished
+(`[sdlc-root]/process/factory.md` D1 rule 8, § The CI fix). `ci-context.json` holds the PR's facts, `requests` empty, and
+`ci`: each failed check with its job, step and the end of its log.
+
+1. **Find why each check failed,** from its step and log, in this PR's change: run the same check with the stack's
+   `verify` (its area, or the project's gate) to reproduce it.
+2. **Fix what the PR's own code or tests broke,** by dispatch as in step 3, then run the failing checks again (step 4)
+   and review the revision (step 5): the same exit bar.
+3. **When the failure isn't the PR's to fix** (the check itself, its setup, a service outside the sandbox, or a check
+   the stack can't run here), change nothing and stop `escalated` with one major finding whose summary says which
+   check and why. Nothing is pushed; CD decides.
+4. **Return** `done` with `responses` empty and `gate` empty, `summary` saying what failed, why, and what changed.
 
 ## A revision of a conflicted PR
 

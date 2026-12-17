@@ -61,6 +61,9 @@
 #                       for the agent; fails when there is none. The document stage names its document;
 #                       a code PR that executes a plan names the plan and its next gate (PLAN and
 #                       NEXT_GATE, from the gate job).
+#   ci-context <merge base>
+#                       (a CI fix) what CI failed (CI_REPORT, factory-ci's report from the gate), with the PR's facts
+#                       and no request, as .factory/ci-context.json
 # After the agent (D2 rule 4: run only from $CHECKS):
 #   quiesce             no sandbox process may outlive the agent step, and git_guard.sh must pass
 #                       before the job runs git in the agent's repository again
@@ -134,6 +137,13 @@ stack() {
   suite_minutes=$(jq -r '.stack.suite_minutes // empty' "$here/factory.json")
   [[ -z $suite_minutes || $suite_minutes =~ ^[1-9][0-9]{0,2}$ ]] \
     || { echo "::error::factory.json's stack.suite_minutes isn't a whole number of minutes from 1 to 999"; exit 1; }
+  # Optional: the project's own CI checks that no verify area runs (stack.gates; verify-gates runs them). Each is one
+  # plain command line, the shape verify-gates checks again: at most 30 of them, each at most 200 characters; \A and \z,
+  # since ^ and $ would let a newline carry a second line into verify.conf. Anything else stops the job.
+  gate_lines=$(jq -r '.stack.gates // [] | if type != "array" or length > 30 then error("not a list of at most 30")
+      else .[] | if type == "string" and length <= 200 and test("\\A[A-Za-z0-9._/@=:,+-]+( [A-Za-z0-9._/@=:,+-]+)*\\z")
+      then "gate=" + . else error("not a plain command: " + (tostring | .[0:80])) end end' "$here/factory.json") \
+    || { echo "::error::factory.json's stack.gates must be a list of at most 30 plain command lines (words of letters, digits and ._/@=:,+-, at most 200 characters)"; exit 1; }
 }
 # The names the sandbox mounts over at the workspace's root (Claude Code 2.1.330's sandbox). Where none exists it
 # makes an empty file there to mount on, which sandboxed `git status` lists as untracked while a command runs, and
@@ -230,6 +240,8 @@ case "$cmd" in
     # and runs the project's checks with verify (the factory's skills name it, not the commands).
     install -D -m 755 "$here/profiles/$profile/with-test-services" /opt/factory/with-test-services
     install -D -m 755 "$here/profiles/$profile/verify" /opt/factory/verify
+    # The project's own CI checks, which every profile's verify runs as its gates area (stack.gates).
+    install -D -m 755 "$here/verify-gates" /opt/factory/verify-gates
     # Every stage has the wrapper; without browser.conf (agent_job.sh browser) it reports the browser host
     # unavailable, so a run without the route says `blocked` rather than guessing.
     install -D -m 755 "$here/with-browser" /opt/factory/with-browser
@@ -244,6 +256,7 @@ case "$cmd" in
     # implement-tools, which gives its agent probe's): a verify then doesn't guess one.
     if [ -n "$minutes" ]; then printf 'deadline=%s\n' "$(( $(date +%s) + minutes * 60 ))" >> /opt/factory/verify.conf; fi
     printf 'ceiling=%s\n' "$ceiling" >> /opt/factory/verify.conf
+    if [ -n "$gate_lines" ]; then printf '%s\n' "$gate_lines" >> /opt/factory/verify.conf; fi
     # A profile's optional `record` file: run as `python3 -I record record <node dir>` (installed at /opt/factory), its
     # stdout is appended to verify.conf, before install.sh runs any of the project's code. It is written to here only,
     # before the agent.
@@ -413,6 +426,31 @@ case "$cmd" in
           revision: ($revision | tonumber), limit: ($limit | tonumber), body: $body, requests: $requests[0]}
        + (if ($kept[0] | length) == 0 then {} else {kept_from: $kept[0]} end)' \
       > "$GITHUB_WORKSPACE/.factory/revise-context.json"
+    ;;
+
+  ci-context)
+    # A CI fix (factory-revise.yml with ci_run; process/factory.md D1, a finished code PR handed over ready): what CI
+    # failed, from factory-ci's report (CI_REPORT, the gate's, base64 JSON), with the PR's facts. No request: it
+    # answers none of CD's, and counts toward no revision limit.
+    merge_base=$1
+    [ -n "${CI_REPORT:-}" ] || { echo "::error::the gate gave this CI fix no report"; exit 1; }
+    printf '%s' "$CI_REPORT" | base64 -d > "$RUNNER_TEMP/ci-report.json"
+    jq -e '(.failures | type) == "array" and (.head | type) == "string"' "$RUNNER_TEMP/ci-report.json" > /dev/null \
+      || { echo "::error::the CI report isn't one factory-ci wrote"; exit 1; }
+    install -d "$GITHUB_WORKSPACE/.factory"
+    # The PR's description, without its machine-readable copy of the brief, as revise-context gives it.
+    gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" \
+      --jq '(.body // "") | split("\n") | map(select(test("^<!-- factory-brief: .* -->\r?$") | not)) | join("\n")' \
+      > "$RUNNER_TEMP/body.md"
+    jq -n --arg pr "$PR" --arg issue "$ISSUE_NUMBER" --arg branch "$BRANCH" --arg base "$BASE" \
+          --arg merge_base "$merge_base" --arg plan "${PLAN:-}" --arg gate "${NEXT_GATE:-}" \
+          --rawfile body "$RUNNER_TEMP/body.md" --slurpfile ci "$RUNNER_TEMP/ci-report.json" \
+      '{pr: ($pr | tonumber), issue: ($issue | tonumber)}
+       + (if $plan == "" then {} else {plan: $plan} end) + (if $gate == "" then {} else {gate: $gate} end)
+       + {branch: $branch, base: $base, merge_base: $merge_base, body: $body, requests: [],
+          ci: {head: $ci[0].head, checks: $ci[0].states, failures: $ci[0].failures}}' \
+      > "$GITHUB_WORKSPACE/.factory/ci-context.json"
+    echo "CI fix: $(jq '.ci.failures | length' "$GITHUB_WORKSPACE/.factory/ci-context.json") failed jobs" >> "$GITHUB_STEP_SUMMARY"
     ;;
 
   quiesce)

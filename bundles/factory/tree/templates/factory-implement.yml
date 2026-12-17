@@ -1090,9 +1090,11 @@ jobs:
               if [ -n "$stopped" ]; then echo "$stopped"; fi
               case "$status" in
                 done)
-                  if [ -n "$CONTINUE_PR" ] && [ -n "$PLAN" ]; then printf '**Execution finished on** %s: every production gate is done. Review it, then merge it with a merge commit (production may already run its code).\n' "$PR_URL"
-                  elif [ -n "$CONTINUE_PR" ]; then printf '**Fix finished on** %s: the work the earlier run left is done. Review it.\n' "$PR_URL"
-                  else printf '**Draft PR opened:** %s\n' "$PR_URL"; fi ;;
+                  # Handed over ready once CI passes (factory-ci.yml; CD, 2026-12-16): the stop record says this head is
+                  # finished clean, and the factory marks the draft ready when CI is green on it, or reports a failure.
+                  if [ -n "$CONTINUE_PR" ] && [ -n "$PLAN" ]; then printf '**Execution finished on** %s: every production gate is done. The factory marks it ready for review once CI passes on it, or reports what failed. Then review it, and merge it with a merge commit (production may already run its code).\n' "$PR_URL"
+                  elif [ -n "$CONTINUE_PR" ]; then printf '**Fix finished on** %s: the work the earlier run left is done. The factory marks it ready for review once CI passes on it, or reports what failed.\n' "$PR_URL"
+                  else printf '**PR opened:** %s. It is a draft until CI passes on it: the factory marks it ready for review then, or reports what failed.\n' "$PR_URL"; fi ;;
                 awaiting-approval)
                   printf '**Stopped before production gate %s** on %s. The gate tracker there shows the request; approve its gate run in the `%{environments.production}` environment when you want it to run.\n' "$gate" "$PR_URL"
                   # A continued execution's description waits for the end: this segment's flags come here (and
@@ -1157,6 +1159,13 @@ jobs:
           # Comment first: a needs-input label must never exist without its stage marker. Once: a re-run of this job
           # after a failed dispatch or label change finds the comment it posted, and goes on to them (report.sh said).
           .github/factory/report.sh said "$ISSUE_NUMBER" comment.md || gh issue comment "$ISSUE_NUMBER" -F comment.md
+          # A head finished clean: CI decides when the draft is handed over (factory-ci.yml). CI's own run on the push
+          # starts it too; this covers CI that finished before this comment recorded the head. Never fails the job: the
+          # PR and its record are posted, and CI's next run reads them.
+          if [[ $stopped == *'"ready":true'* ]]; then
+            GH_TOKEN="$READ_TOKEN" gh workflow run factory-ci.yml --ref "$DEFAULT_BRANCH" -f pr="$pr_number" \
+              || echo "::warning::couldn't ask factory-ci.yml to read CI on #$pr_number"
+          fi
           if [ "$status" = awaiting-approval ]; then
             # For the commit this job pushed: factory-gate.yml refuses it if the branch has moved since.
             # With this run's ID: its start caps the request's history cutoff on an item with no reply ledger yet, so a

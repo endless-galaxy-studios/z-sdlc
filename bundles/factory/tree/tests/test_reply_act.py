@@ -69,7 +69,8 @@ class FakeGitHub:
     def rerun(self, run):
         self.reruns.append(run)
 
-    def ready(self, pr):
+    def hand_over(self, pr):
+        # A finished draft handed to factory-ci.yml, which marks it ready once CI passes (CD, 2026-12-16).
         self.readied.append(pr)
 
     def unlabel(self, number, label):
@@ -425,17 +426,18 @@ class Act(unittest.TestCase):
             ra.act(gh, {**now, "mode": "classify"}, "", "carry-on")
         self.assertEqual(gh.marker(1), {"v": 1, "from": T1, "release": 901})
 
-    def test_marking_ready_comes_before_the_claim(self):
-        # A failed GraphQL call leaves the reply pending: nothing claimed, retried on the next pass.
+    def test_accepting_the_findings_records_the_head_ready_in_the_claim(self):
+        # No mark here: the claim records the head ready (a stop record, factory-ci.yml reads it), and factory-ci.yml
+        # is asked to read CI on it, which marks the draft ready once CI passes (CD, 2026-12-16).
         now = self.code_pr(label="factory:review-capped", row="review-capped")
         gh = FakeGitHub(now)
-
-        def broken(pr):
-            raise ra.Failed("GraphQL 502")
-        gh.ready = broken
-        with self.assertRaises(ra.Failed):
-            ra.act(gh, {**now, "mode": "classify"}, "", "carry-on")
-        self.assertEqual(gh.posts, [])
+        ra.act(gh, {**now, "mode": "classify"}, "", "carry-on")
+        head = next(p["head"] for p in now["state"]["prs"] if p["number"] == 40)
+        record = gh.marker(0, "stopped")
+        self.assertEqual((record["pr"], record["head"], record["work"], record["ready"]), (40, head, "done", True))
+        self.assertEqual(gh.marker(0)["action"], "carry-on")
+        self.assertEqual(gh.readied, [40])
+        self.assertIn("once CI passes on it", gh.posts[0][1])
 
     def test_carry_on_does_only_what_was_classified(self):
         rec = {"v": 1, "pr": 40, "head": "a" * 40, "run": 5, "left": "x"}
@@ -1277,11 +1279,11 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.jobs["act"]["needs"], ["intake", "classify"])
         self.assertEqual(self.jobs["act"]["concurrency"]["group"], "factory-reply-${{ needs.intake.outputs.item }}")
 
-    def test_the_contents_token_is_made_only_to_mark_a_draft_ready(self):
-        # Carry-on that explains, asks for a gate or resumes needs no contents write, and never waits on one.
+    def test_no_contents_token_a_draft_is_handed_to_ci(self):
+        # Carry-on never marks a draft ready itself: factory-ci.yml does once CI passes (CD, 2026-12-16).
         steps = {s.get("id"): s for s in self.jobs["act"]["steps"]}
-        self.assertEqual(steps["ready"]["if"],
-                         "steps.answer.outputs.action == 'carry-on' && steps.answer.outputs.carry_on == 'ready'")
+        self.assertNotIn("ready", steps)
+        self.assertNotIn("permission-contents", json.dumps(self.jobs["act"]))
         self.assertIn("echo \"carry_on=$(jq -r '.carry_on.case // \"\"' \"$RUNNER_TEMP/reply/intake.json\")\"",
                       steps["answer"]["run"])
 
@@ -1743,27 +1745,24 @@ class StartsCheckAgain(unittest.TestCase):
         return next(s for s in jobs[job]["steps"] if s.get("name") == name)["run"]
 
     def test_the_revise_writer_finishes_a_carry_on(self):
-        # Its own job after the writer, which never fails the run: check, then a contents-write token made only for a
-        # finished carry-on (READY_TOKEN's pattern), then the mark, which checks again.
+        # Its own job after the writer, which never fails the run: check, then the hand-over, which checks again,
+        # records the head ready and asks factory-ci.yml to read CI on it (no contents token: CI marks it ready).
         jobs = self.yaml.safe_load((WORKFLOWS / "factory-revise.yml").read_text())["jobs"]
         job = jobs["finish-carry-on"]
         self.assertEqual(job["needs"], ["gate", "revise", "writer"])
         self.assertIn("needs.writer.result == 'success' && needs.revise.outputs.status == 'done'", job["if"])
         self.assertIn("inputs.claim != '' && !inputs.resolve", job["if"])
         self.assertIs(job["continue-on-error"], True)
-        self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "issues": "read",
+        self.assertEqual(job["permissions"], {"actions": "write", "contents": "read", "issues": "read",
                                               "pull-requests": "read"})
         self.assertIn("finish-carry-on", jobs["drain"]["needs"])
         names = [s.get("name") or s.get("id") for s in job["steps"]]
-        check, ready, mark = (job["steps"][names.index(n)] for n in ("Is CD's carry-on finished", "ready",
-                                                                     "Mark the carried-on draft ready"))
+        check, mark = (job["steps"][names.index(n)] for n in ("Is CD's carry-on finished", "Hand the carried-on draft over"))
+        self.assertNotIn("ready", names)
         self.assertIn('finish-carry-on "$PR" "$CLAIM" --head "$HEAD_SHA"', check["run"])
         self.assertEqual(check["env"]["HEAD_SHA"], "${{ needs.writer.outputs.head || needs.gate.outputs.base }}")
-        self.assertEqual(ready["if"], "steps.finish.outputs.ready == 'yes'")
-        self.assertEqual((ready["with"]["permission-contents"], ready["with"]["permission-pull-requests"]),
-                         ("write", "write"))
         self.assertEqual(mark["if"], "steps.finish.outputs.ready == 'yes'")
-        self.assertEqual(mark["env"]["READY_TOKEN"], "${{ steps.ready.outputs.token }}")
+        self.assertNotIn("READY_TOKEN", mark["env"])
         self.assertIn("--mark", mark["run"])
         for step in (check, mark):
             self.assertEqual((step["env"]["NEXT_GATE"], step["env"]["GATES_UNKNOWN"]),
@@ -1789,7 +1788,7 @@ class StartsCheckAgain(unittest.TestCase):
     def test_the_revise_writer_reads_the_base_heads_state_before_the_guard(self):
         run = self.step("factory-revise.yml", "writer", "Check the commits and the result")
         self.assertLess(run.index("unfinished.py head-state"), run.index("implement_guard.py"))
-        self.assertIn("export STOPPED_BASE STOPPED_PR=$PR", run)
+        self.assertIn("export STOPPED_BASE STOPPED_BASE_READY STOPPED_PR=$PR", run)
 
 
 if __name__ == "__main__":

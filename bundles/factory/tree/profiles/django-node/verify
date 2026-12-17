@@ -123,16 +123,17 @@ print=no
 for a in "$@"; do
   case "$a" in
     --print) print=yes ;;
-    django|migrations|probe) areas+=("$a") ;;
+    django|migrations|probe|gates) areas+=("$a") ;;
     *)
       # A label follows django (an app, module, class or test), and is a path of plain name characters: it reaches a
       # command line, so it can't start an option or leave the checkout.
       if is_root "$a"; then areas+=("$a")
       elif [ ${#areas[@]} -gt 0 ] && [ "${areas[${#areas[@]}-1]}" = django ] && [[ $a =~ ^[A-Za-z0-9_][A-Za-z0-9_./]*$ && $a != *..* ]]; then labels+=("$a")
-      else echo "verify: unknown area $a (django [label...], migrations, probe, ${roots[*]})" >&2; exit 2; fi ;;
+      else echo "verify: unknown area $a (django [label...], migrations, probe, gates, ${roots[*]})" >&2; exit 2; fi ;;
   esac
 done
-[ ${#areas[@]} -gt 0 ] || areas=(django migrations "${roots[@]}")
+# The project's own CI checks (verify-gates), last, when it lists any.
+[ ${#areas[@]} -gt 0 ] || { areas=(django migrations "${roots[@]}"); "$here/verify-gates" --any 2> /dev/null && areas+=(gates); }
 
 # The offline `next build` needs every name the project's code requires at module load (a CMS project ID, an API
 # token), and a project's values live in untracked env files a job doesn't have, so the build would fail on every job.
@@ -223,6 +224,8 @@ command_for() {
       printf '%s' "$wrap bash -c $(printf %q "$(migrations_script)")" ;;
     probe)
       printf '%s' "$wrap bash -c 'cd $python_dir && python manage.py migrate --plan --settings=$test_settings > /dev/null && echo db-ok' && (cd $node_dir && $bin/tsc --version) && echo probe-ok" ;;
+    gates)
+      printf '%s' "$here/verify-gates" ;;
     *) root_command "$1" ;;
   esac
 }

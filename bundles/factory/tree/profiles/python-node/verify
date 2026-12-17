@@ -26,11 +26,12 @@ areas=()
 for a in "$@"; do
   case "$a" in
     --print) print=yes ;;
-    python|node|probe) areas+=("$a") ;;
-    *) echo "verify: unknown area $a (python, node, probe)" >&2; exit 2 ;;
+    python|node|probe|gates) areas+=("$a") ;;
+    *) echo "verify: unknown area $a (python, node, probe, gates)" >&2; exit 2 ;;
   esac
 done
-[ ${#areas[@]} -gt 0 ] || areas=(python node)
+# The project's own CI checks (verify-gates), last, when it lists any.
+[ ${#areas[@]} -gt 0 ] || { areas=(python node); "$here/verify-gates" --any 2> /dev/null && areas+=(gates); }
 
 # vite build runs with a 4 GB heap, as node-firebase's does: Node's default is a share of the memory it sees,
 # and a large app's build with source maps outgrew it (about 2 GB, on a GitHub-hosted runner). The heap is a
@@ -40,6 +41,7 @@ command_for() {
     python) echo "$wrap bash -c 'cd $python_dir && pytest -q'" ;;
     node) echo "cd $node_dir && npx --no-install eslint . && npx --no-install tsc -b && NODE_OPTIONS=--max-old-space-size=4096 npx --no-install vite build" ;;
     probe) echo "$wrap bash -c 'cd $python_dir && python manage.py migrate --plan > /dev/null && echo db-ok' && (cd $node_dir && npx --no-install tsc --version) && echo probe-ok" ;;
+    gates) echo "$here/verify-gates" ;;
   esac
 }
 

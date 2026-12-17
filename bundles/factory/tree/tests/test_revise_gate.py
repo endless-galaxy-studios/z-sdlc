@@ -917,6 +917,63 @@ class Resolve(ReviseGate):
         self.assertEqual(r.returncode, 2)
 
 
+class CiFix(ReviseGate):
+    """revise_gate.sh ci (process/factory.md D1, a finished code PR handed over ready): factory-ci.yml's CI fix of a
+    code PR, with no requester and no revision counted, of the head CI failed on (CI_HEAD), held as a resolve is, with a
+    line on the PR and no factory-resolve marker."""
+
+    def setUp(self):
+        super().setUp()
+        # As Resolve's: the default branch checked out, no requester, this run the only revise run.
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "main"],
+                       cwd=self.root, check=True)
+        self.data[Resolve.RUNS] = {"workflow_runs": [{"id": 1, "display_title": "factory-revise: PR #5 claim-ci"}]}
+        self.data["repos/o/r/pulls/5"]["base"] = {"ref": "main"}
+        self.env.update(GITHUB_RUN_ID="1", DEFAULT_BRANCH="main", CI_HEAD=HEAD)
+        self.env.pop("REQUESTER")
+        del self.data["repos/o/r/collaborators/cd/permission"]
+
+    def run_ci(self):
+        self.fixture.write_text(json.dumps(self.data))
+        return subprocess.run(["bash", str(self.factory / "revise_gate.sh"), "ci"],
+                              env={**self.env, "REVISION_LIMIT": "3"}, cwd=self.root, capture_output=True, text=True)
+
+    def test_proceeds_with_no_requester_no_revision_and_no_merge(self):
+        r = self.run_ci()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs(), {"proceed": "true", "issue": "7", "branch": "factory/7-impl", "base": HEAD,
+                                          "revision": "", "requests": "", "cutoff": "", "plan": "", "next_gate": "",
+                                          "merge_first": "no"})
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.rs_log.read_text(), "")
+        self.assertIn("CI fix of PR #5", self.summary.read_text())
+
+    def test_a_pr_that_moved_since_ci_failed_gets_no_fix(self):
+        self.env["CI_HEAD"] = "b" * 40
+        r = self.run_ci()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs(), {"proceed": "false"})
+        self.assertEqual(self.writes(), [])
+        self.assertIn("moved since CI failed", self.summary.read_text())
+
+    def test_a_hold_is_one_line_on_the_pr_never_a_resolve_record(self):
+        self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
+        r = self.run_ci()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.outputs(), {"proceed": "false"})
+        (write,) = self.writes()
+        body = write["fields"]["body"]
+        self.assertIn("**The CI fix is held:** a production gate is still to pass", body)
+        self.assertIsNone(markers.read(comment(body), "resolve", APP_USER_ID))
+
+    def test_only_a_code_pr(self):
+        self.doc_pr("factory/7-plan", [(LITE_PLAN, "added")])
+        r = self.run_ci()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("isn't an open factory code PR", r.stdout + r.stderr)
+
+
 class StopAtGate(ReviseGate):
     """gate_stop.sh: the stop-at-gate job of factory-revise.yml, after the revision comment."""
 
@@ -1043,7 +1100,7 @@ class ReportLabels(unittest.TestCase):
                 self.assertEqual(calls, want)
         # Only a revision that pushed commits counts: not a failed one, nor an answer that changed nothing.
         # A resolve isn't a revision: it marks nothing.
-        self.assertEqual(step["if"], "needs.revise.outputs.bundle == 'yes' && !inputs.resolve")
+        self.assertEqual(step["if"], "needs.revise.outputs.bundle == 'yes' && !inputs.resolve && inputs.ci_run == ''")
 
     def test_a_failed_label_never_fails_the_report(self):
         # The revision comment is already up: failing here would skip the gate stop and say it didn't count.

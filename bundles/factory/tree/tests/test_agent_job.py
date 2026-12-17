@@ -989,7 +989,7 @@ class WorkspaceRecordHook(Repo):
         (self.tree / "profiles/stub").mkdir(parents=True)
         text = SCRIPT.read_text().replace("/opt/factory", str(self.opt)).replace("/usr/local/bin/python3", sys.executable)
         (self.tree / "agent_job.sh").write_text(text)
-        for name in ("with-browser", "evidence_film.mjs"):
+        for name in ("with-browser", "evidence_film.mjs", "verify-gates"):
             shutil.copy(FACTORY / name, self.tree)
         (self.tree / "factory.json").write_text(json.dumps({"app": APP, "stack": {
             "profile": "stub", "python": ".", "node": ".", "env_file": ".env", "database": "demo-x", "env": {}}}))
@@ -1090,6 +1090,27 @@ class WorkspaceRecordHook(Repo):
                 r = self.workspace()
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("stack.suite_minutes isn't a whole number", r.stdout + r.stderr)
+                self.assertFalse(self.marker.exists())
+
+    def test_the_project_s_gates_reach_verify_conf_and_verify_gates_is_installed(self):
+        self.with_stack(gates=["node scripts/size.mjs --check", "true"])
+        r = self.workspace()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([ln for ln in self.conf() if ln.startswith("gate=")],
+                         ["gate=node scripts/size.mjs --check", "gate=true"])
+        self.assertTrue((self.opt / "verify-gates").exists())
+        self.with_stack(gates=None)
+        self.assertEqual(self.workspace().returncode, 0)
+        self.assertNotIn("gate=", (self.opt / "verify.conf").read_text())
+
+    def test_gates_that_are_not_plain_commands_fail_the_job(self):
+        for value in ("true", ["a; b"], ["echo $X"], ["x\ny"], [1], ["a" * 201], ["t"] * 31):
+            with self.subTest(value=value):
+                self.marker.unlink(missing_ok=True)
+                self.with_stack(gates=value)
+                r = self.workspace()
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("stack.gates must be a list", r.stdout + r.stderr)
                 self.assertFalse(self.marker.exists())
 
     def test_the_deadline_is_the_agent_step_s_minutes_from_now(self):

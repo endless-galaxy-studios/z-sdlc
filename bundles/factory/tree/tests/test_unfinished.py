@@ -261,8 +261,9 @@ class Stopped(unittest.TestCase):
                                                       input=stdin, capture_output=True, text=True)
             path.write_text(json.dumps(dict(result(status="done"), findings=[])))
             r = run("stopped", str(path), "45", HEAD, "9")
+            # Finished clean: ready, so factory-ci.yml hands it over once CI passes.
             self.assertEqual(markers.read(by_app(r.stdout.strip()), "stopped", APP),
-                             {"v": 1, "pr": 45, "head": HEAD, "run": 9, "work": "done"})
+                             {"v": 1, "pr": 45, "head": HEAD, "run": 9, "work": "done", "ready": True})
             # A revision of a head with execution work left carries it on to the head it pushes; gates still to pass
             # are execution work too.
             r = run("stopped", str(path), "45", MOVED, "9", "--base", "execution")
@@ -530,7 +531,8 @@ class Report(unittest.TestCase):
                 r, body = self.comment(res)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(markers.read(by_app(body), "stopped", APP),
-                                 {"v": 1, "pr": 45, "head": HEAD, "run": 9, "work": work})
+                                 {"v": 1, "pr": 45, "head": HEAD, "run": 9, "work": work,
+                                  **({"ready": True} if work == "done" else {})})
 
     def test_an_execution_records_the_gates_its_plan_still_has(self):
         # An execution that stops short of its plan's production gates (escalated for CD's decision, rule 17) has

@@ -29,7 +29,8 @@
   "limits": {
     "agent_minutes": 240,
     "code_revisions": 3,
-    "doc_revisions": 5
+    "doc_revisions": 5,
+    "ci_fixes": 2
   },
   "improve": {
     "cron": "23 22 * * 0"

@@ -86,6 +86,7 @@ links are the guard's own, and put a cross-reference on each PR's timeline. A re
 says the read failed, is one line saying so: never a refusal.
 """
 
+import base64
 import fnmatch
 import json
 import os
@@ -566,7 +567,8 @@ def merge_skipped_line(why):
 
 
 def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=(), focus_error="", evidence=(),
-                   ledger="", head="", overlaps=(), knowledge=(), resolution=None, skipped="", stopped="", notes=""):
+                   ledger="", head="", overlaps=(), knowledge=(), resolution=None, skipped="", stopped="", notes="",
+                   ci=None):
     """The revision comment on the PR. The writer's marker opens it; factory-revise.yml counts them. The ledger's
     marker (the requests it answered) is the second line, in the leading block, after the count every reader of
     `factory-revise: N` anchors on. `flags` is focus_flags() over this revision's commits; `focus_error` says why
@@ -579,12 +581,18 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
     what the resolution chose before CD's requests, and its factory-resolve marker, resolved, in the leading block after
     the ledger. `skipped` says why a conflicted PR's revision didn't merge first (workflows, dependency). `stopped` is the
     head's stop record (stopped_marker()), the leading block's last line, after the verification's copy. `notes` is the
-    workflow's own notices (soft_notice() and the email note), after the count."""
-    lead_markers = [f"<!-- factory-revise: {revision} -->"] + ([ledger] if ledger else [])
+    workflow's own notices (soft_notice() and the email note), after the count. `ci` (a CI fix, ci_fix()) opens it
+    with a factory-ci marker instead of the revision's count and ledger: a CI fix is no revision CD asked for, and
+    counts toward no revision limit; what CI failed stands where CD's requests would."""
+    if ci:
+        lead_markers = [markers.marker("ci", {"v": 1, "head": ci["head"], "action": "fixed", "run": ci["run"]})]
+    else:
+        lead_markers = [f"<!-- factory-revise: {revision} -->"] + ([ledger] if ledger else [])
     if resolution:
         lead_markers.append(markers.marker("resolve", {"v": 1, "head": resolution["pr_head"],
                                                        "merged": resolution["merged"], "status": "resolved"}))
-    lines = lead_markers + ["", f"**{revision_count(revision, limit)}:** {literal(result['summary'])}", ""]
+    title = "CI fix" if ci else revision_count(revision, limit)
+    lines = lead_markers + ["", f"**{title}:** {literal(result['summary'])}", ""]
     if notes:
         lines += [notes, ""]
     if result["status"] == "escalated":
@@ -604,9 +612,16 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
         lines += [""] + remerge_lines(resolution["merge"], resolution["conflicted"], run_url) + [""]
     elif skipped:
         lines += [merge_skipped_line(skipped), ""]
-    lines += ["### What you asked for", ""]
-    for i, r in enumerate(result["responses"], 1):
-        lines.append(f"{i}. **{literal(r['request'])}**: {REVISE_ACTIONS[r['action']]}. {literal(r['note'])}")
+    if ci:
+        lines += ["### What CI failed", "", f"CI failed on `{ci['head'][:7]}`: "
+                  + (", ".join(f"`{escape(n)}`" for n in ci["failed"]) or "the checks that decide") + ". This is the "
+                  "factory's fix (process/factory.md D1, a finished code PR handed over ready), not a revision you asked "
+                  "for, and it counts toward no revision limit. CI runs again on its push, and the factory marks the PR "
+                  "ready once CI passes."]
+    else:
+        lines += ["### What you asked for", ""]
+        for i, r in enumerate(result["responses"], 1):
+            lines.append(f"{i}. **{literal(r['request'])}**: {REVISE_ACTIONS[r['action']]}. {literal(r['note'])}")
     if kept_ledger(ledger):
         # Out of time (revision_ledger): CD's requests pass to the next revision, never asked for again.
         lines += ["", KEPT_TEXT]
@@ -640,8 +655,9 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
     if minor:
         record += ["", "**Open minor findings**", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
     tail = ["", "</details>"] + ([""] + list(knowledge) if knowledge else []) + [
-        "", f"<sub>factory revise · [run]({run_url}) · request changes again for another revision"
-            f"{revisions_left(revision, limit)}</sub>"]
+        "", (f"<sub>factory revise · [run]({run_url}) · a CI fix: request changes for a revision of your own</sub>"
+             if ci else f"<sub>factory revise · [run]({run_url}) · request changes again for another revision"
+                        f"{revisions_left(revision, limit)}</sub>")]
     lead = len(lead_markers)
 
     def build(copy, tried=False):
@@ -755,6 +771,43 @@ def check_resolve_result(result):
     check_failed(result, result["verification"])
     if any(f["severity"] in ("critical", "major") for f in result["findings"]):
         raise Refused("a resolve with a critical or major finding open is escalated, and pushes nothing")
+
+
+def check_ci_result(result):
+    """A CI fix's result (no request: what CI failed is its task): done, with a summary. It answers no request, stops at
+    no gate and resolves no merge. An escalated or failed CI fix pushes nothing, and CD decides (factory-revise.yml)."""
+    if result["status"] != "done":
+        raise Refused(f"a CI fix publishes only when it's done, not {result['status']!r}")
+    if not result["summary"].strip():
+        raise Refused("a CI fix needs a summary")
+    if result["responses"] or result["gate"] or result.get("resolve"):
+        raise Refused("a CI fix answers no request, stops at no gate and resolves no merge")
+    for t in strings(result):
+        if TOKEN.search(t):
+            raise Refused("the result contains a credential-like string")
+    check_verification(result["verification"], "verification")
+    check_failed(result, result["verification"])
+    if any(f["severity"] in ("critical", "major") for f in result["findings"]):
+        raise Refused("a CI fix with a critical or major finding open is escalated, and pushes nothing")
+
+
+def ci_fix():
+    """A CI fix's facts from the workflow (factory-revise.yml with ci_run): CI_RUN, the factory-ci run that found the
+    failure; CI_HEAD, the head CI failed on; CI_REPORT (base64 JSON, ci_result.py's report), for the checks that failed.
+    None when this run isn't a CI fix."""
+    run = os.environ.get("CI_RUN", "")
+    if not run:
+        return None
+    head = os.environ.get("CI_HEAD", "")
+    if not run.isdigit() or not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise Refused("bad CI_RUN or CI_HEAD")
+    try:
+        report = json.loads(base64.b64decode(os.environ.get("CI_REPORT", "")).decode())
+    except (ValueError, UnicodeDecodeError):
+        raise Refused("CI_REPORT isn't the CI report")
+    states = report.get("states") if isinstance(report, dict) else None
+    failed = sorted(n for n, s in (states or {}).items() if isinstance(n, str) and s == "fail")[:20]
+    return {"run": int(run), "head": head, "failed": failed}
 
 
 def check_split(result):
@@ -1694,8 +1747,12 @@ def stopped_marker(result, head, resolve=False):
         return ""
     run = int(os.environ.get("GITHUB_RUN_ID") or 0)
     own = unfinished_records.result_work(result, bool(os.environ.get("NEXT_GATE")))
+    # Finished clean (unfinished.result_ready), so the factory hands the PR over ready once CI passes: a revision's or a
+    # CI fix's own result says so; a resolve answers nothing, so only a head that was ready before it stays ready
+    # (STOPPED_BASE_READY, head-ready's for the head it started from).
+    ready = unfinished_records.result_ready(result) and (not resolve or os.environ.get("STOPPED_BASE_READY") == "yes")
     return markers.marker(unfinished_records.STOPPED, unfinished_records.stopped(
-        int(pr), head, run, unfinished_records.carried(own, base, resolve)))
+        int(pr), head, run, unfinished_records.carried(own, base, resolve), ready))
 
 
 def fit_knowledge(render, knowledge):
@@ -2179,8 +2236,13 @@ def main():
         if merged and (not re.fullmatch(r"[0-9a-f]{40}", merged) or stage != "revise"):
             raise Refused("bad MERGED SHA, or a stage that doesn't merge")
         resolve_only = bool(merged) and not os.environ.get("REVISION")
+        ci = ci_fix() if stage == "revise" else None
+        if ci and merged:
+            raise Refused("a CI fix merges nothing")
         if resolve_only:
             check_resolve_result(result)
+        elif ci:
+            check_ci_result(result)
         elif stage == "revise":
             # A revision that merged first (MERGED with a REVISION): CD's requests, and the resolution's notes, which the
             # notes' check below holds to git's conflicted files.
@@ -2232,6 +2294,15 @@ def main():
                 lambda k: resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, stats, flags,
                                           focus_error, evidence, pr_head=base, knowledge=k, stopped=stopped, notes=n),
                 knowledge_lines()), note_options(stage, base, head, merged))
+        elif ci:
+            # A CI fix: no revision count and no ledger (it answers none of CD's requests), its stop record says ready
+            # when it finished clean (stopped_marker), and CI decides again on its push.
+            flags, stopped = focus_flags(rules, base, head), stopped_marker(result, head)
+            body = with_notes(lambda n: fit(lambda o: fit_knowledge(
+                lambda k: revise_comment(result, 0, 0, run_url, paths, stats, flags, focus_error, evidence, head=head,
+                                         overlaps=o, knowledge=k, stopped=stopped, notes=n, ci=ci),
+                knowledge_lines()), overlap_lines(read_overlaps(), "since"), MAX_POST),
+                note_options(stage, base, head, merged))
         elif stage == "revise":
             revision, limit = int(os.environ["REVISION"]), int(os.environ["REVISION_LIMIT"])
             # Past the limit still runs (CD, 2026-12-13): only a revision below 1 is wrong.

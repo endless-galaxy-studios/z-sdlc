@@ -196,11 +196,12 @@ areas=()
 for a in "$@"; do
   case "$a" in
     --print) print=yes ;;
-    lint|typecheck|test|changed|vite|probe) areas+=("$a") ;;
-    *) echo "verify: unknown area $a (lint, typecheck, test, changed, vite, probe)" >&2; exit 2 ;;
+    lint|typecheck|test|changed|vite|probe|gates) areas+=("$a") ;;
+    *) echo "verify: unknown area $a (lint, typecheck, test, changed, vite, probe, gates)" >&2; exit 2 ;;
   esac
 done
-[ ${#areas[@]} -gt 0 ] || areas=(lint typecheck test)
+# The project's own CI checks (verify-gates), last, when it lists any.
+[ ${#areas[@]} -gt 0 ] || { areas=(lint typecheck test); "$here/verify-gates" --any 2> /dev/null && areas+=(gates); }
 
 # The packages record found, and what each can run; the packages to build first.
 packages=()
@@ -214,6 +215,7 @@ commands_for() {
   local area=$1 line d checks c slug ns
   case "$area" in
     probe) printf 'probe\t%s\n' "$wrap $here/verify __probe"; return ;;
+    gates) printf 'gates\t%s\n' "$here/verify-gates"; return ;;
     changed) [[ $base =~ ^[0-9a-f]{40,64}$ ]] || { printf 'changed\t%s\n' "echo 'verify: no base= line in $conf: agent_job.sh workspace records it' >&2; false"; return; } ;;
   esac
   for line in ${packages[@]+"${packages[@]}"}; do

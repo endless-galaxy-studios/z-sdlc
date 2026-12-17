@@ -36,6 +36,11 @@ Carry-on marks a draft ready only when its current head has no work left (head_s
 and stopped escalated moves the head past its unfinished record, and only this record tells a head that's done from
 one that isn't.
 
+A stop record for a head the run finished clean also says so, `"ready": true` (result_ready: done, nothing open for CD,
+no gate left), and so does the reply handler's record when CD accepts a draft's open findings: the factory hands such
+a head over ready once CI passes on it (factory-ci.yml, ci_result.py; CD, 2026-12-16: "wait for ci. on green, mark
+ready"). head_ready reads it. A reader that knows no `ready` reads the record as before.
+
   marker <result.json> <pr> <head> <run> [plan]
                                            the record's line when the result is an unfinished stop; nothing otherwise
   find <app_id> <pr> < comments.ndjson     the newest record for that PR among the issue's comments (the App's, in
@@ -43,9 +48,13 @@ one that isn't.
   stopped <result.json> <pr> <head> <run> [--base <state>] [--gates-left]
                                            the stop record's line for a run that pushed head; --base is head-state's
                                            for the head a revision or resolve started from, --gates-left says an
-                                           execution's plan has gates still to pass (gates-left)
+                                           execution's plan has gates still to pass (gates-left). It says ready when
+                                           the result is a clean finish (result_ready) and no work is left
   head-state <app_id> <pr> <head> < comments.ndjson
                                            what work is left at head (HEAD_STATES)
+  head-ready <app_id> <pr> <head> < comments.ndjson
+                                           yes when the newest stop record for head says the run finished it clean
+                                           (and its work is done), else no
   gates-left <plan file> <app_id> <pr> < pr-comments.ndjson
                                            yes when an execution's plan has a production gate its PR hasn't passed;
                                            no without the production tier, reading nothing
@@ -146,12 +155,23 @@ def carried(own, base, resolve=False):
     return max(own, base if base in rank else "done", key=rank.__getitem__)
 
 
-def stopped(pr, head, run, work):
-    """The stop record's payload: the head a run pushed and what work is left there."""
+def stopped(pr, head, run, work, ready=False):
+    """The stop record's payload: the head a run pushed and what work is left there, and, for a head with none, whether
+    the run finished it clean (ready: the factory marks the PR ready once CI passes on it)."""
     if not (isinstance(pr, int) and pr > 0 and SHA.fullmatch(head or "") and isinstance(run, int) and run > 0
             and work in WORK):
         raise ValueError("a stop record needs a PR number, a commit, a run ID and what work is left")
-    return {"v": 1, "pr": pr, "head": head, "run": run, "work": work}
+    return {"v": 1, "pr": pr, "head": head, "run": run, "work": work, **({"ready": True} if ready and work == "done" else {})}
+
+
+def result_ready(result):
+    """Whether a run's result finished its head clean: done, no critical or major finding open, no response that
+    needs CD's call and no gate named. Anything else is CD's to look at before the PR is ready."""
+    if not isinstance(result, dict) or result.get("status") != "done" or result.get("gate"):
+        return False
+    if any(isinstance(f, dict) and f.get("severity") in ("critical", "major") for f in result.get("findings") or []):
+        return False
+    return not any(isinstance(r, dict) and r.get("action") == "needs-your-call" for r in result.get("responses") or [])
 
 
 def stopped_valid(data):
@@ -193,6 +213,20 @@ def head_state(comments, app_id, pr, head):
     return "unrecorded" if recorded else "unknown"
 
 
+def head_ready(comments, app_id, pr, head):
+    """Whether head, a code PR's commit, was finished clean (the newest stop record for head says ready, and its work
+    is done), so the factory hands the PR over ready once CI passes on it. An unfinished record at head says not."""
+    ready = False
+    for c in sorted(comments, key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):
+        rec = markers.read(c, STOPPED, app_id)
+        if stopped_valid(rec) and rec["pr"] == pr and rec["head"] == head:
+            ready = rec["work"] == "done" and rec.get("ready") is True
+        old = markers.read(c, NAME, app_id)
+        if valid(old) and old["pr"] == pr and old["head"] == head:
+            ready = False
+    return ready
+
+
 def production_tier(factory_dir):
     """Whether the project has the production tier (its operations catalog), without which no gate can run."""
     return (pathlib.Path(factory_dir) / "production" / "ops.json").is_file()
@@ -231,13 +265,19 @@ def main(argv):
             else:
                 raise ValueError(f"not an option: {opts[0]}")
         work = carried(result_work(result, left), base)
-        print(markers.marker(STOPPED, stopped(int(argv[2]), argv[3], int(argv[4]), work)))
+        print(markers.marker(STOPPED, stopped(int(argv[2]), argv[3], int(argv[4]), work, result_ready(result))))
         return 0
     if len(argv) == 4 and argv[0] == "head-state":
         if not SHA.fullmatch(argv[3]):
             raise ValueError("not a commit")
         comments = [json.loads(line) for line in sys.stdin if line.strip()]
         print(head_state(comments, int(argv[1]), int(argv[2]), argv[3]))
+        return 0
+    if len(argv) == 4 and argv[0] == "head-ready":
+        if not SHA.fullmatch(argv[3]):
+            raise ValueError("not a commit")
+        comments = [json.loads(line) for line in sys.stdin if line.strip()]
+        print("yes" if head_ready(comments, int(argv[1]), int(argv[2]), argv[3]) else "no")
         return 0
     if len(argv) == 4 and argv[0] == "gates-left":
         # No production tier: no gate can run, so none is left, and neither the plan nor the comments are read.

@@ -157,6 +157,14 @@ class Verify(Repo):
         self.assertTrue(lines[0].startswith("note: "))
         return {line.split(": ", 1)[0]: line.split(": ", 1)[1] for line in lines[1:]}
 
+    def test_the_projects_gates_end_the_default_set_when_listed(self):
+        self.assertNotIn("gates", self.commands())
+        shutil.copy(FACTORY / "verify-gates", self.opt)
+        self.conf.write_text(self.conf.read_text() + "gate=true\n")
+        cmds = self.commands()
+        self.assertEqual(list(cmds)[-1], "gates")
+        self.assertEqual(cmds["gates"], f"{self.opt}/verify-gates")
+
     def test_print_shows_every_area_but_probe(self):
         self.with_deadline(3 * 3600)
         cmds = self.commands()

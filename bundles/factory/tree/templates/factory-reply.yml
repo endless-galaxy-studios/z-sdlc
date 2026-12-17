@@ -312,24 +312,13 @@ jobs:
           # Comments on a PR need the pull-requests permission too.
           permission-pull-requests: write
 
-      # Marking a draft ready (carry-on) is GraphQL's markPullRequestReadyForReview, which needs contents write too
-      # (spike 2's token had it). Made only when the classifier picked carry-on for a draft it marks ready, and used
-      # only to mark ready: a carry-on that explains, asks for a gate or resumes never waits on it.
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: ready
-        if: steps.answer.outputs.action == 'carry-on' && steps.answer.outputs.carry_on == 'ready'
-        with:
-          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
-          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
+      # A carry-on that accepts a draft's open findings records its head ready and asks factory-ci.yml to read CI on
+      # it, which marks the draft ready once CI passes (CD, 2026-12-16): no contents token here.
       - name: Act
         id: act
         env:
           GH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
-          READY_TOKEN: ${{ steps.ready.outputs.token }}
           GH_REPO: ${{ github.repository }}
           ACTION: ${{ steps.answer.outputs.action }}
           REPLIES: ${{ steps.answer.outputs.replies }}

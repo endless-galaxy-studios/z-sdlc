@@ -1444,7 +1444,9 @@ class Revise(unittest.TestCase):
         # Nothing is marked ready that isn't (CD, 2026-12-15): the head a revision pushes has work left when the
         # revision's own result leaves some, or when the head it started from had execution work, which a revision
         # never finishes.
-        stop = lambda work: markers.marker("stopped", {"v": 1, "pr": 40, "head": HEAD, "run": 77, "work": work})  # noqa: E731
+        # A head with no work left that the revision finished clean is ready too (factory-ci.yml hands it over).
+        stop = lambda work, ready=False: markers.marker("stopped", {"v": 1, "pr": 40, "head": HEAD, "run": 77,  # noqa: E731
+                                                                    "work": work, **({"ready": True} if ready else {})})
         body = guard.revise_comment(self.ok(), 2, 3, "https://r", [], ledger=LEDGER, head=HEAD, stopped=stop("done"))
         lines = body.split("\n")
         # Its last leading line: the count, the ledger and the verification's copy keep their places.
@@ -1461,7 +1463,7 @@ class Revise(unittest.TestCase):
                                          ("done", self.ok(), "G2", "execution")):
             with self.subTest(base=base, status=result["status"], gate=gate), \
                     unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": base, "NEXT_GATE": gate}):
-                self.assertEqual(guard.stopped_marker(result, HEAD), stop(work))
+                self.assertEqual(guard.stopped_marker(result, HEAD), stop(work, work == "done"))
         with unittest.mock.patch.dict(os.environ, {"STOPPED_PR": ""}):
             self.assertEqual(guard.stopped_marker(self.ok(), HEAD), "")
         # A resolve of a head no record covers (a push no stop reported) records nothing: a merge never says a push it
@@ -1471,7 +1473,7 @@ class Revise(unittest.TestCase):
             self.assertEqual(guard.stopped_marker(self.ok(), HEAD, resolve=True), stop("revision"))
         with unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": "unrecorded"}):
             self.assertEqual(guard.stopped_marker(self.ok(), HEAD, resolve=True), "")
-            self.assertEqual(guard.stopped_marker(self.ok(), HEAD), stop("done"))
+            self.assertEqual(guard.stopped_marker(self.ok(), HEAD), stop("done", True))
         with unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": "maybe"}), self.assertRaises(guard.Refused):
             guard.stopped_marker(self.ok(), HEAD)
 

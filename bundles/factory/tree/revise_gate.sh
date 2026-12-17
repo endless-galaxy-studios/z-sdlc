@@ -9,7 +9,11 @@
 # requester (the dispatch is the request) and no revision counted. It holds, with a notice on the PR (one per PR head and reason,
 # carrying a factory-resolve marker), an execution PR with a production gate still to pass, a halted issue, and a PR
 # with another revise run queued or running. `resolve --check` (the conflict sweep's) says the hold and posts nothing.
-# Usage: revise_gate.sh <code|doc|stopped|resolve> [--check]
+# ci (process/factory.md D1, a finished code PR handed over ready): a CI fix of a code PR, which factory-ci.yml dispatches
+# when CI failed on a head the factory finished clean, with no requester (the dispatch is the request) and no revision
+# counted: held as a resolve is (a production gate to pass, a halted issue, a head the factory carries on from, another
+# revise run), with one line on the PR, and nothing when the PR moved since CI failed (CI_HEAD, the head it failed on).
+# Usage: revise_gate.sh <code|doc|stopped|resolve|ci> [--check]
 # Environment: PR, REQUESTER, REVISION_LIMIT, RUN_URL, GH_REPO, CLAIM (the reply handler's claim, when it started
 # this); GH_TOKEN (the job's read-only token)
 # and APP_TOKEN (the App's issues token: the requester notice and the revise label). stopped
@@ -29,8 +33,9 @@ kind=${1:-}
 case "$kind" in
   code|stopped) pattern='^factory/([0-9]+)-impl$'; what="factory code PR" ;;
   resolve) pattern='^factory/([0-9]+)-(impl|spec|plan)$'; what="factory code, spec or plan PR" ;;
+  ci) pattern='^factory/([0-9]+)-impl$'; what="factory code PR" ;;
   doc) pattern='^factory/([0-9]+)-(spec|plan)$'; what="factory spec or plan PR" ;;
-  *) echo "usage: revise_gate.sh code|doc|stopped|resolve [--check]" >&2; exit 2 ;;
+  *) echo "usage: revise_gate.sh code|doc|stopped|resolve|ci [--check]" >&2; exit 2 ;;
 esac
 check=no
 if [ "${2:-}" = --check ]; then
@@ -77,9 +82,9 @@ stage=${BASH_REMATCH[2]:-code}
 # A resolve's code PR is a code stage's like any other.
 if [ "$stage" = impl ]; then stage=code; fi
 # Only CD's review or label starts a revision (R3): people.py's check, whoever the repository lets push. A failed
-# check fails the gate rather than read as a no. stopped and resolve have no requester: dispatching
-# factory-gate-stop.yml, or a resolve, takes write access.
-if [ "$kind" != stopped ] && [ "$kind" != resolve ]; then
+# check fails the gate rather than read as a no. stopped, resolve and ci have no requester: dispatching
+# factory-gate-stop.yml, a resolve or a CI fix takes write access.
+if [ "$kind" != stopped ] && [ "$kind" != resolve ] && [ "$kind" != ci ]; then
   code=0
   python3 -I "$here/people.py" is-cd --login "$REQUESTER" || code=$?
   case $code in
@@ -252,16 +257,21 @@ if [ "$kind" = stopped ]; then
   exit 0
 fi
 
-if [ "$kind" = resolve ]; then
+if [ "$kind" = resolve ] || [ "$kind" = ci ]; then
   # A resolve runs in its PR's revise workflow (RESOLVE_KIND, the workflow's: code or doc), whose agent and publish
   # guard are that kind's. The sweep's --check reads any.
-  if [ "$check" != yes ]; then
+  if [ "$kind" = resolve ] && [ "$check" != yes ]; then
     want=code flow=factory-revise.yml
     if [ "$stage" != code ]; then want=doc flow=factory-revise-doc.yml; fi
     [ "${RESOLVE_KIND:-}" = "$want" ] \
       || { echo "::error::PR #$PR is a $stage PR, which $flow resolves, not this workflow (${RESOLVE_KIND:-none})"; exit 1; }
   fi
   sha=$(jq -r .head.sha "$pr")
+  # A CI fix is of the head CI failed on: a push since (a revision, CD's own) gets CI's own run, and its own decision.
+  if [ "$kind" = ci ] && [ "$sha" != "${CI_HEAD:-}" ]; then
+    echo "PR #$PR moved since CI failed on ${CI_HEAD:0:12}: no CI fix" >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+  fi
   # The default branch's head now, which the notice names; the run merges the default branch as it is when it starts.
   merged=$(git rev-parse HEAD)
   why=""
@@ -304,6 +314,18 @@ if [ "$kind" = resolve ]; then
     if [ "$why" = gate ] && [ -n "$next_gate" ]; then echo "gate $next_gate"; else echo "${why:-none}"; fi
     exit 0
   fi
+  if [ -n "$why" ] && [ "$kind" = ci ]; then
+    # Nothing waits in silence: the hold in a line on the PR. CI's next run, or CD, starts it again.
+    case $why in
+      gate) words="a production gate is still to pass on this PR, and a CI fix doesn't push past one" ;;
+      halt) words="the issue is halted" ;;
+      continuation) words="the factory carries this PR on from its head, and a push now would strand that" ;;
+      *) words="another revision of this PR is queued or running" ;;
+    esac
+    say "**The CI fix is held:** $words. The PR stays a draft; CI's next run on it, or your review, decides what's next."
+    echo "Held the CI fix of PR #$PR ($why) at ${sha:0:12}" >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+  fi
   if [ -n "$why" ]; then
     # One held notice per PR head and reason (resolve_notice.py held reads the App's markers on the PR first).
     GH_TOKEN="$APP_TOKEN" python3 -I "$here/resolve_notice.py" held "$PR" "$sha" "$merged" "$why" ${next_gate:+"$next_gate"}
@@ -317,9 +339,14 @@ if [ "$kind" = resolve ]; then
     else
       echo "plan=$plan"; echo "next_gate=$next_gate"
     fi
+    if [ "$kind" = ci ]; then echo "merge_first=no"; fi
     echo "proceed=true"
   } >> "$GITHUB_OUTPUT"
-  echo "Resolve PR #$PR at ${sha:0:12} (issue #$issue): merging the default branch in" >> "$GITHUB_STEP_SUMMARY"
+  if [ "$kind" = ci ]; then
+    echo "CI fix of PR #$PR at ${sha:0:12} (issue #$issue)" >> "$GITHUB_STEP_SUMMARY"
+  else
+    echo "Resolve PR #$PR at ${sha:0:12} (issue #$issue): merging the default branch in" >> "$GITHUB_STEP_SUMMARY"
+  fi
   exit 0
 fi
 

@@ -52,11 +52,12 @@ areas=()
 for a in "$@"; do
   case "$a" in
     --print) print=yes ;;
-    python|migrations|integration|node|probe) areas+=("$a") ;;
-    *) echo "verify: unknown area $a (python, migrations, integration, node, probe)" >&2; exit 2 ;;
+    python|migrations|integration|node|probe|gates) areas+=("$a") ;;
+    *) echo "verify: unknown area $a (python, migrations, integration, node, probe, gates)" >&2; exit 2 ;;
   esac
 done
-[ ${#areas[@]} -gt 0 ] || areas=(python migrations integration node)
+# The project's own CI checks (verify-gates), last, when it lists any.
+[ ${#areas[@]} -gt 0 ] || { areas=(python migrations integration node); "$here/verify-gates" --any 2> /dev/null && areas+=(gates); }
 
 # The uv projects, as install.sh found them.
 projects=()
@@ -81,6 +82,8 @@ commands_for() {
       printf 'node\t%s\n' "cd $node_dir && $bin/eslint . --max-warnings 0 && $bin/tsc -b && $bin/vitest run --maxWorkers=$(workers)" ;;
     probe)
       printf 'probe\t%s\n' "$wrap bash -c 'cd $python_dir && .venv/bin/alembic current > /dev/null && echo db-ok' && (cd $node_dir && $bin/tsc --version) && echo probe-ok" ;;
+    gates)
+      printf 'gates\t%s\n' "$here/verify-gates" ;;
   esac
 }
 

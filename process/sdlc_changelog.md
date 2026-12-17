@@ -37,6 +37,45 @@ Each entry contains:
 
 ---
 
+## 2026-12-16: A finished code PR is handed over ready once CI passes, CI fixes, and a project's own CI checks in verify (the factory imported from the incubator, 77dd299..61cf0eb) [contract-change]
+
+**Origin:** CD's answers to questions 25 (2026-12-16: "wait for ci. on green, mark ready. on red, triage the failure and
+report. take action if it's something an agent can act on or escalate to me if it needs CD") and 21 (a project's own
+CI checks in `verify`, every profile, run in the default set, one list in `stack`, a bundle test as the guard). Built in
+the incubator so its CI proved them (CD, 2026-12-16: "we can build in the incubator and import so we can test it
+against the incubator"), after z-sdlc's handover (the entries below), which the incubator took as 77dd299.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/`** (imported; the proof passed in the incubator and in an empty project):
+   - **The CI watch** (`templates/factory-ci.yml`, `ci_result.py`, new): a head the factory finished clean is recorded
+     `ready` in its stop record (`unfinished.py`), and `factory-ci.yml`, on a project CI run's completion on a factory
+     branch or a writer's dispatch, reads the default branch's required checks at the PR's head: green marks the draft
+     ready; red reports, re-runs a runner's or network's failure once, starts a CI fix, or marks the PR
+     `factory:escalated`; a check that never ran is said once. Carry-on no longer marks a draft ready itself
+     (`reply_act.py`, `factory-reply.yml` and `factory-revise.yml` mint no contents token for it).
+   - **The CI fix:** `revise_gate.sh ci` (no requester, no revision counted, held as a resolve), `factory-revise.yml`'s
+     `ci_run` and `ci_head`, `agent_job.sh ci-context`, and the guard's CI mode; `limits.ci_fixes` (2, `defaults.json`)
+     bounds them per PR, since the revision limit never refuses a revision.
+   - **Project gates** (`verify-gates`, new): `factory.json`'s `stack.gates`, checked and written to `verify.conf` by
+     `agent_job.sh workspace`, run by every profile's `verify` as its `gates` area, last in the default set when listed,
+     inside the run's ceiling and deadline.
+   - **Tests:** `tests/test_ci_result.py` and `tests/test_project_gates.py` (new), and the suites they touch.
+2. **`process/factory.md`:** D1 rule 8 (the handover and the watch), § Resolving conflicts' The CI fix, § Stack
+   Profiles' Project gates (replacing "left to CI on the PR"), and § After migrating's new items. **`skills/sdlc-revise`:**
+   § A CI fix.
+3. **`skeleton/contract_changes.yaml`:** 0038. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import`
+   61cf0eb.
+
+**Unproven until a real run:** that GitHub's `workflows: ["**"]` glob fires for a project's CI runs on factory branches
+(the job skips `factory-*` by name too), the log patterns read as a runner's or network's failure, and the read-only
+token's access to the rules, check and log endpoints.
+
+**Rationale:** CD gets finished work in a final state to review, and a CI failure a run caused is fixed or explained
+without CD starting it; an agent sees a project's own CI checks fail before it publishes.
+
+---
+
 ## 2026-12-16: CD's answers on the factory's open questions, the code half: a stage fails when its MCP service doesn't connect, optional services, four execution slots, the user-data rule, a standard evidence helper, a worker cap, and fixtures by tar [contract-change]
 
 **Origin:** CD's answers (2026-12-16, the entry below has the text half), and fixes a project that installed the

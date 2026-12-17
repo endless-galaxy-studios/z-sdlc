@@ -227,7 +227,7 @@ class Implement(Said):
         self.assertNotEqual(first.returncode, 0)
         posts = self.log("post")
         self.assertEqual(len(posts), 1)
-        self.assertIn("**Draft PR opened:** https://github.com/o/r/pull/45", posts[0]["body"])
+        self.assertIn("**PR opened:** https://github.com/o/r/pull/45. It is a draft until CI passes on it", posts[0]["body"])
         self.assertTrue(posts[0]["body"].endswith(f"<sub>factory implement · [run]({RUN_URL})</sub>\n"))
         # Attempt 2: the same run, so the same comment, already on the issue. It goes on to the labels.
         second = self.implement(GITHUB_RUN_ATTEMPT="2")
@@ -348,7 +348,7 @@ class OtherStages(Said):
                 ("factory-plan.yml", "Comment and label", 1),
                 ("factory-implement.yml", "Comment and label", 1),
                 ("factory-implement.yml", "Comment, label and start the next stage", 1),
-                ("factory-revise.yml", "Post the revision comment", 3),
+                ("factory-revise.yml", "Post the revision comment", 5),
                 ("factory-revise-doc.yml", "Post the revision and update the PR's description", 2),
                 ("factory-gate.yml", "Check the result, post it, and continue", 1),
                 ("factory-merged.yml", "Start what comes next", 1)):

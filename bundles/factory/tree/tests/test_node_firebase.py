@@ -223,6 +223,13 @@ class VerifyNodeFirebase(Workspace):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.splitlines()
 
+    def test_the_projects_gates_end_the_default_set_when_listed(self):
+        self.assertFalse([ln for ln in self.printed() if ln.startswith("gates")])
+        shutil.copy(FACTORY / "verify-gates", self.dir)
+        self.set_conf(self.CONF + ["gate=true"])
+        self.assertEqual(self.printed()[-1], f"gates: {self.dir}/verify-gates")
+        self.assertEqual(self.printed("gates")[-1], f"gates: {self.dir}/verify-gates")
+
     def test_print_shows_the_build_first_and_each_package_s_checks(self):
         lines = self.printed()
         wrap = f"{self.dir}/with-test-services"

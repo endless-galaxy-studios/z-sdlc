@@ -1,0 +1,132 @@
+# Factory CI watch (process/factory.md D1, a finished code PR handed over ready; CD, 2026-12-16: "wait for ci. on green,
+# mark ready. on red, triage the failure and report. take action if it's something an agent can act on or escalate to me
+# if it needs CD"). A code PR opens as a draft. When a CI run on a factory branch finishes, or a writer that finished a
+# head clean dispatches this with its PR, a hosted job with no agent reads the default branch's required checks at the
+# PR's head (ci_result.py look): green marks a draft the factory finished clean ready; red reports what failed and
+# re-runs a runner's or network's failure once, starts a CI fix (factory-revise.yml with ci_run, limits.ci_fixes per PR),
+# or asks CD (factory:escalated) when the same check fails on the default branch or the fixes are spent; a check that
+# never ran says so on the PR. The writer job acts as the App (ci_result.py post).
+name: factory-ci
+run-name: "factory-ci${{ inputs.pr && format(' for PR {0}', inputs.pr) || format(' for {0}', github.event.workflow_run.head_branch) }}"
+
+on:
+  workflow_run:
+    # Any workflow's run on a factory branch: the project's CI. The factory's own workflows run on the default branch,
+    # and the job below skips any whose name starts factory- (this one included) whatever a glob matches.
+    workflows: ["**"]
+    types: [completed]
+    branches: ["factory/**"]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The factory code PR whose CI to read (a writer's, after it finished a head clean)
+        type: string
+        required: true
+
+permissions: {}
+
+# One read at a time per PR branch: a newer CI completion replaces a waiting one, which reads the PR as it is then.
+concurrency:
+  group: factory-ci-${{ inputs.pr || github.event.workflow_run.head_branch }}
+
+jobs:
+  look:
+    if: >-
+      github.event_name == 'workflow_dispatch' || !startsWith(github.event.workflow_run.name, 'factory-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Read-only: the PR, its comments and the issue's, the checks, statuses and runs at its head, and failed jobs' logs.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+      statuses: read
+      actions: read
+    outputs:
+      action: ${{ steps.look.outputs.action }}
+      pr: ${{ steps.look.outputs.pr }}
+      head: ${{ steps.look.outputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Read CI at the PR's head
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
+          TRIGGER: ${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'run' }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          PR: ${{ inputs.pr }}
+          # The CI fixes the factory starts on one PR before CD decides (factory.json's limits.ci_fixes).
+          CI_FIXES: "%{limits.ci_fixes}"
+        run: python3 -I .github/factory/ci_result.py look "$PR" "$RUNNER_TEMP/ci" >> "$GITHUB_OUTPUT"
+
+      # The decision, and a failure's report: the CI fix this may start reads it from this run (factory-revise.yml's
+      # gate, ci_run).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.look.outputs.action != ''
+        with:
+          name: factory-ci-decision
+          path: ${{ runner.temp }}/ci
+          retention-days: 7
+          if-no-files-found: error
+
+  act:
+    needs: look
+    if: needs.look.outputs.action != ''
+    runs-on: ubuntu-latest
+    environment: %{environments.writer}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      # actions: write only to re-run the failed jobs or dispatch the CI fix (the App has no actions permission).
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-ci-decision
+          path: ${{ runner.temp }}/ci
+
+      # Comments and labels on the PR, as the factory App.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      # Marking a draft ready is GraphQL's markPullRequestReadyForReview, which needs contents write too: made only for
+      # a ready decision, and used only to mark ready (factory-reply.yml's READY_TOKEN).
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: ready
+        if: needs.look.outputs.action == 'ready'
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Act on CI's result
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          READY_TOKEN: ${{ steps.ready.outputs.token }}
+          ACTIONS_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 -I .github/factory/ci_result.py post "$RUNNER_TEMP/ci/decision.json" >> "$GITHUB_STEP_SUMMARY"

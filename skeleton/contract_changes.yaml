@@ -792,3 +792,26 @@ changes:
       config's test.maxWorkers; a suite that must run alone sets
       fileParallelism: false. Fixtures reach the agent job as a tar, so
       file modes survive.
+
+  - id: "0038"
+    date: "2026-12-16"
+    title: "A finished code PR is handed over ready once CI passes, and a project's own CI checks run in verify"
+    type: other
+    changelog_ref: "2026-12-16: A finished code PR is handed over ready once CI passes, CI fixes, and a project's own CI checks in verify (the factory imported from the incubator, 77dd299..61cf0eb) [contract-change]"
+    notes: >
+      For a project with the factory bundle. The release adds
+      factory-ci.yml, which render.py writes with the other workflows:
+      both its jobs run on GitHub-hosted runners and use the writer
+      environment, so no runner group or bootstrap.py --apply step is
+      needed. A code PR the factory finished clean now stays a draft
+      until the default branch's required checks pass at its head (or
+      every check, with none required), then the factory marks it
+      ready; carry-on no longer marks a draft ready itself. On red CI
+      the factory reports on the PR, re-runs a runner's or network's
+      failure once, starts a CI fix (factory-revise.yml with ci_run),
+      or marks the PR factory:escalated. New setting limits.ci_fixes
+      (default 2 in defaults.json): nothing to back-fill. A project
+      whose CI skips draft PRs gets a notice that a required check
+      never ran; CD marks the PR ready and CI runs. factory.json's
+      stack.gates (optional) lists a project's own CI checks, which
+      every profile's verify runs last in its default set.

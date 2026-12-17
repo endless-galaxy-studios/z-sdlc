@@ -19,8 +19,8 @@ Usage: python3 -I reply_act.py intake <read.json> <dir> [--handoff] [--releases 
        python3 -I reply_act.py finish-carry-on <pr> <claim> [--head <sha>] [--result <result.json>] [--mark]
          in factory-revise.yml's finish-carry-on job, after a revision a claim started: "finished" when the claim is a
          carry-on's and the PR is left with nothing to do (finish_carry_on: at --head, the result asking CD nothing,
-         $MERGE_SKIPPED empty, $RUN_ID's own run aside), else "not finished" and why. --mark marks the draft ready
-         (READY_TOKEN, contents write) and says so on the PR.
+         $MERGE_SKIPPED empty, $RUN_ID's own run aside), else "not finished" and why. --mark records the head
+         ready and asks factory-ci.yml to read CI on it, which marks the draft ready once CI passes, and says so.
        python3 -I reply_act.py recheck <issue> <claim> [--no-hand-back]
          in a release or resume run the handler dispatched with its claim, before it starts anything: "go" and the
          workflow to start (with " reproduce=true" for reproduction), or "skip" and a line for the issue when what the claim's continue starts has already started or finished since (a run of
@@ -65,6 +65,7 @@ import questions  # noqa: E402
 import reply_state  # noqa: E402
 import settings as factory_settings  # noqa: E402
 import stages  # noqa: E402
+import unfinished as unfinished_records  # noqa: E402
 import wait_notice  # noqa: E402
 
 # What act can do so far, by the action table's row: every row answers. Past the revision limit, revise still runs
@@ -470,16 +471,14 @@ class GitHub:
         m = re.search(r"/actions/runs/([0-9]+)", self._run(args))
         return int(m.group(1)) if m else None
 
-    def ready(self, pr):
-        """Mark the App's draft PR ready for review (GraphQL; the App's pull-requests write does it: spike 2)."""
-        node = self._run(["api", f"repos/{self.repo}/pulls/{pr}", "--jq", ".node_id"], app=True).strip()
-        # The mutation needs contents write as well (READY_TOKEN, made only for a carry-on).
-        token = os.environ.get("READY_TOKEN") or os.environ.get("APP_TOKEN") or os.environ.get("GH_TOKEN", "")
-        r = subprocess.run(["gh", "api", "graphql", "-f", "query=mutation($id: ID!) { markPullRequestReadyForReview("
-                            "input: {pullRequestId: $id}) { pullRequest { isDraft } } }", "-f", f"id={node}"],
-                           capture_output=True, text=True, env={**os.environ, "GH_TOKEN": token})
-        if r.returncode != 0:
-            raise Failed(f"marking #{pr} ready: {r.stderr.strip()[:300]}")
+    def hand_over(self, pr):
+        """A finished draft is handed over ready once CI passes (CD, 2026-12-16): factory-ci.yml reads CI on it now
+        (the head's ready stop record is already posted), and marks it ready when CI is green. A dispatch that fails
+        leaves it to CI's next run on the PR."""
+        try:
+            self.dispatch("factory-ci.yml", {"pr": pr})
+        except Failed as e:
+            print(f"::warning::couldn't ask factory-ci.yml to read CI on #{pr}: {e}", file=sys.stderr)
 
     def unlabel(self, number, label):
         """Take a label off an issue or PR as the App; one that's gone already is no error."""
@@ -658,7 +657,8 @@ CARRY_ON_TEXT = {
                   "no record that the work got done, which the factory can't carry on from. So it stays a draft rather "
                   "than be marked ready: what's left is yours to say (the factory revises it), or mark it ready "
                   "yourself if it's done.",
-    "ready": "**Carrying on:** you accepted #{pr}'s open findings, so the factory marked the draft ready for review.",
+    "ready": "**Carrying on:** you accepted #{pr}'s open findings, so the factory marks the draft ready for review "
+             "once CI passes on it, or reports what failed.",
     "merge": "**Carrying on:** #{pr} is ready already: merge it when you're satisfied.",
 }
 # The cases that start a run, its workflow, and the number its title gives (the sweep finds the run by these).
@@ -698,17 +698,25 @@ def carry_on(gh, now, where, base, replies, answer, owed, dropped, classified_as
         payload["owed"] = {"rerun": [o["run"] for o in now["state"]["owed"]
                                      if o["workflow"] == "factory-implement.yml"]}
     if case in ("ready", "merge"):
-        # Both changes before the claim: one that fails leaves the reply pending, and the next pass finds the PR
-        # ready (merge), which takes the label off if it's still there.
-        if case == "ready":
-            gh.ready(pr)
+        # Before the claim: one that fails leaves the reply pending, and the next pass finds the PR handed over (merge),
+        # which takes the label off if it's still there.
         if "factory:review-capped" in now["state"]["labels"]:
             gh.unlabel(issue, "factory:review-capped")
     if case in DISPATCHES:
         # Claimed first, naming the workflow and the number its run's title gives, so the sweep finds the run without
         # the dispatch's output; a failed dispatch releases the claim.
         payload["dispatches"] = {"workflow": DISPATCHES[case], "item": pr if case == "gate" else issue}
-    cid = post(gh, where, payload, text)
+    ready_record = ""
+    if case == "ready":
+        # CD accepted the open findings: this head is handed over ready once CI passes, recorded in the claim itself
+        # (unfinished.py's stop record, ready), which factory-ci.yml reads.
+        head = next(p["head"] for p in now["state"]["prs"] if p["number"] == pr)
+        ready_record = markers.marker(unfinished_records.STOPPED, unfinished_records.stopped(
+            pr, head, int(os.environ.get("RUN_ID") or 0) or 1, "done", True))
+    cid = post(gh, where, payload, text,
+               marker=(markers.marker("replies", {"v": 1, **payload}) + "\n" + ready_record) if ready_record else None)
+    if case == "ready":
+        gh.hand_over(pr)
     clear_escalated(gh, now)
     if case == "resume":
         rerun_owed(gh, now, payload["owed"])
@@ -815,13 +823,18 @@ def finish_carry_on(gh, pr, claim, mark=False, head=None, run_id=None, result=No
         # GitHub's answer for the default branch now: a conflict, or one it hasn't worked out, is never ready.
         done, why = False, f"#{pr} doesn't merge cleanly with the default branch now (or GitHub hasn't said)"
     if done and mark:
-        gh.ready(pr)
         if "factory:review-capped" in now["state"].get("labels") or []:
             gh.unlabel(now["item"]["issue"], "factory:review-capped")
         # Posted by the revise run that finished the carry-on, so its footer names that workflow, not the reply handler.
-        gh.comment(pr, f"**Carried on:** the revision your carry-on started finished with nothing left, so the factory "
-                       f"marked #{pr} ready for review. Merge it when you're satisfied."
+        # Its stop record says this head is ready (a revision that answered without a commit records none of its
+        # own), which factory-ci.yml reads: the draft is handed over ready once CI passes (CD, 2026-12-16).
+        at = head or next((p.get("head") for p in now["state"]["prs"] if p["number"] == pr), "")
+        record = markers.marker(unfinished_records.STOPPED, unfinished_records.stopped(
+            pr, at, int(run_id or 0) or 1, "done", True))
+        gh.comment(pr, record + "\n" + f"**Carried on:** the revision your carry-on started finished with nothing "
+                       f"left, so the factory marks #{pr} ready for review once CI passes on it, or reports what failed."
                        + (f"\n\n<sub>factory revise · [run]({gh.run_url})</sub>" if gh.run_url else ""))
+        gh.hand_over(pr)
     return done, why
 
 
