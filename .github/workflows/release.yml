@@ -69,8 +69,9 @@ jobs:
 
           echo "Extracting changelog entries added since $PREV_TAG"
 
-          # Use git diff to find entries added between tags (handles same-day releases)
-          NOTES=$(python3 << PYEOF
+          # Use git diff to find entries added between tags (handles same-day releases). The notes go to a file, which the
+          # release step reads (body_path): passed as an argument, a long release's notes outgrew the argument limit.
+          python3 << PYEOF
           import sys
           import re
           import subprocess
@@ -111,17 +112,19 @@ jobs:
           new_keys = set(current_entries.keys()) - set(prev_entries.keys())
           new_entries = [current_entries[k] for k in new_keys]
 
+          footer = "\n---\n*Release notes generated from [SDLC Changelog](process/sdlc_changelog.md)*\n"
           if not new_entries:
-              print("No changelog entries found for this release period.")
+              with open("/tmp/release_notes.md", "w") as f:
+                  f.write("No changelog entries found for this release period.\n" + footer)
               sys.exit(0)
 
           # Sort newest first
           new_entries.sort(key=lambda e: e[0], reverse=True)
 
           # Build release notes — summarized
+          parts = []
           for date, title, body in new_entries:
-              print(f"### {date}: {title}\n")
-
+              parts.append(f"### {date}: {title}\n\n")
               # Extract the "Changes made" section for a concise summary
               changes_match = re.search(
                   r'\*\*Changes made:\*\*\s*\n(.*?)(?=\n\*\*Rationale|\Z)',
@@ -129,36 +132,28 @@ jobs:
                   re.DOTALL
               )
               if changes_match:
-                  changes = changes_match.group(1).strip()
-                  print(changes)
+                  parts.append(changes_match.group(1).strip() + "\n\n")
               else:
-                  # Fallback: print everything after the header
-                  lines = body.split('\n')
-                  print('\n'.join(lines[1:]).strip())
-
-              print()
+                  # Fallback: everything after the header
+                  parts.append("\n".join(body.split("\n")[1:]).strip() + "\n\n")
+          notes = "".join(parts) + footer
+          # GitHub refuses a release body over 125,000 characters. Past a margin, each entry's title only.
+          if len(notes) > 120000:
+              lines = [f"This release covers {len(new_entries)} changelog entries since {prev_tag}: too many to fit on one "
+                       "release page. Each entry's title is listed below, newest first; the full text of each is in "
+                       "[the SDLC changelog](process/sdlc_changelog.md).", ""]
+              lines += [f"- {date}: {title}" for date, title, _ in new_entries]
+              notes = "\n".join(lines) + "\n" + footer
+          with open("/tmp/release_notes.md", "w") as f:
+              f.write(notes)
+          print(f"{len(new_entries)} entries, {len(notes)} characters of notes")
           PYEOF
-          )
-
-          # Write to file to preserve formatting
-          echo "$NOTES" > /tmp/release_notes.md
-
-          # Also set as output (escaped for GH Actions)
-          {
-            echo "notes<<GHEOF"
-            echo "$NOTES"
-            echo "GHEOF"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: "${{ github.ref_name }} — ${{ steps.codename.outputs.name }}"
-          body: |
-            ${{ steps.changelog.outputs.notes }}
-
-            ---
-            *Release notes generated from [SDLC Changelog](process/sdlc_changelog.md)*
+          body_path: /tmp/release_notes.md
           draft: false
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}
