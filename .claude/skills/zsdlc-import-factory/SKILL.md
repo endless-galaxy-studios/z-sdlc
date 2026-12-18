@@ -78,9 +78,15 @@ python3 .claude/skills/zsdlc-import-factory/scripts/import_factory.py --prove
 
 It installs the bundle as this import makes it, the way `sdlc-initialize` and `sdlc-migrate` would: the incubator's bundle code at the commit, with z-sdlc's own changes kept, plus the bundle's seeds. It proves the import whether or not you've applied it yet. It installs into a clone of the incubator at the commit (nothing may change but z-sdlc's own changes the incubator hasn't taken yet, the workflow policy must pass, and so must the factory's tests with the incubator's own settings, which no seed changes), and into an empty project with an Enablement-shaped CODEOWNERS (every template renders, the policy passes, every test passes). Every check must pass before you commit.
 
-### 5. Record
+### 5. Run it live
 
-Commit the bundle code, any seed changes and `import.json` together, with a `process/sdlc_changelog.md` entry that names the incubator commit range the script printed (as "the incubator", never by its name) and what changed. Then run CLAUDE.md's consistency checks. Pushing and release tags stay CD's.
+The proof shows the bundle installs and its tests pass. It doesn't show the factory doing the new thing on GitHub. List every path the imported change adds or alters: each outcome a new decision can take, each new trigger, each new hand-off between workflows. Then make sure each one has run once, live, in the incubator, on a real issue or PR. A path the incubator's own work already ran counts. Run the rest as scratch trials: an issue marked as a process trial, not product work, whose PR is closed unmerged. A trial sets up its own conditions: a planted failure is written into the issue, so the factory's own run produces it. Never push to a factory branch by hand when the path needs a head the factory finished. Record each path with the run or PR that proved it.
+
+A path no trial can produce (it needs production, or the runner itself to fail) is named to CD with why, before any tag that ships it, and CD decides whether the release waits. A path that didn't run is reported before the release, never after it (CLAUDE.md: every path a factory change adds runs live).
+
+### 6. Record
+
+Commit the bundle code, any seed changes and `import.json` together. Add a `process/sdlc_changelog.md` entry that names three things: the incubator commit range the script printed (as "the incubator", never by its name), what changed, and the live run that proved each path (step 5). Then run CLAUDE.md's consistency checks. Pushing and release tags stay CD's.
 
 ## Red Flags
 
@@ -94,6 +100,8 @@ Commit the bundle code, any seed changes and `import.json` together, with a `pro
 | "The pilot found a bug; I'll fix it in the incubator first" | Fix it straight in z-sdlc's bundle code (CD, 2026-10-12), then step 3 copies it to the incubator. |
 | "It's a conflict; --accept and move on" | --accept takes the incubator's file. Merge z-sdlc's change into the incubator first, or the fix is lost. |
 | "The proof takes a minute, the report was clean" | The report compares files; only the proof shows the bundle installs and works. |
+| "The unit tests cover that branch; the live trial ran the others" | v4.0.0 was first cut with the CI watch's fix path proven by unit tests alone. Each path runs live (step 5), or CD hears it didn't before the tag. |
+| "I'll push the failing commit to the factory branch myself" | Then the head isn't the factory's, and the factory only reports it. Plant the failure in the trial's issue, so the factory's own run makes it. |
 
 ## Integration
 

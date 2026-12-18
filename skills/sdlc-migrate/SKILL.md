@@ -873,6 +873,8 @@ New or updated knowledge files and process docs may conflict with or improve the
 
 **When to run:** Only when the migration includes new or substantively changed knowledge files, discipline insights, or process docs (identified in §1.2/§1.3). Skip if the migration is purely structural (file moves, template updates, manifest changes).
 
+**Adapter delegation:** Under §3.3's condition (the adapter declares a `knowledge-update` phase and the project has no `agent-context-map.yaml`), the knowledge lives in the adapter's backend. Skip the knowledge-wiring check (the table's Agent definitions row, step 3's cross-reference): the adapter's lookup finds newly landed knowledge without wiring. Skip steps 4 and 5 for every file the adapter took: there's no file to read. The other checks run as written.
+
 **What to scan in the child project:**
 
 | Child Artifact | Where | What to Check Against New Knowledge |
@@ -880,7 +882,7 @@ New or updated knowledge files and process docs may conflict with or improve the
 | Skill descriptions | `.claude/skills/*/SKILL.md` frontmatter | Activation framing rules — flag advisory descriptions ("best practices", "guidance for") that should say when the skill applies |
 | Skill bodies | `.claude/skills/*/SKILL.md` content | AVOID example safety — flag unguarded anti-pattern examples missing the correct-pattern pairing |
 | Skill bodies | `.claude/skills/*/SKILL.md` content | Deterministic-first — flag procedural instructions (file scanning, API calls, pattern matching) that could be scripts |
-| Agent definitions | `.claude/agents/*.md` | New knowledge wiring — do any agents work in domains covered by newly added knowledge files but aren't wired to them? |
+| Agent definitions | `.claude/agents/*.md` | New knowledge wiring — do any agents work in domains covered by newly added knowledge files but aren't wired to them? (Not under the adapter's delegation, above.) |
 | Agent descriptions | `.claude/agents/*.md` frontmatter | Description-economy convention — flag `<example>` or `<commentary>` blocks, a missing "Do NOT use for" boundary sentence, a missing `## When to invoke` body section, or a description without its `Typical triggers include ...` sentence and pointer; suggest a fix (advisory only, see §3.1) |
 | Agent tools | `.claude/agents/*.md` frontmatter | Tool-grant convention — flag a restricted `tools:` line that leaves out `SendMessage` on an agent whose Communication Protocol section says to send progress updates (its updates have no channel), that leaves out a tool the project's CLAUDE.md requires of agents doing that agent's work (its Agent Conventions grant list, Context7 for code against external libraries), or that grants an MCP server by prefix (`mcp__server`) instead of naming its tools; suggest the grant (advisory only: `tools:` is project-owned) |
 | Discipline parking lots | `[sdlc-root]/disciplines/*.md` | Stale entries — do any `[NEEDS VALIDATION]` entries now have evidence from newly landed knowledge? (Not for a file the adapter took.) |
@@ -900,18 +902,18 @@ New or updated knowledge files and process docs may conflict with or improve the
 3. **Scan child agents:**
    - Glob `.claude/agents/*.md` (excluding framework agents: `sdlc-reviewer.md`, `sdlc-compliance-auditor.md`)
    - For each agent, read its domain expertise description
-   - Cross-reference against newly added knowledge files — if a new knowledge file covers a domain the agent works in but isn't in the agent's `## Knowledge Context` section, flag it
+   - Cross-reference against newly added knowledge files — if a new knowledge file covers a domain the agent works in but isn't in the agent's `## Knowledge Context` section, flag it (not under the adapter's delegation, above)
    - For each agent, check the frontmatter `description` field for `<example>` or `<commentary>` blocks or a missing "Do NOT use for" boundary sentence, and the body for a missing `## When to invoke` section or a description without its `Typical triggers include ...` sentence and `See When to invoke in the agent body.` pointer — flag against the description-economy convention
    - For each agent with a `tools:` line, check for `SendMessage` when its Communication Protocol section says to send progress updates, for each tool the project's CLAUDE.md requires of agents doing its work, and for an MCP server granted by prefix rather than by exact tool names — flag against the tool-grant convention. An agent with no `tools:` line inherits every tool and needs no grant.
    - **Do not modify agents.** Collect findings.
 
 4. **Scan discipline parking lots:**
-   - Read each `[sdlc-root]/disciplines/*.md` parking lot
+   - Read each `[sdlc-root]/disciplines/*.md` parking lot (none the adapter took)
    - For each `[NEEDS VALIDATION]` entry, check if newly landed knowledge provides evidence that would change the triage marker (promote to knowledge, or mark as validated)
    - **Do not modify entries.** Collect findings.
 
 5. **Scan project knowledge:**
-   - Read each `[sdlc-root]/knowledge/**/*.yaml` that the project has customized (use `git diff HEAD -- [sdlc-root]/knowledge/` to identify project-modified files)
+   - Read each `[sdlc-root]/knowledge/**/*.yaml` that the project has customized (none the adapter took) (use `git diff HEAD -- [sdlc-root]/knowledge/` to identify project-modified files)
    - Compare project-added rules against newly landed upstream rules for contradictions
    - **Do not modify files.** Collect findings.
 

@@ -14,7 +14,7 @@ import unittest
 
 import yaml
 
-from test_revise_gate import FAKE_GH
+from test_revise_gate import FAKE_GH, comment
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOWS = FACTORY.parent / "workflows"
@@ -144,22 +144,110 @@ class LabelStarts(Steps):
              lambda out: {"CD": out["cd"]} if out.get("cd") in not_cd else None),
             (step("factory-start.yml", "Lift a halt"),
              lambda out: {} if out.get("cd") == "true" else None),
-            (step("factory-start.yml", "Start the stage"), lambda out: {} if out.get("cd") == "true" else None),
+            (step("factory-start.yml", "Has triage sent it there"),
+             lambda out: {} if out.get("cd") == "true" and label != "factory:triage" else None),
+            (step("factory-start.yml", "Send it to triage first"),
+             lambda out: {"STATE": out["state"], "TIER": out["tier"]} if out.get("route") == "triage" else None),
+            (step("factory-start.yml", "Start the stage"),
+             lambda out: {"ROUTE": out.get("route", "")} if out.get("cd") == "true" else None),
             (step("factory-start.yml", "Stop on a check that failed"),
              lambda out: {} if out.get("cd") == "unknown" else None))
 
-    CD, DATA = CD, {**DATA, "repos/o/r/issues/7": {"labels": [{"name": "factory:triage"}]}}
+    CD, DATA = CD, {**DATA, "repos/o/r/issues/7": {"labels": [{"name": "factory:triage"}]}, "repos/o/r/pulls": []}
+
+    @staticmethod
+    def triaged(*decisions, **who):
+        """The issue's comments: a triage decision, (state, tier), in each, oldest first; the App's unless who says."""
+        return {"repos/o/r/issues/7/comments?per_page=100": [
+            comment(f"<!-- factory-triage: {json.dumps({'state': s, 'tier': t})} -->\nTriaged.", **who)
+            for s, t in decisions]}
+
+    # The decision each stage takes: implement's (sdlc-implement step 1), and one the plan stage plans.
+    DECIDED = {"factory:ready-for-dispatch": ("ready-for-dispatch", "direct"),
+               "factory:ready-to-plan": ("ready-to-plan", "lite")}
 
     def test_cds_label_starts_its_stage(self):
         for workflow, (label, _) in LABEL_STARTS.items():
             with self.subTest(workflow=workflow):
-                results, outputs, writes = self.run_listener(self.CD, self.DATA, label)
-                self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
+                decided = self.DECIDED.get(label)
+                results, outputs, writes = self.run_listener(
+                    self.CD, {**self.DATA, **(self.triaged(decided) if decided else {})}, label)
+                self.assertEqual([r.returncode for r in results], [0] * (4 if decided else 3),
+                                 [r.stderr for r in results])
                 # The clock before the dispatch, for the check that says whether the new run waits its turn.
                 self.assertRegex(outputs.pop("since"), r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-                self.assertEqual(outputs, {"cd": "true", "workflow": workflow})
+                routed = {"route": "stage", "state": decided[0], "tier": decided[1]} if decided else {}
+                self.assertEqual(outputs, {"cd": "true", **routed, "workflow": workflow})
                 self.assertEqual(writes, [{"call": ["workflow", "run", workflow, "--ref", "main", "-f", "issue_number=7"],
                                            "token": "t"}])
+
+    def assert_triage_first(self, label, data, why):
+        """CD's label went to triage: said on the issue, the label swapped for factory:triage, triage dispatched."""
+        results, outputs, writes = self.run_listener(
+            self.CD, {**self.DATA, "issue": {"labels": [{"name": label}]}, **data}, label)
+        self.assertEqual([r.returncode for r in results], [0] * 5, [r.stderr for r in results])
+        self.assertEqual((outputs["route"], outputs["workflow"]), ("triage", "factory-triage.yml"))
+        said, swap, start = writes
+        self.assertEqual((said["method"], said["path"]), ("POST", "repos/o/r/issues/7/comments"))
+        self.assertEqual(said["fields"]["body"],
+                         f"`{label}` starts triage first: {why}, and everything goes through triage. Triage decides, "
+                         "and starts planning or implementation itself when that's its call. "
+                         "<sub>factory start · [run](https://run)</sub>")
+        self.assertEqual(swap["call"], ["issue", "edit", "7", "--add-label", "factory:triage", "--remove-label", label])
+        self.assertEqual(start["call"], ["workflow", "run", "factory-triage.yml", "--ref", "main", "-f", "issue_number=7"])
+
+    def test_an_issue_triage_never_decided_goes_to_triage_first(self):
+        # Everything goes through triage (CD, 2026-12-17). Before, implement and the plan stage each failed on it.
+        for label in self.DECIDED:
+            with self.subTest(label=label):
+                self.assert_triage_first(label, self.triaged(), "triage hasn't decided this issue yet")
+
+    def test_an_issue_triage_sent_elsewhere_goes_to_triage_again(self):
+        rfd, plan = "factory:ready-for-dispatch", "factory:ready-to-plan"
+        for label, decisions, why in (
+                (rfd, [("ready-for-dispatch", "direct"), ("ready-to-plan", "lite")],
+                 "triage's latest decision here is `ready-to-plan` at lite tier, not ready-for-dispatch on the direct tier"),
+                (rfd, [("needs-input", "direct")],
+                 "triage's latest decision here is `needs-input` at direct tier, not ready-for-dispatch on the direct tier"),
+                (plan, [("ready-to-plan", "full"), ("ready-for-dispatch", "direct")],
+                 "triage's latest decision here is `ready-for-dispatch` at direct tier, not a plan at lite or full tier")):
+            with self.subTest(label=label, decisions=decisions):
+                self.assert_triage_first(label, self.triaged(*decisions), why)
+
+    def test_only_the_apps_decisions_count(self):
+        # A marker anyone else posts is a comment, as implement and the plan stage read it.
+        self.assert_triage_first("factory:ready-for-dispatch",
+                                 self.triaged(("ready-for-dispatch", "direct"), user_id=1, kind="User", login="cd"),
+                                 "triage hasn't decided this issue yet")
+
+    def test_the_plan_starts_wherever_the_plan_stage_plans(self):
+        # Read as factory-plan.yml's "Choose the mode" reads it: a restart that plans today still does. A merged spec
+        # plans at full tier with no decision at all, and the tier is triage's latest, whatever the state beside it.
+        for data in ({"repos/o/r/pulls": [{"number": 9, "merged_at": "2026-12-01T00:00:00Z"}], **self.triaged()},
+                     self.triaged(("ready-to-plan", "full"), ("needs-input", "full"))):
+            with self.subTest(data=data):
+                results, outputs, writes = self.run_listener(self.CD, {**self.DATA, **data}, "factory:ready-to-plan")
+                self.assertEqual([r.returncode for r in results], [0] * 4, [r.stderr for r in results])
+                self.assertEqual((outputs["route"], outputs["workflow"]), ("stage", "factory-plan.yml"))
+                self.assertEqual([w["call"][:3] for w in writes], [["workflow", "run", "factory-plan.yml"]])
+
+    def test_the_listener_may_read_what_it_reads(self):
+        # The fake gh answers whatever the fixture holds, whatever the token may read. The incubator's trial (#372)
+        # met the 403 the job's token got on the spec PR's lookup without pull-requests: read.
+        listener = jobs("factory-start.yml")["start"]
+        run = step("factory-start.yml", "Has triage sent it there")["run"]
+        self.assertIn("/pulls?", run)
+        self.assertEqual(step("factory-start.yml", "Has triage sent it there")["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertIn(listener["permissions"].get("pull-requests"), ("read", "write"))
+        self.assertIn(listener["permissions"].get("issues"), ("read", "write"))
+
+    def test_a_failed_read_fails_rather_than_counts_as_not_decided(self):
+        # No comments in the fixture: the fake gh answers 404, as a failed API call would. Nothing is sent to triage;
+        # the job's last step says it didn't start.
+        results, outputs, writes = self.run_listener(self.CD, self.DATA, "factory:ready-for-dispatch")
+        self.assertEqual([r.returncode for r in results], [0, 0, 1], [r.stderr for r in results])
+        self.assertNotIn("route", outputs)
+        self.assertEqual(writes, [])
 
     def test_anyone_elses_is_removed_with_a_comment(self):
         for label in ("factory:triage", "factory:ready-for-dispatch"):
@@ -195,11 +283,13 @@ class LabelStarts(Steps):
 
     def test_cds_label_lifts_a_halt_drops_what_it_held_and_starts_its_stage(self):
         results, outputs, writes = self.run_listener(
-            self.CD, {**DATA, **self.HALTED, **self.labeled("factory:stop", "factory:ready-to-plan")},
+            self.CD, {**self.DATA, **self.HALTED, **self.triaged(self.DECIDED["factory:ready-to-plan"]),
+                      **self.labeled("factory:stop", "factory:ready-to-plan")},
             "factory:ready-to-plan")
-        self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
+        self.assertEqual([r.returncode for r in results], [0] * 4, [r.stderr for r in results])
         outputs.pop("since")
-        self.assertEqual(outputs, {"cd": "true", "workflow": "factory-plan.yml"})
+        self.assertEqual(outputs, {"cd": "true", "route": "stage", "state": "ready-to-plan", "tier": "lite",
+                                   "workflow": "factory-plan.yml"})
         self.assertEqual([w["path"] for w in writes if w.get("method") == "DELETE"],
                          ["repos/o/r/issues/7/labels/factory:stop", "repos/o/r/issues/45/labels/factory:stop"])
         self.assertIn("you added `factory:ready-to-plan`. What it held won't run", writes[-2]["fields"]["body"])
@@ -209,9 +299,10 @@ class LabelStarts(Steps):
         # CD's stop a second after the label. The trial on the incubator's #202 showed the event's own labels already
         # hold it, so only the order of the issue's events says it came after.
         results, outputs, writes = self.run_listener(
-            self.CD, {**DATA, **self.HALTED, **self.labeled("factory:ready-to-plan", "factory:stop")},
+            self.CD, {**self.DATA, **self.HALTED, **self.triaged(self.DECIDED["factory:ready-to-plan"]),
+                      **self.labeled("factory:ready-to-plan", "factory:stop")},
             "factory:ready-to-plan")
-        self.assertEqual([r.returncode for r in results], [0, 0, 0], [r.stderr for r in results])
+        self.assertEqual([r.returncode for r in results], [0] * 4, [r.stderr for r in results])
         self.assertEqual(writes, [{"call": ["workflow", "run", "factory-plan.yml", "--ref", "main",
                                             "-f", "issue_number=7"], "token": "t"}], "no lift: the stage holds it")
 

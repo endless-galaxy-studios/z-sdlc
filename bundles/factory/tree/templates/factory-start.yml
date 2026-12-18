@@ -1,9 +1,11 @@
 # Factory start. CD adds a start label to an issue: `factory:triage`, `factory:ready-to-plan` or
 # `factory:ready-for-dispatch`. This listener checks the label is CD's (R3, people.py): anyone else's is removed, with
 # a comment. CD's label added while the issue was halted (`factory:stop` or `factory:pause`, halt.py) lifts the halt,
-# since CD is starting something else, and every CD label dispatches the stage it names. A halt added after the label
-# isn't lifted: the stage's own start job reads it and holds the run. Every other start (triage's next stage, resume, a gate, a lift)
-# dispatches the stage itself. Stage contract: .github/factory/README.md.
+# since CD is starting something else. Everything goes through triage (CD, 2026-12-17): CD's `factory:triage` dispatches
+# triage, and CD's `factory:ready-to-plan` or `factory:ready-for-dispatch` dispatches its stage where triage's decision
+# already sends the issue there, and triage otherwise. A halt added after the label isn't lifted: the stage's own start
+# job reads it and holds the run. Every other start (triage's next stage, resume, a gate, a lift) dispatches the stage
+# itself. Stage contract: .github/factory/README.md.
 name: factory-start
 run-name: "factory-start: #${{ github.event.issue.number }} ${{ github.event.label.name }}"
 
@@ -35,6 +37,8 @@ jobs:
       contents: read
       # The fallback, if the App token can't be made; and the issue's comments (wait_notice.py).
       issues: write
+      # Whether the issue's spec PR was merged, which the plan stage plans from (Has triage sent it there).
+      pull-requests: read
     steps:
       # people.py and halt.py, from the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,6 +122,65 @@ jobs:
             fi
           fi
 
+      # Everything goes through triage (CD, 2026-12-17). CD's ready-for-dispatch or ready-to-plan starts its stage only
+      # where that stage takes the issue, read as the stage reads it, from the App's comments' leading markers:
+      # implement wants triage's latest decision to be ready-for-dispatch on the direct tier (sdlc-implement step 1),
+      # and the plan stage a merged spec PR, or lite or full as the latest tier triage gave (factory-plan.yml, "Choose
+      # the mode"). Anywhere else triage never decided the issue, or decided otherwise, and the label starts triage. A
+      # read that fails fails the step: it's never taken for "not decided".
+      - name: Has triage sent it there
+        id: route
+        if: steps.cd.outputs.cd == 'true' && github.event.label.name != 'factory:triage'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          bot='select(.user.type == "Bot" and (.user.id == %{app.user_id} or .user.login == "github-actions[bot]"))'
+          # Each triage decision's state and tier, oldest first.
+          decisions=$(gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments?per_page=100" --paginate \
+                      --jq ".[] | $bot | .body | capture(\"\\\\A(<!-- [^\\\\n]*-->\\\\n)*<!-- factory-triage: (?<m>\\\\{[^<>]*\\\\}) -->\")? | .m | fromjson | [.state // \"\", .tier // \"\"] | @tsv")
+          IFS=$'\t' read -r state tier <<< "$(tail -n 1 <<< "$decisions")" || true
+          route=triage
+          case "$LABEL" in
+            factory:ready-for-dispatch)
+              if [ "$state" = ready-for-dispatch ] && [ "$tier" = direct ]; then route=stage; fi ;;
+            factory:ready-to-plan)
+              plan_tier=$(awk -F '\t' '$2 != "" { t = $2 } END { print t }' <<< "$decisions")
+              merged=$(gh api "repos/$GH_REPO/pulls?state=closed&head=${GH_REPO%%/*}:factory/$ISSUE_NUMBER-spec&per_page=20" \
+                       --jq '[.[] | select(.merged_at != null)] | length')
+              if [ "$merged" -gt 0 ] || [ "$plan_tier" = lite ] || [ "$plan_tier" = full ]; then route=stage; fi ;;
+          esac
+          { echo "route=$route"; echo "state=$state"; echo "tier=$tier"; } >> "$GITHUB_OUTPUT"
+          echo "\`$LABEL\` on #$ISSUE_NUMBER: $([ "$route" = stage ] && echo "triage sent it there" || echo "triage first")" >> "$GITHUB_STEP_SUMMARY"
+
+      # Said on the issue, and the issue carries factory:triage while triage runs, as one CD sent to triage does: the
+      # label shows what's in flight (continue, in a reply, triages it again), and triage's apply replaces it. The App's
+      # label starts nothing: this listener ignores a bot's. Before the dispatch, so a failed one is said after this.
+      - name: Send it to triage first
+        if: steps.route.outputs.route == 'triage'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ github.event.label.name }}
+          STATE: ${{ steps.route.outputs.state }}
+          TIER: ${{ steps.route.outputs.tier }}
+        run: |
+          set -euo pipefail
+          case "$LABEL" in
+            factory:ready-for-dispatch) wants="ready-for-dispatch on the direct tier" ;;
+            factory:ready-to-plan) wants="a plan at lite or full tier" ;;
+          esac
+          if [ -z "$STATE" ]; then
+            why="triage hasn't decided this issue yet"
+          else
+            why="triage's latest decision here is \`$STATE\`${TIER:+ at $TIER tier}, not $wants"
+          fi
+          body="\`$LABEL\` starts triage first: $why, and everything goes through triage. Triage decides, and starts planning or implementation itself when that's its call. <sub>factory start · [run]($RUN_URL)</sub>"
+          gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" -f body="$body" > /dev/null
+          .github/factory/report.sh labels factory:triage
+
       # With the job's token: a dispatch starts a run, which a label set by the token wouldn't.
       - name: Start the stage
         id: stage
@@ -126,6 +189,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           LABEL: ${{ github.event.label.name }}
+          ROUTE: ${{ steps.route.outputs.route }}
           # gh would otherwise look the default branch up via GraphQL, which needs contents access.
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -135,6 +199,7 @@ jobs:
             factory:ready-to-plan) workflow=factory-plan.yml ;;
             factory:ready-for-dispatch) workflow=factory-implement.yml ;;
           esac
+          if [ "$ROUTE" = triage ]; then workflow=factory-triage.yml; fi
           echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER"
           echo "workflow=$workflow" >> "$GITHUB_OUTPUT"
@@ -160,7 +225,8 @@ jobs:
           echo "::error::whether the label was CD's isn't known (people.py)"
           exit 1
 
-      # Anything else that failed (lifting the halt, the dispatch) says so on the issue.
+      # Anything else that failed (lifting the halt, reading triage's decision, sending it to triage, the dispatch) says
+      # so on the issue.
       - name: Say it didn't start
         if: failure() && steps.remove.outputs.said != 'true'
         env:
@@ -168,4 +234,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
           LABEL: ${{ github.event.label.name }}
         run: |
-          gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" -f body="Not started: \`$LABEL\` was CD's, but lifting the halt on this issue, or starting the stage, failed; the run page says which. Remove the label and add it again to retry. <sub>factory · [run]($RUN_URL)</sub>" > /dev/null
+          gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" -f body="Not started: \`$LABEL\` was CD's, but lifting the halt on this issue, reading triage's decision, or starting the stage, failed; the run page says which. Remove the label and add it again to retry. <sub>factory · [run]($RUN_URL)</sub>" > /dev/null

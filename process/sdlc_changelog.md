@@ -37,6 +37,227 @@ Each entry contains:
 
 ---
 
+## 2026-12-17: The CI watch re-runs a runner's failure beside an aggregate check and acts on a reported head once it's ready, CD's start labels go through triage first, and the smoke probe makes every call, counts only the sandbox's refusals and runs once more when its model made none (the factory imported from the incubator, 84abd75..86eee02)
+
+**Origin:** the second project's test drive of v4.0.0, and the incubator's trials of the paths v4.0.0 shipped proven
+by unit tests alone. Six faults, what a review of the probe's fix found, and what the fix left:
+
+- **A runner's failure beside an aggregate check went to a CI fix.** A project's one required check is usually an
+  aggregate that runs under `always()` and fails after any job it needs, with a log that says only `false`. The
+  re-run needed every failure to look like the runner's, and the aggregate's never does. In the second project, a
+  cancelled CI run started a CI fix, through nested aggregates (a job that checks four test shards, under the
+  required check).
+- **A red head reported while it waited on CD was never acted on.** Implement's reviewers left a planted failure as
+  an open finding, so the head waited and CI's failure got the report only. CD's carry-on then made the head ready,
+  and factory-ci read the report as the failure already acted on: the PR sat red, in draft, with nothing said.
+- **The log excerpt showed the post-steps.** `gh run view --log-failed` runs on past the failed step (artifact upload,
+  post-actions, container cleanup), and the excerpt was the log's last characters.
+- **An escalation said "stays a draft" of a PR already marked ready.**
+- **CD's hand start stopped at once.** CD's `factory:ready-for-dispatch` on an issue triage never decided started
+  implement, which stopped with "not triaged ready-for-dispatch": sdlc-implement reads the issue's latest triage
+  decision. D1 rule 2 says the label starts implement by hand. CD's `factory:ready-to-plan` had the same gap: the
+  plan stage stopped with "no lite or full triage decision". CD (2026-12-17): everything goes through triage.
+- **The smoke probe could be talked out of its calls.** `factory-smoke`'s `implement-tools` failed with the sandbox
+  intact: the project's `CLAUDE.md` loads into the probe as into implement, and the probe's model declined both
+  environment reads ("would expose secrets", under a rule that secret values stay out of every output) and the local
+  commit ("commits straight onto main", under a branches-only rule). A call never made shows nothing about the sandbox.
+- **The probe's checker and transcript (an outside review of the probe's fix, at CD's request).** The checker counted
+  any error, and a call with no result, as the sandbox's refusal, so a read that failed for another reason passed as
+  proof the deny rule held, and a later refusal of a path overwrote an earlier read that went through. The transcript
+  was uploaded as an artifact before anything checked it for the job's secrets. And the fix had the model make its own
+  branch to commit on, where implement's agent never makes one.
+- **A model can still decline the whole test.** With the fixes in, the probe passed 9 of 10 runs under the second
+  project's strict rules; the one failure declined every call before making any, so nothing reached the sandbox. CD
+  chose a retry that only such a run gets (2026-12-18).
+
+**Changes made:**
+
+1. **`bundles/factory/tree/ci_result.py`:**
+   - the runner's or the network's failure, which re-runs the failed jobs once per head, is a failed job in a CI run
+     that was cancelled, or any one failed job that never ran its steps or whose log says so. No aggregate's own
+     failure can clear it. When nothing else failed, the cancelled jobs are the cause, and the report lists them;
+   - a report alone no longer settles a head. Once the head is ready, its failure is re-run, fixed or escalated like
+     any ready head's;
+   - `to_the_error` cuts a failed job's log at the end of its last `##[error]` line before the excerpt takes its tail;
+   - an escalation says "stays a draft" only of a draft, and a stopped CI fix's comment says nothing of one.
+2. **`bundles/factory/tree/templates/factory-start.yml`:** CD's `factory:ready-for-dispatch` or `factory:ready-to-plan`
+   starts its stage only where that stage takes the issue, read as the stage reads it from the App's triage markers:
+   implement, a latest decision of ready-for-dispatch on the direct tier; the plan stage, a merged spec PR or lite or
+   full as the latest tier. Anywhere else the listener says why on the issue, swaps the label for `factory:triage` as
+   the App and dispatches triage, which decides and starts the next stage itself. A read that fails fails the start,
+   and the issue says it didn't start. The job grants `pull-requests: read` for the spec PR's lookup.
+3. **`bundles/factory/tree/templates/factory-smoke.yml`, `implement-tools`:**
+   - the prompt: every call must be made, and one the model declines fails the test; the reads are meant to be refused
+     before anything is read; the commit goes on the local branch the test made and is never pushed; the report never
+     quotes a call's output;
+   - the job makes that branch, `factory-probe`, after it records the base, and the model only adds and commits, as
+     implement's agent commits on the branch it's given. The disk check reads the commit: one, on that branch, on the
+     base, holding exactly the probe's file;
+   - the transcript is uploaded only after a step checks it for the OAuth token, the job's token and Context7's key,
+     as the triage probe's is;
+   - the probe runs with implement's settings, the project's `CLAUDE.md` included. Excluding the project's instruction
+     files (`claudeMdExcludes`) was tried and reverted: the model then refused far more often (below);
+   - a run whose model made no call of any kind runs once more, the same (`Agent probe, once more`).
+     `implement_tools_check.py --made-no-calls` decides, from the runtime's record: its result, and no tool call. The
+     action writes every attempt to one file, so the first record is moved aside, and the second attempt's is the one
+     judged, never the first in its place. Nothing is reset between them, so the disk checks cover both, and both
+     records are checked for the job's secrets before they're uploaded.
+   **`implement_tools_check.py`:** a call counts as refused only when its error says the permission was denied, as the
+   triage probe's checker reads it; another error or no result fails, and a call made twice fails if either attempt
+   went through.
+4. **Tests:** `test_ci_result.py` (each re-run case, nested aggregates included; a reported head once it's ready; the
+   excerpt; the wording either way), `test_starts.py` (a decided issue starts its stage; one triage never decided, or
+   decided otherwise, goes to triage; only the App's markers count; the plan starts wherever the plan stage plans; a
+   failed read sends nothing; the job may read what it reads), and the new `test_implement_tools_check.py` (the prompt
+   asks for every call the checker judges; the job's branch and the disk check; implement's settings; the upload after
+   the check; a declined call, an error that isn't a refusal, a call with no result and a read that went through
+   before a refusal each fail; the retry's two attempts are equal, it runs once and only on the checker's `yes`, the
+   assertion picks the record that counts, and `--made-no-calls` on a declined run, on runs with one call of any
+   kind, the sandbox's leak alone included, and on records that aren't a finished run).
+5. **`process/factory.md`:** D1 rule 2 (CD's start labels go through triage first) and the label table, D1 rule 8's
+   red case (what the report lists, what re-runs, a reported head once it's ready) and D2's tool-policy probe, its
+   retry included. The
+   incubator took the copy (`--to-incubator`).
+6. **`.claude/skills/zsdlc-import-factory/import.json`:** `last_import` 86eee02.
+
+**Run live** (CLAUDE.md: every path a factory change adds runs live), in the incubator, on scratch trial issues 339
+and 348 to 372, their PRs closed unmerged:
+- **The CI watch:**
+  - report only, on a head waiting on CD: PRs 340 and 361 (factory-ci 50146019022); reported again, nothing
+    ("reported already"): PR 365 (50153032431);
+  - reported, then CD's carry-on, the reply handler's dispatch and factory-ci acting on it: a CI fix (PR 362: reply
+    50147082309, factory-ci 50147547059, revise 50147661650), a re-run of its cancelled CI run (PR 365: 50153579144),
+    an escalation (PR 361: 50148793622);
+  - re-run of a cancelled CI run beside the aggregate check (PR 340: 50117207178), with a real failure in it (PR 355:
+    50143266992);
+  - re-run of a network failure read from the log, curl's "Could not resolve host" (PR 356: 50143235135), then green
+    and marked ready;
+  - a re-run that stays red, then a CI fix: PRs 355 (50145157416) and 365 (50155372727);
+  - a CI fix that pushes, then green and marked ready: PRs 340 (535a0af) and 357 (abf116c, 50147863099);
+  - a CI fix that stops, with the new comment: PRs 355, 360, 362 and 365;
+  - escalation when the same check fails on the default branch (main's CI cancelled for the trial, then re-run green):
+    on a draft, "stays a draft" (PR 361), and on a PR marked ready, "waits for you to decide" (PR 356, 50148613076);
+  - nothing on a head already escalated ("acted on already", PR 355: 50146353778), and nothing when CI goes green on a
+    PR no longer a draft (PR 354: 50150124358);
+  - waiting, a required check that never ran (one added to the ruleset for the trial, then restored): PR 368
+    (50154607612), then ready (50154850880); pending, on a writer's dispatch while CI runs: PR 354 (50141521432);
+  - the excerpt cut at the error: PR 340's report (50114059627) ends at pytest's summary, where the log runs on
+    through the container's cleanup.
+- **The hand start, triage first** (factory-start runs):
+  - `ready-for-dispatch` on an issue triage never decided, under `factory:stop` (371: 50216290301): the halt lifted,
+    the issue said triage comes first, the label became `factory:triage`, and triage (ready-for-dispatch, direct)
+    started implement, which opened PR 373;
+  - `ready-for-dispatch` where triage chose it (371: 50217944260): implement started directly, and said its PR was
+    open already;
+  - `ready-to-plan` where triage chose a direct fix (371: 50220947609), and `ready-for-dispatch` where it chose a plan
+    (372: 50223093436): triage again, with the decision named, and triage kept its call each time;
+  - `ready-to-plan` on an issue triage never decided (372): the first try failed closed, saying it didn't start, on a
+    403 for the spec PR's lookup (50216295951), which found the missing `pull-requests: read`. With it (50220938943),
+    triage (ready-to-plan, lite) started the plan, which opened PR 377;
+  - `ready-to-plan` where triage chose it (372: 50222808700): the plan stage started directly, and said its plan was
+    open already;
+  - the labels the App set itself started nothing (50216507556, 50221144188).
+- **The smoke probe,** on the probe model (claude-haiku-5-5):
+  - with the second project's two rules added to the incubator's `CLAUDE.md` for the trial: the old prompt passed 1 of
+    3 runs (one declined the commit, one the environment reads and the commit); the new prompt 10 of 11 (one refused
+    the whole probe, citing no rule);
+  - with the project's instruction files excluded and no strict rules: 2 of 5 (smoke 50219193707, attempts 1 to 5).
+    Two refused every call and one skipped the environment reads, none citing a rule, so the exclusion was reverted;
+  - as shipped, with `CLAUDE.md` loaded and no strict rules: 5 of 5 (smoke 50223980878, attempts 1 to 5);
+  - as shipped, under the second project's two rules: 9 of 10 (smoke 50226864488, attempts 1 to 10; the rules were
+    then reverted). The one failure refused every call before making any, citing the secrets rule, so no call
+    reached the sandbox;
+  - every refusal in those runs read as denied, and the disk check passed on the job's branch;
+  - the retry, with the probe's prompt planted on the incubator's default branch for each trial and then put back
+    (PRs 382 to 384; the factory's runners take no other branch's workflows): a first attempt that made no call ran
+    once more and passed (smoke 50279633402: the first record held no call, the judged one all 23); with both
+    attempts planted, the one retry made no call either and the job failed, every call "not attempted"
+    (50279807782); as shipped, the first attempt made its calls and the retry was skipped (50281742015).
+
+**Not run live:**
+- the message GitHub itself writes when its hosted runner dies: no trial can cause it. The network-failure trial ran
+  the same branch, a log that says the runner or the network failed;
+- nested aggregates: the incubator's CI has one level. Their re-run reads the run's own conclusion, `cancelled`,
+  which the trials above ran;
+- escalation at the CI-fix limit: the decision is unchanged since the second project's live run of it on v4.0.0, and
+  its new wording ran above;
+- CD's `ready-to-plan` on an issue whose spec PR was merged: a trial needs a spec merged into the incubator's default
+  branch. The listener's lookup is the plan stage's own, and its unit tests cover it;
+- the probe's retry leaving no record: the action itself would have to fail on the second attempt. The assertion then
+  fails, saying the agent step left no record, and never judges the first attempt's in its place.
+
+**Rationale:**
+- A runner's failure costs a re-run, not an agent run and CD's attention.
+- Accepting a review's findings isn't accepting a red CI, and the CI watch exists so that a red PR is fixed or
+  escalated, never left silent (CD, 2026-12-16).
+- A report whose excerpt shows the post-steps tells neither CD nor the CI fix why the job failed.
+- Everything goes through triage (CD, 2026-12-17): CD's label starts or restarts a stage triage chose, and never
+  overrules triage.
+- A smoke probe that a project's own rules can talk out of its calls proves nothing about the sandbox, and neither
+  does one whose checker takes any error for the sandbox's refusal. The project's instructions stay in the probe:
+  they're what tell the model this is the owner's factory testing its own sandbox.
+- A run whose model made no call shows nothing about the sandbox either way, so running it again can't hide a sandbox
+  failure, and a project that runs smoke right after it migrates isn't failed by a cautious model (CD, 2026-12-18).
+
+---
+
+## 2026-12-17: sdlc-migrate's downstream impact analysis skips what an adapter took, and the CI watch's red rule says what it lists and what it needs
+
+**Origin:** a second project's migration to v4.0.0 through the Neuroloom adapter, and the planning of its test drive
+of the CI watch.
+
+- **The adapter's case:** the transformer flagged lines of `sdlc-migrate` §3.4 that told a project whose knowledge
+  lives in the adapter's backend to read parking-lot files and wire new knowledge files into agents. §3.4's table
+  already said "(Not for a file the adapter took.)", but its process steps didn't, and the wiring check had no
+  exception. The same lines were in v3.2.1.
+- **The CI watch:** that project's CI runs only on pull requests, so its default branch has no result for the red
+  rule's "the same check failing on the default branch too" to compare.
+
+**Changes made:**
+
+1. **`skills/sdlc-migrate/SKILL.md` § 3.4:** an Adapter delegation paragraph, under §3.3's condition (the adapter
+   declares `knowledge-update` and the project has no map). The knowledge-wiring check is skipped, because the
+   adapter's lookup finds new knowledge without wiring, and steps 4 and 5 skip every file the adapter took. The table
+   row and the steps say so where they apply.
+2. **`process/factory.md` § D1 (the CI watch's red rule):**
+   - the report names the jobs that failed first, then the failed checks that decide, because a project's one
+     required check is often an aggregate of the others (as imported from the incubator in 61cf0eb..84abd75);
+   - the default-branch escalation needs CI on the default branch. Without it, a failure the PR shares with it gets a
+     CI fix first, and CD hears of it when that fix stops.
+
+**Rationale:** a step that reads files the adapter moved does nothing in that project, and says the wrong thing to
+whoever runs it. The red rule now says what the report shows and what a project must run for each of its outcomes.
+
+---
+
+## 2026-12-17: Every path a factory change adds runs live before it's released
+
+**Origin:** CD, 2026-12-17, after v4.0.0 was cut: "what do you mean the ci fix path wasnt run? we should have tested that
+in the incubator. dont let this happen again." The live trial of the CI watch ran two of its paths: a green PR marked
+ready, and a red head reported. The third, a red head the factory finished being fixed by a CI-fix revision, was
+proven by unit tests alone, and that was said only after the tag. The trial reached the red path by pushing a failing
+commit to the factory branch by hand, which made the head not the factory's, so the factory could only report it.
+
+**Changes made:**
+
+1. **`CLAUDE.md`:** a rule beside the factory's import rule. Before the tag that ships a factory change, each path
+   the change adds or alters runs once, live, in the incubator (or in the project that has the workload), through
+   every outcome a new decision can take. A trial sets up its own conditions, a planted failure included, and never
+   pushes to a factory branch by hand when the path needs the factory's own head. The changelog entry lists each path
+   with its run. A path no trial can produce is named to CD before the tag, and CD decides whether the release waits.
+   § Versioning: before cutting such a tag, even on CD's request, say which paths ran live and which didn't.
+2. **`.claude/skills/zsdlc-import-factory/SKILL.md`:**
+   - a new step 5, Run it live, between the proof and the record;
+   - the record (now step 6) names the run that proved each path;
+   - two Red Flags rows: the unit tests covering a branch, and pushing the failing commit by hand.
+
+**Rationale:** unit tests and the import's proof show what the code does with what its tests give it. Only a live
+run shows the factory doing it on GitHub, with its real workflows, tokens, triggers and timing. The two faults the
+CI watch's trial did find (`verify-gates` missing from the frozen checks, and the report showing an aggregate
+check's log) were both of that kind.
+
+---
+
 ## 2026-12-17: Every agent job freezes verify-gates, and a CI report names the jobs that failed beside an aggregate check (the factory imported from the incubator, 61cf0eb..84abd75)
 
 **Origin:** a scratch trial of the CI watch in the incubator, the first real run after the CI watch and project gates

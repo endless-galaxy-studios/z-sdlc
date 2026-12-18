@@ -130,8 +130,11 @@ class Route(unittest.TestCase):
         self.assertEqual(ci.decide("red", True, True, set(), 1, 2)[0], "revise")
         self.assertEqual(ci.decide("red", True, True, set(), 2, 2)[0], "escalate")
         # Acted on already at this head: nothing more.
-        for done in ({"revise"}, {"escalate"}, {"report"}):
+        for done in ({"revise"}, {"escalate"}, {"report", "revise"}):
             self.assertIsNone(ci.decide("red", True, True, done, 0, 2)[0])
+        # Reported while it waited on CD, then handed over (CD accepted its findings): acted on now.
+        self.assertEqual(ci.decide("red", True, True, {"report"}, 0, 2)[0], "revise")
+        self.assertEqual(ci.decide("red", True, True, {"report"}, 0, 2, infra=True)[0], "rerun")
 
     def test_waiting_is_said_once_on_a_ready_draft(self):
         self.assertEqual(ci.decide("waiting", True, True, set(), 0, 2)[0], "wait")
@@ -167,6 +170,31 @@ class Report(unittest.TestCase):
         self.assertIn("1 of the 2 checks that decide failed", body)
         self.assertIn("@​me #​12", body)
         self.assertIn("````\n```\nboom\n````", body)
+
+    def test_an_escalation_says_what_the_pr_waits_as(self):
+        base = {"action": "escalate", "head": HEAD, "run": 7, "fixes": 0, "limit": 0, "escalate_why": "limit"}
+        self.assertIn("stays a draft", ci.comment({**base, "draft": True}, "https://run"))
+        # Marked ready for review on a green run, then red again (a re-run, a later check): not a draft.
+        ready = ci.comment({**base, "draft": False}, "https://run")
+        self.assertNotIn("draft", ready)
+        self.assertIn("It waits for you to decide", ready)
+        self.assertNotIn("draft", ci.stopped_comment({"status": "escalated", "reason": "r"}, HEAD, 7, "https://run"))
+
+    def test_the_excerpt_ends_at_the_failed_step_not_the_post_steps(self):
+        log = "\n".join([
+            "shard\tRun web tests\t2026-12-17T10:00:00.1Z FAIL src/cards.test.ts > rejects a bad id",
+            "shard\tRun web tests\t2026-12-17T10:00:00.2Z AssertionError: expected 400, got 200",
+            "shard\tRun web tests\t2026-12-17T10:00:00.3Z ##[error]Process completed with exit code 1.",
+            "shard\tPost Run actions/upload-artifact\t2026-12-17T10:00:01.0Z Uploaded 3 files",
+            "shard\tPost Setup pnpm\t2026-12-17T10:00:02.0Z Pruning the store",
+            "shard\tComplete job\t2026-12-17T10:00:03.0Z Post job cleanup."])
+        cut = ci.to_the_error(log)
+        self.assertTrue(cut.endswith("##[error]Process completed with exit code 1."))
+        self.assertIn("expected 400, got 200", ci.scrub(cut))
+        self.assertNotIn("Post job cleanup", cut)
+        # No error line: the whole log, as before.
+        self.assertEqual(ci.to_the_error("just\nlines"), "just\nlines")
+        self.assertEqual(ci.to_the_error(""), "")
 
     def test_each_comment_opens_with_its_marker(self):
         for action in ("ready", "wait", "report", "rerun", "revise", "escalate"):
@@ -215,9 +243,13 @@ class FakeGitHub:
     def running(self, sha):
         return self.is_running
 
+    def cancelled(self, sha):
+        return getattr(self, "cancelled_runs", set())
+
     def failure(self, run):
         return {"name": run["name"], "conclusion": run["conclusion"], "run": 11, "job": run["name"], "step": "pytest",
-                "log": getattr(self, "log", "AssertionError"), "workflow": run.get("workflow", "ci")}
+                "log": getattr(self, "logs", {}).get(run["name"], getattr(self, "log", "AssertionError")),
+                "workflow": run.get("workflow", "ci")}
 
 
 def failed(conclusion="failure"):
@@ -261,6 +293,51 @@ class Look(unittest.TestCase):
         self.assertIn("api tests", d["report"])
         # A job cancelled beside a failure isn't read as the runner's failure.
         self.assertEqual(d["action"], "revise")
+
+    def test_a_runner_failure_beside_an_aggregate_check_is_re_run(self):
+        # The aggregate runs under always(), so it fails after another job's runner did, and its log says only false.
+        lost = {"id": 2, "name": "api tests", "status": "completed", "conclusion": "failure", "started_at": "0"}
+        gh = FakeGitHub(checks=failed() + [lost])
+        gh.logs = {"api tests": "##[error]The runner has received a shutdown signal.", "test": "false"}
+        self.assertEqual(self.look(gh)["action"], "rerun")
+        # A whole run cancelled: every job cancelled, and the aggregate failed after them.
+        gh = FakeGitHub(checks=failed() + [{**lost, "conclusion": "cancelled"}])
+        gh.logs = {"test": "false"}
+        d = self.look(gh)
+        self.assertEqual((d["action"], [f["name"] for f in d["failures"]]), ("rerun", ["api tests", "test"]))
+        # Aggregates nest: a job that checks its shards fails after one lost its runner, under always(), beside the
+        # required check. One lost runner is enough.
+        shard = {**lost, "id": 3, "name": "web shard 2"}
+        gh = FakeGitHub(checks=failed() + [shard, {**lost, "id": 4, "name": "web tests", "started_at": "1"}])
+        gh.logs = {"web shard 2": "lost communication with the server", "web tests": "SHARD_RESULT: failure",
+                   "test": "false"}
+        self.assertEqual(self.look(gh)["action"], "rerun")
+        # A run cancelled from outside, with nested aggregates: the shards cancelled, the job that checks them failed.
+        gh = FakeGitHub(checks=failed() + [{**shard, "conclusion": "cancelled"},
+                                           {**lost, "id": 4, "name": "web tests", "started_at": "1"}])
+        gh.logs, gh.cancelled_runs = {"web tests": "web-test-shard result: cancelled", "test": "false"}, {11}
+        self.assertEqual(self.look(gh)["action"], "rerun")
+        # The same jobs in a run that wasn't cancelled: a real failure, fixed.
+        gh.cancelled_runs = set()
+        self.assertEqual(self.look(gh)["action"], "revise")
+        # A real failure beside a lost runner gets the one re-run first (decide() then fixes it if it stays).
+        gh = FakeGitHub(checks=failed() + [lost, {**lost, "id": 3, "name": "web build"}])
+        gh.logs = {"api tests": "The runner has received a shutdown signal", "web build": "TypeError", "test": "false"}
+        self.assertEqual(self.look(gh)["action"], "rerun")
+        # A real failure with no runner lost is acted on, not re-run.
+        gh = FakeGitHub(checks=failed() + [{**lost, "id": 3, "name": "web build"}])
+        gh.logs = {"web build": "TypeError", "test": "false"}
+        self.assertEqual(self.look(gh)["action"], "revise")
+        # A deciding check that lost its own runner, with no other job failed, is re-run as before.
+        gh = FakeGitHub(checks=failed())
+        gh.logs = {"test": "lost communication with the server"}
+        self.assertEqual(self.look(gh)["action"], "rerun")
+
+    def test_a_red_head_reported_while_it_waited_is_fixed_once_cd_accepts_it(self):
+        # Implement stopped with open findings, so CI's failure was only reported; CD then accepted the findings, and
+        # the reply handler asked factory-ci to read CI on the head again.
+        gh = FakeGitHub(checks=failed(), pr_comments=[ci_mark(HEAD, "report")])
+        self.assertEqual(self.look(gh, trigger="dispatch", branch="", pr="5")["action"], "revise")
 
     def test_not_a_factory_code_pr_or_still_running(self):
         self.assertIsNone(self.look(FakeGitHub(), branch="feature/x")["action"])

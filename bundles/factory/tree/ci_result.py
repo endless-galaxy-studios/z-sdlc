@@ -12,12 +12,15 @@ check on the head when none is required. Then:
 - **red** (one failed, none still running), on a ready head: the PR gets a report once per head (each failed check, its
   job and step, and the end of its log), then one action:
   - the runner's or the network's failure (a job cancelled, timed out or never started, or a log that says the runner
-    or the network failed): the failed jobs re-run, once per head;
+    or the network failed, or a job whose CI run was cancelled): the failed jobs re-run, once per head. One such job
+    is enough: an aggregate check (a ci-ok that needs the others, under always()) fails after any of them, aggregates
+    nest, and an aggregate's own failure never looks like the runner's;
   - the same check failing on the default branch too: not this PR's, so CD decides (factory:escalated);
   - otherwise a CI-fix revision (factory-revise.yml with ci_run): at most limits.ci_fixes of them per PR (2 by default,
     counted from the factory's markers), then CD decides. The revision limit never refuses a revision (CD,
     2026-12-13), so this counter is the CI fixes' own bound.
-  A red head the factory didn't finish (it waits on CD, or a run is still working) gets the report only, once.
+  A red head the factory didn't finish (it waits on CD, or a run is still working) gets the report only, once;
+  once it's ready (CD accepts its findings, say), it's acted on as above.
 - **waiting** (nothing failed or runs, and a required check never ran on the head: skipped, or never started) on a
   ready draft: the PR says once what it waits for, since CI may skip drafts (nothing waits in silence).
 - **pending** (a check or a CI run still running) and **none** (no check at all, on a writer's dispatch, before CI has
@@ -148,6 +151,17 @@ def ci_fixes(comments, app_id):
     return sum(1 for m in marks(comments, app_id) if m["action"] == "revise")
 
 
+def to_the_error(log):
+    """A failed job's log up to the end of its last `##[error]` line: the failed step ends there, and the post-steps
+    (checkout's, setup-node's, an artifact upload's, "Post job cleanup.") run after it and would fill the end of the
+    excerpt. The whole log when it has no such line."""
+    at = (log or "").rfind("##[error]")
+    if at < 0:
+        return log or ""
+    end = log.find("\n", at)
+    return log if end < 0 else log[:end]
+
+
 def is_infra(failures):
     """Whether every failed job is the runner's or the network's: a conclusion that never ran the steps or was stopped
     from outside, or a log that says the runner or the network failed."""
@@ -169,7 +183,9 @@ def decide(verdict_, ready, draft, done, fixes, limit, infra=False, also_on_defa
         return None, f"CI is {verdict_}"
     if not ready:
         return (None, "reported already") if done else ("report", "the factory didn't finish this head")
-    if done & {"revise", "escalate", "report"}:
+    # A report alone was made while the head waited on CD (or a run): once CD hands it over (accepting its findings,
+    # say), its failure is acted on like any ready head's. Accepting the review's findings isn't accepting a red CI.
+    if done & {"revise", "escalate"}:
         return None, "this head's failure was acted on already"
     if infra and "rerun" not in done:
         return "rerun", "the runner or the network failed, not the PR's code"
@@ -231,9 +247,12 @@ ACTION_TEXT = {
              "code. A second failure at this head goes to a CI fix.",
     "revise": "**The factory is fixing it:** a CI-fix revision of this PR started (CI fix {n} of {limit}). It changes "
               "only what this PR's own code or tests broke, and CI runs again on its push.",
-    "escalate": "**Needs you:** {why} The PR stays a draft until you decide: fix it, ask for a revision, or mark it "
-                "ready.",
+    "escalate": "**Needs you:** {why} {waits}",
 }
+# What an escalated PR waits for: a draft stays one, and a PR already ready for review (CI went red after the factory
+# handed it over: a re-run, a later check) waits as it is.
+WAITS = {True: "The PR stays a draft until you decide: fix it, ask for a revision, or mark it ready.",
+         False: "It waits for you to decide: fix it, ask for a revision, or take it as it is."}
 
 
 def comment(decision, run_url):
@@ -246,7 +265,7 @@ def comment(decision, run_url):
     why_checks = ("these checks never ran on it: " + ", ".join(f"`{plain(n, 80)}`" for n in missing[:10]) + "."
                   if missing else "no check ran on it.")
     text = ACTION_TEXT[action].format(short=head[:7], n=decision.get("fixes", 0) + 1, limit=decision.get("limit"),
-                                      why=why, why_checks=why_checks)
+                                      why=why, why_checks=why_checks, waits=WAITS[decision.get("draft", True) is not False])
     parts = [line, ""]
     if action in ("report", "rerun", "revise", "escalate"):
         parts += [decision.get("report") or f"**CI failed on `{head[:7]}`.**", ""]
@@ -270,7 +289,7 @@ def gh(args, token=None, text=False):
 
 class GitHub:
     def __init__(self, repo):
-        self.repo = repo
+        self.repo, self._runs = repo, {}
 
     def pr(self, n):
         return gh(["api", f"repos/{self.repo}/pulls/{n}", "--jq",
@@ -306,12 +325,21 @@ class GitHub:
         return gh(["api", f"repos/{self.repo}/commits/{ref}/status", "--jq",
                    ".statuses[] | {context, state, updated_at, target_url}"])
 
+    def runs(self, sha):
+        """The workflow runs at sha, the factory's own aside (each run's newest attempt)."""
+        if sha not in self._runs:
+            runs = gh(["api", f"repos/{self.repo}/actions/runs?head_sha={sha}&per_page=100", "--jq",
+                       ".workflow_runs[] | {id, name, status, conclusion}"])
+            self._runs[sha] = [r for r in runs if not str(r.get("name") or "").startswith("factory-")]
+        return self._runs[sha]
+
     def running(self, sha):
         """Whether a workflow run at sha, the factory's own aside, hasn't finished."""
-        runs = gh(["api", f"repos/{self.repo}/actions/runs?head_sha={sha}&per_page=100", "--jq",
-                   ".workflow_runs[] | {name, status}"])
-        return any(r.get("status") != "completed" and not str(r.get("name") or "").startswith("factory-")
-                   for r in runs)
+        return any(r.get("status") != "completed" for r in self.runs(sha))
+
+    def cancelled(self, sha):
+        """The ids of the workflow runs at sha that were cancelled, the factory's own aside."""
+        return {r.get("id") for r in self.runs(sha) if r.get("conclusion") == "cancelled"}
 
     def failure(self, run):
         """A failed check run's job, its failed step and the end of its log (GitHub Actions' jobs only)."""
@@ -326,7 +354,7 @@ class GitHub:
                     "conclusion": job.get("conclusion") or out["conclusion"], "workflow": job.get("workflow_name") or ""})
         try:
             log = gh(["run", "view", m.group(1), "--job", m.group(2), "--log-failed", "-R", self.repo], text=True)
-            out["log"] = log[-(LOG_TAIL * 4):]
+            out["log"] = to_the_error(log)[-(LOG_TAIL * 4):]
         except Failed:
             out["log"] = ""
         return out
@@ -357,7 +385,7 @@ def look(github, pr_arg, trigger, head_branch, default, run_id, app_id, limit):
     fixes = ci_fixes(pr_comments, app_id)
     failures, infra, also = [], False, False
     if v == "red":
-        by_name, causes = {}, {}
+        by_name, causes, cancelled = {}, {}, {}
         for r in sorted(runs, key=lambda r: (r.get("started_at") or "", r.get("id") or 0)):
             if r.get("status") != "completed":
                 continue
@@ -365,16 +393,29 @@ def look(github, pr_arg, trigger, head_branch, default, run_id, app_id, limit):
                 by_name[r["name"]] = r
             elif r.get("conclusion") in ("failure", "timed_out", "startup_failure"):
                 causes[r["name"]] = r
+            elif r.get("conclusion") == "cancelled":
+                cancelled[r["name"]] = r
+
+        def jobs(rs):
+            """Each run's failure, leaving out the factory's own workflows' jobs."""
+            return [f for f in (github.failure(r) for r in list(rs.values())[:MAX_FAILURES * 2])
+                    if not str(f.get("workflow") or "").startswith("factory-")]
         # The jobs that failed beside a deciding check come first: a project's one required check is often an
-        # aggregate of its other jobs (a ci-ok), whose log says only that another job failed. Never the factory's own
-        # workflows' jobs, and never a job cancelled beside a failure (a matrix's fail-fast), which would read as the
-        # runner's failure.
-        found = [f for f in (github.failure(r) for r in list(causes.values())[:MAX_FAILURES * 2])
-                 if not str(f.get("workflow") or "").startswith("factory-")]
+        # aggregate of its other jobs (a ci-ok), whose log says only that another job failed. A job cancelled beside
+        # a failure (a matrix's fail-fast) isn't one of them, but when nothing else failed, the cancelled jobs are
+        # the cause: the run was cancelled, and an aggregate that runs under always() failed after it.
+        found = jobs(causes) or jobs(cancelled)
         failures = (found + [github.failure(r) for r in by_name.values()])[:MAX_FAILURES * 2]
         failures += [{"name": n, "conclusion": "failure"} for n, s in states.items()
                      if s == "fail" and n not in by_name]
-        infra = is_infra(failures)
+        # The runner's or the network's failure: a failed job whose run was cancelled from outside, or any one failed
+        # job (beside the deciding checks when there are any) that never ran its steps or whose log says so. An
+        # aggregate's own failure only follows from the jobs it needs, and aggregates nest (a job that checks its
+        # shards, under always(), then the one required check), so no aggregate's failure can clear it. A real
+        # failure beside a runner's gets the one re-run first, and is acted on when it stays.
+        cancelled_runs = github.cancelled(head)
+        infra = (any(f.get("run") in cancelled_runs for f in failures)
+                 or any(is_infra([f]) for f in (found or failures)))
         default_states = check_states(set(n for n, s in states.items() if s == "fail"), github.check_runs(default),
                                       github.statuses(default))
         also = any(s == "fail" for s in default_states.values())
@@ -443,8 +484,10 @@ def stopped_comment(result, head, run, run_url):
     if serious:
         lines += [""] + [f"- **{one(f.get('severity'), 10).capitalize()}** at {one(f.get('location'), 200)}: "
                          f"{one(f.get('summary'))}" for f in serious[:10]]
-    lines += ["", "**Needs you:** nothing was pushed, and the PR stays a draft. Fix it, ask for a revision, or mark it "
-                  "ready yourself.", "", f"<sub>factory revise · [run]({run_url})</sub>"]
+    # True of a draft and of a PR already ready for review alike: a CI fix also runs on one whose CI went red after the
+    # factory handed it over.
+    lines += ["", "**Needs you:** nothing was pushed, and CI still fails on this head. Fix it, ask for a revision, or "
+                  "take the PR as it is.", "", f"<sub>factory revise · [run]({run_url})</sub>"]
     return "\n".join(lines) + "\n"
 
 
