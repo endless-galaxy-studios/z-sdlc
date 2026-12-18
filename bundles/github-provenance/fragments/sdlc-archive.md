@@ -16,6 +16,15 @@ Two operating rules govern everything below: a checkpoint **never** blocks, stal
 | After the archive commit is pushed | **CP-10, part 1** | Closing comment with main-branch chronicle links; **issue stays open** |
 | After part 1's link verification | **CP-10, part 2** | Close the issue as completed |
 
+### What CD sees in step 4's gate
+
+Everything below that needs CD joins step 4's main approval table, never a second `AskUserQuestion`:
+
+- **Archive-time checklists.** In step 1's inventory, a deliverable qualifies when its catalog Status is **Validated** (not Complete, not Archived) and its result doc has a section whose heading contains `Archive-Time Checklist` (case-insensitive) with a table of numbered rows. List each one and its rows. Before running a checklist, check the precondition it states, usually that the card sits **at or below** the rank its first row targets: under the floor rule, a card parked above that rank turns every Status write in the checklist into a silent no-op. When a precondition fails, report it here, skip that checklist and archive without it. Don't move the card to make it pass. The deliverable stays at Validated, which is the honest outcome.
+- **Retroactive issues (CP-12)** for the commit clusters step 0 just reconciled.
+- **Parked-issue closures** for the handoffs step 3 classified Archive or Delete (§ Parked-issue closure below).
+- **Drift notes.** After step 0's reconciliation, run the join in `sdlc-compliance-auditor` § GitHub Provenance Reconciliation (Dimension 10), read-only and report-only, and add its findings here as notes. Never fix drift silently, and never write GitHub state back into the catalog (`[sdlc-root]/process/github-checkpoints.md` § Catalog Wins).
+
 ### CP-10 — chronicled and closed, in two parts
 
 **Part 1 fires only after the archive commit has been pushed.** CP-10's closing comment links the **final chronicle locations as main-branch URLs**, and a main-branch URL to a file that has not reached `origin` yet is a 404. Push first (the archive commit, or `commit-and-push-artifact` scoped to the moved files and `docs/_index.md`), then comment: a short closing summary of what was built and what changed as a result, followed by those main-branch links.

@@ -948,13 +948,15 @@ class SmokeSoftProbe(unittest.TestCase):
     def test_the_stand_in_is_optional_unreachable_and_in_the_planning_entry_only(self):
         standin = next(s for s in self.steps if str(s.get("name", "")).startswith("Stand-in MCP services"))
         self.assertIn('name: "standin-soft", stages: ["plan"], slot: "FACTORY_SVC_2"', standin["run"])
-        # The connectable execution stand-in sits on the last slot, under Sentry's hyphenated scheme.
-        self.assertIn('name: "standin-exec", stages: ["implement"], slot: "FACTORY_EXEC_SVC_4"', standin["run"])
+        # The connectable execution stand-in sits on the last slot, under Sentry's hyphenated scheme, with the planning
+        # stand-in's name (one entry per tier) and a key that can write (D2 rules 8 and 9).
+        self.assertIn('name: "standin", stages: ["implement"], slot: "FACTORY_EXEC_SVC_4", attach: "mcp", read_only: false',
+                      standin["run"])
         self.assertIn("FACTORY_EXEC_SVC_4=mcpexec", standin["run"])
         self.assertNotIn("FACTORY_EXEC_SVC_1", standin["run"])
         self.assertIn("required: false", standin["run"])
         self.assertIn("https://mcp-probe-unreachable.invalid/mcp", standin["run"])
-        self.assertIn('prefix: "Sentry-Bearer "', standin["run"].split('name: "standin-exec"')[1])
+        self.assertIn('prefix: "Sentry-Bearer "', standin["run"].split('name: "standin", stages: ["implement"]')[1])
         self.assertIn("FACTORY_SVC_2=mcpsoft", standin["run"])
         for step_id in ("plan", "exec"):
             self.assertNotIn("standin-soft", next(s for s in self.steps if s.get("id") == step_id)["with"]["prompt"])
@@ -972,10 +974,22 @@ class SmokeSoftProbe(unittest.TestCase):
             loaded = services.load(path)
         expected = services.expected(loaded, "plan")["services"]
         self.assertEqual([(e["name"], e["required"]) for e in expected], [("standin", True), ("standin-soft", False)])
-        self.assertEqual([e["name"] for e in services.expected(loaded, "implement")["services"]], ["standin-exec"])
+        self.assertEqual([e["name"] for e in services.expected(loaded, "implement")["services"]], ["standin"])
+        # The planning entry's caveat is in the planning stage's context, which the verdict reads.
+        self.assertEqual([e.get("caveat") for e in services.context(loaded, "plan")["services"] if e["name"] == "standin"],
+                         ["smoke stand-in: it echoes a digest of the request, never real data"])
+        self.assertNotIn("caveat", services.context(loaded, "implement")["services"][0])
+        # Each probe's server is its own tier's entry: the slot and scheme the verdict checks for.
+        self.assertEqual(services.mcp_servers(loaded, "plan")["standin"]["headers"],
+                         {"Authorization": "Bearer ${FACTORY_SVC_1}"})
+        self.assertEqual(services.mcp_servers(loaded, "implement")["standin"]["headers"],
+                         {"Authorization": "Sentry-Bearer ${FACTORY_EXEC_SVC_4}"})
 
     def test_the_assertion_passes_a_soft_miss_and_fails_the_same_miss_when_required(self):
         run = next(s for s in self.steps if str(s.get("name", "")).startswith("Assert each credential"))["run"]
+        self.assertIn('select(.name == "standin") | .caveat', run)
+        self.assertIn('"$RUNNER_TEMP/services-context-plan.json"', run)
+        self.assertIn('[ "$caveat" = yes ] || bad=1', run)
         self.assertIn("soft=standin-soft:not-connected", run)
         self.assertIn('GITHUB_OUTPUT="$soft_out"', run)
         self.assertIn('.required = true', run)

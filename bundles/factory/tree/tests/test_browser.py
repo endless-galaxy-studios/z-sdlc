@@ -156,9 +156,36 @@ class Route(unittest.TestCase):
         (root / "factory.json").write_text(json.dumps(factory))
         (root / "settings.json").write_text(json.dumps(BASE))
         conf = root / "opt" / "browser.conf"
+        # Its own GITHUB_ENV, never the job's that runs these tests.
+        self.github_env = root / "github_env"
+        self.github_env.write_text("")
         r = subprocess.run([sys.executable, "-I", str(FACTORY / "browser.py"), str(root / "factory.json"), stage,
-                            str(self.ws), str(root / "settings.json"), str(conf)], capture_output=True, text=True)
+                            str(self.ws), str(root / "settings.json"), str(conf)], capture_output=True, text=True,
+                           env={**os.environ, "GITHUB_ENV": str(self.github_env)})
         return r, json.loads((root / "settings.json").read_text()), conf
+
+    def test_the_prompt_is_told_when_the_route_is_on_and_says_nothing_when_off(self):
+        # An implement run whose prompt didn't say so never tried the route (a project's run, 2026-12-16).
+        r, _, _ = self.run_main(self.factory(stages=["implement"]), "implement")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.github_env.read_text(), f"FACTORY_BROWSER_NOTE={browser.NOTE}\n")
+        self.assertTrue(browser.NOTE.startswith(" This stage has the browser route"))
+        self.assertIn("/opt/factory/with-browser", browser.NOTE)
+        r, _, _ = self.run_main(self.factory(stages=[]), "revise")
+        self.assertEqual(self.github_env.read_text(), "FACTORY_BROWSER_NOTE=\n")
+        # Smoke's probes have prompts of their own.
+        r, _, _ = self.run_main(self.factory(), "smoke")
+        self.assertEqual((r.returncode, self.github_env.read_text()), (0, ""))
+
+    def test_every_agent_prompt_after_a_browser_step_ends_with_the_note(self):
+        for name, count in (("factory-implement.yml", 2), ("factory-revise.yml", 1)):
+            text = (FACTORY / "templates" / name).read_text()
+            with self.subTest(template=name):
+                self.assertEqual(text.count('agent_job.sh" browser '), count)
+                prompts = [line for line in text.splitlines() if line.strip().startswith("prompt:")]
+                self.assertEqual(len(prompts), count, prompts)
+                for line in prompts:
+                    self.assertTrue(line.rstrip().endswith('${{ env.FACTORY_BROWSER_NOTE }}"'), line)
 
     def test_main_writes_the_settings_and_the_conf(self):
         r, settings, conf = self.run_main(self.factory(stages=["implement"]), "implement")

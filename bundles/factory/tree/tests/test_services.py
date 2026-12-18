@@ -35,10 +35,19 @@ class Validation(unittest.TestCase):
         self.assertEqual(len(load([ENV, MCP, EXEC])), 3)
         self.assertEqual(len(load([dict(MCP, tools=["list_issues"])])), 1)
 
-    def test_read_only_required(self):
-        for bad in [[{k: v for k, v in ENV.items() if k != "read_only"}], [dict(ENV, read_only=False)],
-                    [dict(MCP, read_only=False)], [dict(EXEC, read_only=False)]]:
-            with self.assertRaises(svc.Invalid, msg=bad):
+    def test_read_only_declared(self):
+        # Declared on every entry, as a boolean: a missing or other value is refused.
+        for bad in [[{k: v for k, v in e.items() if k != "read_only"}] for e in (ENV, MCP, EXEC)] + \
+                   [[dict(EXEC, read_only=v)] for v in ("false", 0, 1, None)]:
+            with self.assertRaisesRegex(svc.Invalid, "read_only must be true", msg=bad):
+                load(bad)
+
+    def test_a_key_that_can_write_serves_only_an_mcp_entry_with_a_tools_list(self):
+        # D2 rule 8 (CD, 2026-12-18): the tools list bounds what the agent can do with the key.
+        self.assertEqual(load([dict(EXEC, read_only=False)])[0]["read_only"], False)
+        self.assertEqual(len(load([dict(MCP, read_only=False, tools=["list_issues"])])), 1)
+        for bad in [[dict(ENV, read_only=False)], [dict(MCP, read_only=False)]]:
+            with self.assertRaisesRegex(svc.Invalid, "serves only an attach mcp service with a tools list", msg=bad):
                 load(bad)
 
     def test_mcp_needs_an_https_url(self):
@@ -249,27 +258,144 @@ class ExecutionSlots(unittest.TestCase):
             load([entries[3], dict(entries[3], name="again")])
 
 
+PLAN_FS = {"name": "firestore", "stages": ["plan", "spec"], "slot": "FACTORY_SVC_1", "attach": "mcp", "read_only": True,
+           "url": "https://plan.example/mcp", "prefix": "Bearer ", "tools": ["query"]}
+EXEC_FS = {"name": "firestore", "stages": ["implement", "execute", "revise"], "slot": "FACTORY_EXEC_SVC_2",
+           "attach": "mcp", "read_only": False, "url": "https://exec.example/mcp", "prefix": "Sentry-Bearer ",
+           "tools": ["get_document"]}
+
+
+class PerTierNames(unittest.TestCase):
+    """A name is unique within its tier (CD, 2026-12-18): the same server can have a planning entry and an execution
+    entry under one name, since the project's agents are granted its tools by name, and each stage gets only its own
+    tier's entry."""
+
+    def test_one_entry_per_tier(self):
+        self.assertEqual(len(load([PLAN_FS, EXEC_FS])), 2)
+        with self.assertRaisesRegex(svc.Invalid, "duplicate service name 'firestore' in the planning tier"):
+            load([PLAN_FS, dict(PLAN_FS, slot="FACTORY_SVC_2", stages=["spec"])])
+        with self.assertRaisesRegex(svc.Invalid, "duplicate service name 'firestore' in the execution tier"):
+            load([EXEC_FS, dict(EXEC_FS, slot="FACTORY_EXEC_SVC_3", stages=["revise"])])
+
+    def test_each_tier_is_still_held_to_its_own_rules(self):
+        # Sharing a name with a planning entry doesn't let an execution entry be an env service, go without a tools
+        # list, or take a planning slot.
+        for bad in [dict(ENV, name="firestore", stages=["implement"], slot="FACTORY_EXEC_SVC_2"),
+                    {k: v for k, v in EXEC_FS.items() if k != "tools"}, dict(EXEC_FS, slot="FACTORY_SVC_2")]:
+            with self.assertRaises(svc.Invalid, msg=bad):
+                load([PLAN_FS, bad])
+
+    def test_a_stage_gets_only_its_own_tiers_url_slot_and_tools(self):
+        services = load([PLAN_FS, EXEC_FS])
+        for stages, own, other in ((("plan", "spec"), PLAN_FS, EXEC_FS),
+                                   (("implement", "execute", "revise"), EXEC_FS, PLAN_FS)):
+            for stage in stages:
+                self.assertEqual(svc.mcp_servers(services, stage), {"firestore": {
+                    "type": "http", "url": own["url"],
+                    "headers": {"Authorization": f"{own['prefix']}${{{own['slot']}}}"}}}, stage)
+                allow = svc.settings(BASE, services, stage)["permissions"]["allow"]
+                self.assertEqual(allow, [f"mcp__firestore__{own['tools'][0]}"], stage)
+                self.assertNotIn(f"mcp__firestore__{other['tools'][0]}", allow, stage)
+                self.assertEqual(svc.expected(services, stage)["services"],
+                                 [{"name": "firestore", "tools": [f"mcp__firestore__{own['tools'][0]}"],
+                                   "required": True}], stage)
+                self.assertEqual([e["tools"] for e in svc.context(services, stage)["services"]], [own["tools"]], stage)
+                # Neither slot reaches sandboxed Bash in plain text, whichever tier the stage is in.
+                masks = {v["name"]: v for v in svc.settings(BASE, services, stage)["sandbox"]["credentials"]["envVars"]}
+                self.assertEqual((masks[own["slot"]]["mode"], masks[other["slot"]]["mode"]), ("mask", "mask"))
+
+
+class Caveat(unittest.TestCase):
+    """An entry's caveat: one line the agent reads with the service in its context (how old a copy's data is)."""
+
+    def test_it_reaches_the_agent_with_its_service_and_only_for_its_stages(self):
+        words = "a nightly copy: its data can be a day old"
+        services = load([dict(ENV, caveat=words), dict(EXEC, caveat=words), MCP])
+        for stage, names in (("plan", ["sentry", "linear"]), ("implement", ["memory"])):
+            entries = svc.context(services, stage)["services"]
+            self.assertEqual([e["name"] for e in entries], names)
+            self.assertEqual([e.get("caveat") for e in entries], [words] + [None] * (len(names) - 1) if stage == "plan"
+                             else [words])
+        # It changes nothing else: the settings, the servers and the expected list are the same without it.
+        plain = load([ENV, EXEC, MCP])
+        for stage in ("plan", "implement"):
+            self.assertEqual(svc.settings(BASE, services, stage), svc.settings(BASE, plain, stage))
+            self.assertEqual(svc.mcp_servers(services, stage), svc.mcp_servers(plain, stage))
+            self.assertEqual(svc.expected(services, stage), svc.expected(plain, stage))
+
+    def test_one_printable_line_of_at_most_700_characters(self):
+        self.assertEqual(len(load([dict(MCP, caveat="x" * 700)])), 1)
+        for bad in ("x" * 701, "two\nlines", "tab\there", 7, None, ["a"]):
+            with self.assertRaisesRegex(svc.Invalid, "caveat must be one printable line", msg=bad):
+                load([dict(MCP, caveat=bad)])
+
+
+class ProjectSettings(unittest.TestCase):
+    """The project's own .claude/settings.json, which the agent steps load, can't allow a stage's mcp server more than
+    its entry's tools list."""
+
+    def wide(self, allow, stage="implement", services=(PLAN_FS, EXEC_FS)):
+        return svc.widening({"permissions": {"allow": allow}}, load(list(services)), stage)
+
+    def test_the_whole_server_a_wildcard_or_an_unlisted_tool_widens_it(self):
+        for rule in ("mcp__firestore", "mcp__firestore__*", "mcp__*", "mcp__fire*", "mcp__*__*", "mcp__firestore__delete"):
+            self.assertEqual(self.wide([rule]), [rule], rule)
+
+    def test_a_listed_tool_another_server_or_another_kind_of_rule_does_not(self):
+        self.assertEqual(self.wide(["mcp__firestore__get_document", "mcp__firestore-admin__x", "mcp__context7",
+                                    "Bash(ls:*)", "Read", 7]), [])
+        self.assertEqual(svc.widening({}, load([EXEC_FS]), "implement"), [])
+        self.assertEqual(svc.widening({"permissions": {"allow": "mcp__firestore"}}, load([EXEC_FS]), "implement"), [])
+
+    def test_each_stage_is_judged_by_its_own_tiers_list(self):
+        self.assertEqual(self.wide(["mcp__firestore__get_document"], stage="plan"), ["mcp__firestore__get_document"])
+        self.assertEqual(self.wide(["mcp__firestore__query"], stage="plan"), [])
+        self.assertEqual(self.wide(["mcp__firestore__query"], stage="revise"), ["mcp__firestore__query"])
+
+    def test_a_planning_entry_with_no_list_allows_its_whole_server_anyway(self):
+        self.assertEqual(self.wide(["mcp__linear"], stage="plan", services=(MCP,)), [])
+
+
 class ExpectedFile(unittest.TestCase):
     """main() writes the expected list only when asked: the six-argument call sites (plan, revise-doc and two in
     smoke, in three templates) keep working."""
 
-    def run_main(self, *extra):
+    def run_main(self, *extra, project=None):
         import contextlib
         import io
+        import os
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             (d / "services.json").write_text(json.dumps({"services": [EXEC]}))
             (d / "base.json").write_text(json.dumps(BASE))
             (d / "mcp.json").write_text('{"mcpServers": {}}')
+            if project is not None:
+                (d / ".claude").mkdir()
+                (d / ".claude" / "settings.json").write_text(json.dumps(project))
             args = ["services.py", str(d / "services.json"), "implement", str(d / "base.json"), str(d / "out.json"),
                     str(d / "context.json"), str(d / "mcp.json"), *[str(d / e) for e in extra]]
-            old, sys.argv = sys.argv, args
+            # main() reads the project's settings from the working directory, the checkout's root in a job.
+            old, sys.argv, cwd = sys.argv, args, os.getcwd()
+            out = io.StringIO()
             try:
-                with contextlib.redirect_stdout(io.StringIO()):
+                os.chdir(d)
+                with contextlib.redirect_stdout(out):
                     code = svc.main()
             finally:
                 sys.argv = old
-            return code, {f.name: f.read_text() for f in d.iterdir()}
+                os.chdir(cwd)
+            self.output = out.getvalue()
+            return code, {f.name: f.read_text() for f in d.iterdir() if f.is_file()}
+
+    def test_a_project_setting_that_widens_a_list_stops_the_stage(self):
+        code, files = self.run_main("expected.json", project={"permissions": {"allow": ["mcp__memory"]}})
+        self.assertEqual(code, 1)
+        self.assertIn("::error::services: .claude/settings.json's permissions.allow", self.output)
+        self.assertNotIn("expected.json", files)
+        code, _ = self.run_main("expected.json", project={"permissions": {"allow": ["mcp__memory__memory_get"]}})
+        self.assertEqual(code, 0)
+        code, _ = self.run_main("expected.json", project={"permissions": "not json's shape"})
+        self.assertEqual(code, 0)
 
     def test_written_when_a_path_is_given(self):
         code, files = self.run_main("expected.json")

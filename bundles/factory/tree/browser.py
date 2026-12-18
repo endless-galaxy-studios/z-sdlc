@@ -17,6 +17,10 @@ agent starts. When factory.json's browser block names a browser host and lists t
 Otherwise it changes nothing and says why: with no browser.conf, with-browser reports the browser host unavailable,
 and a stage reports `blocked`, never that a bug was reproduced or ruled out.
 
+For a stage, never smoke, it also writes FACTORY_BROWSER_NOTE to $GITHUB_ENV, which the stage's prompt ends with: a
+sentence telling the agent it has the route when the route is on, and nothing when it's off. An implement run whose
+prompt didn't say so never tried the route (a project's run, 2026-12-16).
+
 The route is the strict tier's one network opening (D6). The runner host's firewall must allow the same address
 and ports (host.conf's STRICT_BROWSER_HOST and STRICT_BROWSER_PORTS); when they disagree, the connection is
 refused. That holds because the address must be a private or tailnet one, which the firewall otherwise rejects: a
@@ -26,6 +30,7 @@ lists it in browser.stages.
 
 import ipaddress
 import json
+import os
 import pathlib
 import re
 import sys
@@ -149,6 +154,20 @@ def add_route(settings, host, port, allow=()):
     return out
 
 
+NOTE = (" This stage has the browser route (ops/sdlc/process/factory.md D6): /opt/factory/with-browser <command> "
+        "reaches the browser host, so a bug a user sees in the web app is reproduced in a real browser, as the skill "
+        "says.")
+
+
+def tell_prompt(stage, on):
+    """FACTORY_BROWSER_NOTE for the stage's prompt: NOTE when the route is on, empty when it's off. Smoke's probes
+    have prompts of their own."""
+    env = os.environ.get("GITHUB_ENV")
+    if stage != "smoke" and env:
+        with open(env, "a", encoding="utf-8") as f:
+            f.write(f"FACTORY_BROWSER_NOTE={NOTE if on else ''}\n")
+
+
 def main():
     factory_path, stage, workspace, settings_path, conf_path = sys.argv[1:6]
     if stage != "smoke" and stage not in STAGES:
@@ -159,6 +178,7 @@ def main():
         found, why = route(factory, stage, pathlib.Path(workspace))
         if found is None:
             print(f"browser route for {stage}: off ({why})")
+            tell_prompt(stage, False)
             # The smoke job exists to prove the route: being unable to build it there is a failure.
             return 1 if stage == "smoke" and "no browser host" not in why else 0
         host, port, version, client, allow = found
@@ -171,6 +191,7 @@ def main():
                         f"client={client}\nallow={' '.join(allow)}\nprobe={b['probe']}\n"
                         f"video={0 if stage == 'smoke' else 1}\n")
         conf.chmod(0o644)
+        tell_prompt(stage, True)
     except (Invalid, OSError, ValueError) as e:
         print(f"::error::browser: {e}")
         return 1

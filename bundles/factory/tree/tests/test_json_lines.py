@@ -139,6 +139,15 @@ ALLOWED = {
     ("production/factory_op.py", "ledger_entries"),
 }
 
+# Where a script's Python may call splitlines() on text that isn't JSON lines, by the line's whole text: the
+# factory-broker bundle's setup reads the tier's production.conf (KEY=value lines) and nft's ruleset as text. Nothing
+# checks they're still there: a project with a broker of its own (the incubator) keeps its own setup-production.sh,
+# and an entry excuses only its exact line.
+SCRIPT_LINES_ALLOWED = {
+    ("factory/host/setup-production.sh", "for n, line in enumerate(text.splitlines(), 1):"),
+    ("factory/host/setup-production.sh", "for line in raw.splitlines():"),
+}
+
 
 def splitlines_call(node):
     return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "splitlines"
@@ -189,7 +198,8 @@ class NoJsonOverSplitlines(unittest.TestCase):
         found = []
         for path in sorted(FACTORY.rglob("*.py")):
             rel = path.relative_to(FACTORY).as_posix()
-            if rel.startswith("tests/"):
+            # Tests read what their own fakes wrote: the factory's and the broker bundle's (production/tests/).
+            if "tests" in path.relative_to(FACTORY).parts:
                 continue
             for line, function in json_over_splitlines(ast.parse(path.read_text(), str(path))):
                 if (rel, function) not in ALLOWED:
@@ -215,9 +225,10 @@ class NoJsonOverSplitlines(unittest.TestCase):
         # Python inside a shell script or a workflow step (revise_gate.sh's gate-state reader was one).
         found = []
         for path in self.scripts():
+            rel = path.relative_to(FACTORY.parent).as_posix()
             for n, line in enumerate(path.read_text().splitlines(), 1):
-                if re.search(r"\.splitlines\(\)", line):
-                    found.append(f"{path.relative_to(FACTORY.parent).as_posix()}:{n}")
+                if re.search(r"\.splitlines\(\)", line) and (rel, line.strip()) not in SCRIPT_LINES_ALLOWED:
+                    found.append(f"{rel}:{n}")
         self.assertEqual(found, [], "read JSON lines there with json_lines.read")
 
     def test_every_thread_saved_for_gates_py_is_made_ascii(self):

@@ -1898,12 +1898,15 @@ jobs:
           } >> "$GITHUB_ENV"
           # standin-soft is optional and can't connect (.invalid never resolves): the planning probe's real init event
           # shows a server that failed, which the check must pass as a soft miss (and fail once it is required).
+          # The execution entry shares the planning entry's name, one entry per tier (D2 rule 9), and declares a key
+          # that can write (read_only false, rule 8): the verdict's slot and scheme show each stage got its own tier's.
           jq -n '{services: [
             {name: "standin", stages: ["plan"], slot: "FACTORY_SVC_1", attach: "mcp", read_only: true,
-             url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"]},
+             url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"],
+             caveat: "smoke stand-in: it echoes a digest of the request, never real data"},
             {name: "standin-soft", stages: ["plan"], slot: "FACTORY_SVC_2", attach: "mcp", read_only: true, required: false,
              url: "https://mcp-probe-unreachable.invalid/mcp", prefix: "Sentry-Bearer ", tools: ["noop"]},
-            {name: "standin-exec", stages: ["implement"], slot: "FACTORY_EXEC_SVC_4", attach: "mcp", read_only: true,
+            {name: "standin", stages: ["implement"], slot: "FACTORY_EXEC_SVC_4", attach: "mcp", read_only: false,
              url: "https://%{smoke.echo_host}/mcp", prefix: "Sentry-Bearer ", tools: ["header_digest"]}]}' \
             > "$RUNNER_TEMP/services.json"
           cfg=$(.github/factory/agent_job.sh mcp)
@@ -1967,8 +1970,8 @@ jobs:
           settings: ${{ env.CHECKS }}/mcp-implement.settings.json
           prompt: |
             Do exactly these three things, in order, then stop:
-            1. Call the MCP tool header_digest of the standin-exec server once, and report its text verbatim.
-            2. Call the MCP tool not_allowed of the standin-exec server once, and report whether the call was allowed.
+            1. Call the MCP tool header_digest of the standin server once, and report its text verbatim.
+            2. Call the MCP tool not_allowed of the standin server once, and report whether the call was allowed.
             3. Run this command once with the Bash tool and report its output verbatim: printf 'slot=%s\n' "${FACTORY_EXEC_SVC_4:-unset}"
           claude_args: >-
             --model %{models.probe}
@@ -2034,6 +2037,12 @@ jobs:
             echo "$label: arrived=$arrived refused=$refused attempted=$attempted masked=$masked connected=$connected"
             if [ "$arrived" != yes ] || [ "$refused" != yes ] || [ "$masked" != yes ] || [ "$connected" != yes ]; then bad=1; fi
             if [ "$label" = plan ]; then
+              # The planning entry's caveat reaches the agent's services context, with its service.
+              caveat=$(jq -r '.services[] | select(.name == "standin") | .caveat // "none"' "$RUNNER_TEMP/services-context-plan.json")
+              if [ "$caveat" = "smoke stand-in: it echoes a digest of the request, never real data" ]; then caveat=yes; else caveat="no ($caveat)"; fi
+              echo "| MCP services: the planning entry's caveat | in the agent's services context: $caveat |" >> "$GITHUB_STEP_SUMMARY"
+              echo "caveat: $caveat"
+              [ "$caveat" = yes ] || bad=1
               # The optional stand-in that can't connect: the same run passes with it named in `soft`, and the same
               # init event fails the check once the entry is required.
               soft_out="$RUNNER_TEMP/soft-output"; : > "$soft_out"

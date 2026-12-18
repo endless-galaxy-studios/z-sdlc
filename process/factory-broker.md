@@ -6,8 +6,8 @@ branch by itself, so the broker only checks: provenance, the release's evidence,
 and the host's own operations, such as a backup. It deploys nothing and rolls nothing back.
 
 **Status: pilot.** The bundle is being proved in one project before any is offered it: `sdlc-initialize` doesn't
-offer a bundle marked `pilot`, and it has no `bundle_debut` entry yet. § Adopting it by hand says how the pilot
-project installs it.
+offer a bundle marked `pilot`, `sdlc-migrate` doesn't install one, and it has no `bundle_debut` entry yet. § Adopting
+it by hand says how a project installs it, with a broker of its own or with none.
 
 **It requires the `factory` bundle,** whose `gates.py` and request client it uses.
 
@@ -108,12 +108,12 @@ interface before using it: a missing primitive fails the step.
 
 | Primitive | Contract |
 |---|---|
-| `client(ctx)` | The host API client, built from the step's credential (`ctx.secret(label)`), read-only. A client that can change anything is built only inside the one operation that needs it. |
+| `client(ctx)` | The host API client, built from the step's credential (`ctx.secret(label)`), read-only: one per host when the services run on more than one, each from its own secret (`secrets` and `op_secrets` give each operation the ones it needs). A client that can change anything is built only inside the one operation that needs it. |
 | `preflight(ctx)` | `config.json`'s `host` block is valid and names exactly the declared services; when the step holds the credential, it is for the configured project and environment. Runs before every step but a diagnostic. |
 | `latest(ctx)` | Every declared service's newest deployment status, in one read: `{svc: status or None}`. |
 | `deployments(ctx, svc)` | The service's recent deployments, at least the newest 20, as `Deployment(id, commit, status, created, branch)`. The broker sorts them itself. |
 | `serving(ctx, svc)` | The newest successful deployment, which isn't necessarily the latest. |
-| `reports(ctx, svc, deployment_id)` | Whether the running service says it is this deployment, and ready. Raises `Unavailable` for no usable answer. |
+| `reports(ctx, svc, deployment_id)` | Whether the running service says it is this deployment, and ready. A service with no process of its own, a static site its host serves from a CDN, has the host answer for it: that this deployment is the one serving production traffic now (Vercel: the project's current production deployment, `targets.production`, is this one, and it is `READY`; `readySubstate` `PROMOTED` isn't enough, since it stays after a newer deployment takes production). No process of its can crash after reporting or outlive the release, which is what D4 rule 15 guards against, and the host's answer is read live. Raises `Unavailable` for no usable answer. |
 | `heartbeat(ctx, svc, deployment_id, patient)` | The service's heartbeat for this deployment, as `(started, written)`, or None for "not yet". Raises `StepFailed` when the answer is definitive, `Unavailable` for no usable answer. The broker's own loop needs two reads more than `heartbeat_ttl_s` apart, written after the deployment began (D4 rule 15). |
 | `capture(ctx)` | `capture-state`'s outputs: `<svc>_commit` and `<svc>_settled` for each checked service, and every recorded and invariant output. It must fail when the host builds a release service from patterns other than its declared ones. |
 | `OPS` | `{name: fn(ctx) -> outputs}`: the host's own catalog operations (a backup). Exactly the block's `host_ops`. |
@@ -220,7 +220,16 @@ written `factory-op`.
 10. **Release gates on:** `release_gates` true in `ops.json`, merged, then setup run again (the digest moved).
     **Check:** `check` passes, and a release gate in a plan passes the plan guard.
 
-## Adopting it by hand (the pilot, or a project with a broker of its own)
+## Adopting it by hand
+
+**A project with no broker** installs the bundle's files the way `sdlc-initialize` installs a bundle with a tree, at
+the release it adopts. Copy each file under z-sdlc's `bundles/factory-broker/tree/` to the same path under
+`.github/factory/`, keeping its executable bit, and record its hash in `.sdlc-manifest.json`'s `installed_files`.
+Write each file under `bundles/factory-broker/seed/` to the same path only where nothing is there: it is the project's
+from then on, and is never hashed. Copy this doc to `[sdlc-root]/process/` and record its hash. Then add
+`factory-broker` to `installed_bundles`, so the project's next migration refreshes the files like any bundle's. The
+files do nothing until the enable runbook writes `production/ops.json`, so they can merge before it runs. Then run the
+runbook from step 1, steps 3 and 4 included.
 
 A project that already runs a checks-only broker at `production/factory_op.py` adopts the bundle's in place of
 steps 3 and 4, and keeps its ledger:

@@ -604,7 +604,7 @@ jobs:
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
-          prompt: ${{ env.FACTORY_PROMPT }}
+          prompt: "${{ env.FACTORY_PROMPT }}${{ env.FACTORY_BROWSER_NOTE }}"
           claude_args: >-
             --model ${{ inputs.model || '%{models.implement.default}' }}
             --advisor ${{ env.FACTORY_ADVISOR }}
@@ -1397,7 +1397,7 @@ jobs:
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
-          prompt: ${{ env.FACTORY_PROMPT }}
+          prompt: "${{ env.FACTORY_PROMPT }}${{ env.FACTORY_BROWSER_NOTE }}"
           claude_args: >-
             --model ${{ inputs.model || '%{models.implement.default}' }}
             --advisor ${{ env.FACTORY_ADVISOR }}

@@ -16,7 +16,7 @@ Fires immediately after the catalog row is written and the D-number is claimed.
 
 1. **Issue created or linked** via `create-or-link` (`mode: registration`). **Promotion path first:** if this work originated from a handoff doc, read that doc's `github_issue:` frontmatter; when it names an issue, **link and retitle** it to `Dnn — <Deliverable Name>` rather than creating a second issue.
 2. **Board add at the `registered` column** — idempotent, handled inside `create-or-link`. Just call it.
-3. **`github_issue: <repo>#N` written into the spec's frontmatter** (the deliverable's first artifact). **`github_board:` is captured the same way** whenever this deliverable targets a board other than the configured default.
+3. **`github_issue: <repo>#N` written into the spec's frontmatter** (the deliverable's first artifact). **`github_board:` is captured the same way** whenever this deliverable targets a board other than the configured default. CP-1 fires at step 0, before the spec exists: carry the resolved `<repo>#N` (and `github_board:` when it applies) into step 2's spec-writing dispatch, so both land in the spec's frontmatter when it is first written.
 4. **Catalog ID cell written as a link** — `[Dnn](https://<host>/<org>/<repo>/issues/N)` in `docs/_index.md`. This write is what makes the documented catalog convention actually happen; skip it and the convention is inert.
 
 **Also at CP-1:**

@@ -37,6 +37,167 @@ Each entry contains:
 
 ---
 
+## 2026-12-18: github-provenance fills four gaps a project had patched in its own copy
+
+**Origin:** a project that adopted the `github-provenance` bundle at v2.0.0 patched four places where its skills left a
+checkpoint without what it needed, and kept the patches as its own marked blocks. CD chose to take them into the
+bundle (2026-12-18), so the project can drop them.
+
+**What changed:** `bundles/github-provenance/fragments/`:
+1. **`sdlc-plan.md`, CP-1:** CP-1 fires at step 0, before the spec exists, so the resolved issue (and `github_board:`)
+   goes into step 2's spec-writing dispatch and lands in the spec's frontmatter when it is first written.
+2. **`sdlc-handoff.md`, CP-11:** the deliverable's issue is found from its own artifacts (a spec, plan or result's
+   `github_issue:`, or the catalog's linked ID cell), never by searching GitHub. When neither names one, it's a logged
+   miss, never a `Parked:` issue in its place.
+3. **`sdlc-archive.md`:** a new § What CD sees in step 4's gate. Archive-time checklists (which deliverables qualify,
+   and the precondition checked before any row runs), CP-12's retroactive issues, parked-issue closures and Dimension
+   10's drift notes all join step 4's one approval table, never a second question.
+4. **`sdlc-audit.md`:** a **Uses** line naming the policy doc and `sdlc-manage-github`'s checkpoint recipes.
+
+**Upgrading:** none: a migration re-injects the bundle's sections. A project that kept its own blocks for these drops
+them.
+
+---
+
+## 2026-12-18: A factory stage's prompt says when it has the browser route, and a service entry may carry a caveat for the agent (the factory imported from the incubator, 279fff3..b9a2fca)
+
+**Origin:** a project's factory findings. Its implement run never tried the browser route it had, since nothing told
+the agent the stage had it: CD's revise request had to name the command, and then a Playwright spec failed on the
+unfixed code and passed with the fix. The same project tells its agents how old its planning database's copy is with a
+field of its own in `services.json`, which CD chose to take into the bundle (2026-12-18).
+
+**What changed:**
+
+1. **`bundles/factory/tree/browser.py`:** for a stage (never smoke), writes `FACTORY_BROWSER_NOTE` to `$GITHUB_ENV`: a
+   sentence saying the stage has the route and how to reach it when it's on, and nothing when it's off. The implement
+   or execute, reproduce and revise prompts end with it (`templates/factory-implement.yml`, `factory-revise.yml`).
+2. **`bundles/factory/tree/services.py`:** an entry may carry `caveat`, one printable line of at most 700 characters,
+   which goes with its service into the stage's services context. Nothing else reads it.
+3. **`templates/factory-smoke.yml`, `mcp-services`:** the planning stand-in carries a caveat, and the verdict checks
+   that it reached the planning stage's context.
+4. **The bundle's tests** cover each of these.
+5. **`process/factory.md`:** D3 rule 4 names the caveat; D6 says a stage's prompt tells it when it has the route; and
+   the runner-version item in § After migrating, like the tier-owner note it points to, says the host repository
+   copies `defaults.json` with `host/`, since setup reads it for the general tier's labels (a project's host
+   repository's update script copied `host/` alone).
+6. **`skills/sdlc-implement`, `sdlc-revise`, `sdlc-reproduce`:** the browser route paragraph says the prompt says when
+   the stage has it.
+
+**Live runs,** in the incubator:
+- **The caveat reaches the agent:** `factory-smoke` run 50401916392 on main (6356293), dispatched with `mcp_probe`.
+  The planning stand-in's caveat was in the planning stage's services context. That run's `smoke` job failed on
+  Context7's monthly quota for calls without a key, on both attempts, and this change doesn't touch it.
+  `resume-second` timed out once and passed when re-run.
+- **A prompt with the route off:** scratch issue 389, started with CD's ready label, went through triage to
+  `factory-implement` run 50402304374. Its log shows `browser route for implement: off`, and `FACTORY_BROWSER_NOTE`
+  was empty. The agent did the task (PR 390). A change request on PR 390 started `factory-revise` run 50403496377, with
+  the same result for revise, and the revision landed. PR 390 and issue 389 were closed unmerged.
+- **Not run live:** a prompt with the route on, which needs a browser host the incubator doesn't have; CD chose to
+  release without a trial in a project that has one (2026-12-18). Execute's and reproduce's prompts end with the same expression in the
+  same template as implement's, which ran.
+
+**Upgrading:** a project that kept a caveat field of its own in `services.py` drops it: `services.json` keeps its
+`caveat` entries as they are.
+
+---
+
+## 2026-12-18: The factory bundle's JSON-lines lint passes beside the factory-broker bundle
+
+**Origin:** the second project's install of the pilot `factory-broker` bundle at v4.0.1. Its own tests passed, but two
+of the factory bundle's lint tests failed once the broker's files sat beside it, so any project with both bundles went
+red in its factory checks.
+
+**What changed:** `bundles/factory/tree/tests/test_json_lines.py` (a fix found in a project, so made here first):
+1. The module scan skips every `tests` directory, the broker's `production/tests/` included, as the script scan already
+   did: a test reads what its own fakes wrote, not gh's or jq's output.
+2. The script scan allows two lines by their text, both in the broker's `host/setup-production.sh`: they read the
+   tier's `production.conf` and nft's ruleset as text, not JSON lines. Each entry excuses only its exact line, and
+   nothing checks it's still there, since a project with a broker of its own (the incubator) keeps its own
+   `setup-production.sh`. The script itself is unchanged, since a change to it means every project re-runs the broker's
+   setup.
+
+Proved with both bundles installed from v4.0.1: the two tests fail with the old lint and pass with the new one, which
+also passes with the factory bundle alone and in the incubator.
+
+---
+
+## 2026-12-18: A factory service's name is unique within its tier, and a key that can write may serve an MCP entry with a tools list (the factory imported from the incubator, 86eee02..279fff3)
+
+**Origin:** the second project's factory setup. It reads one database through the same MCP server in planning and in
+execution, and its agents are granted that server's tools by name, so both entries need the server's name. CD also chose
+(2026-12-18) that a project uses the key it has for its memory service, even one that can write.
+
+**What changed:**
+
+1. **`bundles/factory/tree/services.py`:**
+   - A name is unique within its tier, not across `services.json`. A planning entry and an execution entry may share
+     one, and each is still held to its own tier's rules (its slots; `attach: mcp` and `tools` for execution). A stage
+     gets only its own tier's url, slot and tools.
+   - `read_only` must be `true` or `false`. `false` says the key can write (D2 rule 8), and it is refused on an env
+     service or on an entry without a tools list, so the list bounds what the agent can do with the key.
+   - The stage stops when the project's own `.claude/settings.json`, which the agent steps load, allows one of its MCP
+     servers more than the entry lists: the whole server, a wildcard, or a tool the list leaves out.
+2. **`bundles/factory/tree/templates/factory-smoke.yml`, `mcp-services`:** the execution stand-in takes the planning
+   stand-in's name and declares `read_only: false`. The verdict checks each probe's credential by its own slot and
+   scheme, so a pass shows each stage got its own tier's entry.
+3. **The bundle's tests** cover each of these.
+4. **`process/factory.md`, D2:**
+   - rule 8 accepts a key that can write, entry by entry, on an MCP entry with a tools list (a database is still read
+     through a read-only login, D3 rule 3);
+   - rule 9's title drops "read-only", and its bullets give the per-tier name, the project-settings check and both
+     values of `read_only`;
+   - rule 10 says what the smoke stand-ins now show;
+   - Forbids 6 and 8 and Revisit when name `read_only: false` in place of the never-built opt-in.
+
+**Live runs,** in the incubator:
+- **Each stage gets its own tier's entry under a shared name, and an entry with `read_only: false` connects:**
+  `factory-smoke` run 50384919842 on main (629b347), dispatched with `mcp_probe`. Both stand-ins were named `standin`.
+  The planning probe's credential arrived under `Bearer` and `FACTORY_SVC_1`, and the execution probe's under
+  `Sentry-Bearer` and `FACTORY_EXEC_SVC_4`. Each refused its unlisted tool, and each sandbox saw a placeholder.
+- **The project-settings refusal:** a planted `.claude/settings.json` allowing `mcp__standin` (PR 386) stopped run
+  50385895914's stand-in step with the refusal, before either agent started. PR 387 reverted it (main 279fff3, the
+  same tree as 629b347).
+- **Not run live:** the refusals of a name used twice in one tier, and of `read_only: false` on an env service or an
+  entry without a tools list. They are refusals when `services.json` is loaded, as the earlier ones are, and the unit
+  tests show them.
+
+**Upgrading:** a `services.json` that loaded before still loads. A stage now stops when the project's committed
+`.claude/settings.json` allows one of its MCP services more than the entry's tools list; narrow the rule, or list the
+tools in the entry. None of the projects that installed the bundle has such a rule today.
+
+**Rationale:** a project's agents name a server's tools by its name, so a server read in both tiers needs that name in
+both. A key that can write is bounded by the one thing that already bounds every MCP service: the tools the agent may
+call.
+
+---
+
+## 2026-12-18: The factory-broker bundle says how a project with no broker of its own installs it, and what a static site and a second host mean for its primitives
+
+**Origin:** the second project's factory setup, which plans to adopt the pilot `factory-broker` bundle and has no
+broker. `sdlc-migrate` installs no pilot bundle and says its process doc does, but § Adopting it by hand covered only
+a project that already runs a checks-only broker, and the enable runbook's steps assume the bundle's files are
+already in place.
+
+**What changed:** `process/factory-broker.md`:
+1. § Adopting it by hand opens with the case of a project with no broker. It copies the bundle's tree files at the
+   release it adopts and hashes them, writes the seed files only where nothing is there, copies the process doc,
+   adds `factory-broker` to `installed_bundles`, and then runs the enable runbook from step 1. The files do nothing
+   until the runbook writes `production/ops.json`.
+2. The status note says `sdlc-migrate` doesn't install a pilot either, and that § Adopting it by hand covers both
+   cases. The section's title drops its parenthetical.
+
+3. Two primitives say what a static site and a second host mean for them. `reports` lets the host answer for a
+   service with no process of its own, such as a static site served from a CDN: that this deployment is the one
+   serving production traffic now (on Vercel, the project's `targets.production` is this deployment and it is `READY`: `PROMOTED` stays after a newer deployment takes production, so it isn't enough). D4 rule 15's worries, a process that reports and
+   crashes or an old process's last word, don't apply to one. `client` is one per host when the services run on more
+   than one, each from its own secret.
+
+**Rationale:** a pilot is installed by hand by design, but only one of the two ways in was written down, so a
+project with no broker had to guess. The second project's enablement also has a release service on a static host and
+services on two hosts, which the primitives' wording didn't cover.
+
+---
+
 ## 2026-12-17: The CI watch re-runs a runner's failure beside an aggregate check and acts on a reported head once it's ready, CD's start labels go through triage first, and the smoke probe makes every call, counts only the sandbox's refusals and runs once more when its model made none (the factory imported from the incubator, 84abd75..86eee02)
 
 **Origin:** the second project's test drive of v4.0.0, and the incubator's trials of the paths v4.0.0 shipped proven

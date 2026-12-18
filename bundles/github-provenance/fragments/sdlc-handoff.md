@@ -23,6 +23,8 @@ Both checkpoints fire **after the handoff doc is written and before the surfacin
 
 Comment on the deliverable's issue: why the session stopped, what remains, and the SHA-pinned handoff doc link.
 
+**Find the issue from the deliverable's own artifacts:** the `github_issue:` frontmatter of its spec, plan or result, or the catalog's linked ID cell in `docs/_index.md`. Never search GitHub for it. When neither names one, `log-miss`, give the one-line notice, and continue: don't create a `Parked:` issue in its place, since the deliverable already has a thread and a second one is the duplication `create-or-link` exists to prevent.
+
 > **CP-11 writes NO Status and creates NO issue.** Parking is not a board transition. The work did not advance, and under the floor rule it cannot retreat — it simply stopped, and the narrative *is* the checkpoint. Call no Status recipe here.
 
 ### CP-11b — parked work with no issue: an offer, never an assumption

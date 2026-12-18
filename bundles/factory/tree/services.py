@@ -29,12 +29,23 @@ secrets). The slot values never pass through this script.
 - A service is wired only for the stages it lists, and an entry's stages come from one tier: planning
   credentials never reach a strict-tier job (process/factory.md, D3). An execution entry must be an mcp
   service with a tools list (CD 2026-11-05; planning-only before, CD 2026-10-10).
-- Masking limits where a credential goes, not what it can do: every entry must declare read_only, CD's
+- A name is unique within its tier, so the same server can have a planning entry and an execution entry
+  under one name, each with its own slot, url and tools (CD 2026-12-18): the project's agents are granted
+  a server's tools by name (mcp__<name>__*), whichever stage runs them. A stage gets only its own tier's.
+- Masking limits where a credential goes, not what it can do: every entry declares read_only. true is CD's
   attestation that the credential itself is read-only at its source (the key can't write on the server,
   a database login has only SELECT; a service's own read-only mode or a tools list isn't enough, D2 rule
-  9). A response that echoes request headers back would show the agent the real value, so never point a
-  real credential at one.
+  9). false says it can write, which CD accepts per project (D2 rule 8, 2026-12-18): only an mcp entry
+  with a tools list may say it, so the list bounds what the agent can do with the key. A response that
+  echoes request headers back would show the agent the real value, so never point a real credential at one.
+- An entry may carry a caveat: one line of at most 700 characters the agent reads with the service in its context
+  (how old a copy's data is, say), written as the project gave it.
+- The project's own .claude/settings.json (the agent steps load it, --setting-sources user,project) may
+  not allow a stage's mcp server more than its entry's tools list: main() refuses the stage when its
+  permissions.allow names the whole server or a tool the list leaves out.
 """
+
+import fnmatch
 
 import json
 import pathlib
@@ -68,30 +79,40 @@ def load(path):
         if not isinstance(s, dict):
             raise Invalid("each service must be an object")
         name = s.get("name")
-        if not isinstance(name, str) or not NAME.fullmatch(name) or name in names:
-            raise Invalid(f"bad or duplicate service name {name!r}")
-        names.add(name)
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise Invalid(f"bad service name {name!r}")
         where = f"service {name}"
-        allowed = {"name", "stages", "slot", "attach", "read_only", "domains", "auth"} if s.get("attach") == "env" \
-            else {"name", "stages", "slot", "attach", "read_only", "url", "prefix", "tools", "required"}
+        allowed = {"name", "stages", "slot", "attach", "read_only", "domains", "auth", "caveat"} \
+            if s.get("attach") == "env" \
+            else {"name", "stages", "slot", "attach", "read_only", "url", "prefix", "tools", "required", "caveat"}
         if "required" in s and s.get("attach") != "mcp":
             raise Invalid(f"{where}: required applies only to an attach mcp service (an env service has no startup "
                           f"check to require)")
         if set(s) - allowed:
             raise Invalid(f"{where}: unknown fields {sorted(set(s) - allowed)}")
+        caveat = s.get("caveat", "")
+        if not isinstance(caveat, str) or len(caveat) > 700 or not caveat.isprintable():
+            raise Invalid(f"{where}: caveat must be one printable line of at most 700 characters")
         stages = s.get("stages")
         if not isinstance(stages, list) or not stages or not (set(stages) <= STAGES or set(stages) <= EXEC_STAGES):
             raise Invalid(f"{where}: stages must be a non-empty subset of {sorted(STAGES)} (planning) or of "
                           f"{sorted(EXEC_STAGES)} (execution), never both")
         execution = set(stages) <= EXEC_STAGES
+        tier = "execution" if execution else "planning"
+        if (tier, name) in names:
+            raise Invalid(f"duplicate service name {name!r} in the {tier} tier (a name may have one entry per tier)")
+        names.add((tier, name))
         tier_slots = EXEC_SLOTS if execution else SLOTS
         slot = s.get("slot")
         if slot not in tier_slots or slot in slots:
             raise Invalid(f"{where}: slot must be one of {tier_slots}, each used once")
         slots.add(slot)
-        if s.get("read_only") is not True:
-            raise Invalid(f"{where}: read_only must be true (the credential is read-only at its source; masking "
-                          f"limits where it goes, not what it can do)")
+        if not isinstance(s.get("read_only"), bool):
+            raise Invalid(f"{where}: read_only must be true (the credential is read-only at its source) or false (it "
+                          f"can write; masking limits where it goes, not what it can do)")
+        if s["read_only"] is False and (s.get("attach") != "mcp" or "tools" not in s):
+            raise Invalid(f"{where}: a credential that can write (read_only false) serves only an attach mcp service "
+                          f"with a tools list, which bounds what the agent can do with it (D2 rule 8)")
         if execution and s.get("attach") != "mcp":
             raise Invalid(f"{where}: an execution stage's service must be attach mcp (Bash runs agent-written code)")
         if "tools" in s or execution:
@@ -145,6 +166,24 @@ def mcp_tools(services, stage):
     return names
 
 
+def widening(project, services, stage):
+    """The rules in the project's own settings (.claude/settings.json, which the agent steps load) that would let the
+    stage's agent call more of an mcp server than its entry's tools list: the whole server, a wildcard, or a tool the
+    list leaves out. An entry with no list (planning only) allows its whole server anyway."""
+    permissions = project.get("permissions") if isinstance(project, dict) else None
+    allow = permissions.get("allow") if isinstance(permissions, dict) else None
+    rules = [r for r in allow if isinstance(r, str)] if isinstance(allow, list) else []
+    wide = []
+    for s in mcp_services(services, stage):
+        if "tools" not in s:
+            continue
+        server, listed = f"mcp__{s['name']}", set(tool_names(s))
+        # "-" can't start a listed tool's name (TOOL), so a rule that matches it would match an unlisted tool too.
+        wide += [r for r in rules if r not in wide and (fnmatch.fnmatchcase(server, r) or fnmatch.fnmatchcase(
+            f"{server}__-", r) or (r.startswith(f"{server}__") and r not in listed))]
+    return wide
+
+
 def settings(base, services, stage):
     """The stage's sandbox settings: the base, every slot masked, env services' domains allowed and
     injected, and the stage's MCP tools allowed."""
@@ -190,6 +229,8 @@ def context(services, stage):
                          "and never imply you checked it")
             entries.append({"name": s["name"], "mcp_server": s["name"], "tools": s.get("tools", []),
                             "required": required, "note": note})
+        if s.get("caveat"):
+            entries[-1]["caveat"] = s["caveat"]
     return {"services": entries}
 
 
@@ -210,6 +251,12 @@ def main():
     expected_path = sys.argv[7] if len(sys.argv) > 7 else None
     try:
         services = load(path)
+        project_path = pathlib.Path(".claude/settings.json")
+        project = json.loads(project_path.read_text()) if project_path.is_file() else {}
+        wide = widening(project, services, stage)
+        if wide:
+            raise Invalid(f".claude/settings.json's permissions.allow lets the {stage} agent call more than its "
+                          f"services' tools lists: {wide}. Name only listed tools there, or list them in services.json")
         base = json.loads(pathlib.Path(base_path).read_text())
         pathlib.Path(out_path).write_text(json.dumps(settings(base, services, stage), indent=2) + "\n")
         pathlib.Path(context_path).write_text(json.dumps(context(services, stage), indent=2) + "\n")

@@ -12,3 +12,5 @@ Two properties to preserve during triage:
 
 1. **Read-only.** Dimension 10 findings are *detected and reported*; fixes to the board or issues go forward-only under the floor rule, and a human decides. GitHub never writes back into the catalog.
 2. **Log-independence.** The dimension **may** read `[sdlc-root]/.local/github-checkpoint-misses.jsonl` to prioritize where it looks, but it must produce **identical findings** whether that log is present, empty, absent, or **wrong** — carrying entries for drift that live GitHub does not show, or missing drift that it does. If the log's contents change the conclusions, the log has become authoritative and the design has failed. Live GitHub state is the only source of truth.
+
+**Uses (Dimension 10):** `[sdlc-root]/process/github-checkpoints.md`, the policy the dimension reconciles against (the checkpoint map, the Status column roles, names and ranks, the reconciliation cutoff, Catalog Wins, and the miss log as a fast path, never a gate), and `sdlc-manage-github`'s § SDLC Checkpoint Recipes for the read-side `gh` calls and resolving names before IDs.

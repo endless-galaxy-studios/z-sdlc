@@ -653,7 +653,8 @@ class UserDataPrompt(unittest.TestCase):
         for prompt in prompts:
             self.assertIn("$userdata $budget", prompt)
         self.assertIn("userdata=$(tr '\\n' ' ' < .github/factory/user-data.txt)\n          echo \"FACTORY_USER_DATA=$userdata\"", revise)
-        self.assertIn("${{ env.FACTORY_USER_DATA }} ${{ env.FACTORY_BUDGET }}\"", revise)
+        # The browser route's note, empty when the route is off, comes last (browser.py).
+        self.assertIn("${{ env.FACTORY_USER_DATA }} ${{ env.FACTORY_BUDGET }}${{ env.FACTORY_BROWSER_NOTE }}\"", revise)
         self.assertIn("prompt: \"/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ", revise)
         for name, text in self.rendered.items():
             self.assertNotIn("User data rule", text, name)

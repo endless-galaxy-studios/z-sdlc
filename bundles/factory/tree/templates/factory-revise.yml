@@ -508,7 +508,7 @@ jobs:
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
-          prompt: "/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ${{ env.FACTORY_MERGE }}${{ env.FACTORY_USER_DATA }} ${{ env.FACTORY_BUDGET }}"
+          prompt: "/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ${{ env.FACTORY_MERGE }}${{ env.FACTORY_USER_DATA }} ${{ env.FACTORY_BUDGET }}${{ env.FACTORY_BROWSER_NOTE }}"
           claude_args: >-
             --model %{models.revise}
             --advisor opus
