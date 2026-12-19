@@ -216,12 +216,14 @@ case "$cmd" in
     ;;
 
   mcp)
-    cfg="$RUNNER_TEMP/factory-mcp.json"
-    if [ -n "${CONTEXT7_API_KEY:-}" ]; then
-      jq -n '{mcpServers:{context7:{type:"http",url:"https://mcp.context7.com/mcp",headers:{CONTEXT7_API_KEY:"${CONTEXT7_API_KEY}"}}}}' > "$cfg"
-    else
-      jq -n '{mcpServers:{context7:{type:"http",url:"https://mcp.context7.com/mcp"}}}' > "$cfg"
+    # Every stage needs Context7, and without a key it shares a keyless monthly quota that runs out (CD, 2026-12-18:
+    # the key is required). The message goes to stderr: most callers read the config's path from stdout.
+    if [ -z "${CONTEXT7_API_KEY:-}" ]; then
+      echo "::error::the repository secret CONTEXT7_API_KEY isn't set: every factory stage needs Context7, and without a key it shares a monthly quota that runs out. Create a key at https://context7.com/dashboard and set it (ops/sdlc/process/factory.md, Enablement step 7)" >&2
+      exit 1
     fi
+    cfg="$RUNNER_TEMP/factory-mcp.json"
+    jq -n '{mcpServers:{context7:{type:"http",url:"https://mcp.context7.com/mcp",headers:{CONTEXT7_API_KEY:"${CONTEXT7_API_KEY}"}}}}' > "$cfg"
     echo "FACTORY_MCP_CONFIG=$cfg" >> "$GITHUB_ENV"
     echo "$cfg"
     ;;

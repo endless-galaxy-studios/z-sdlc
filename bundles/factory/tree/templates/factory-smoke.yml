@@ -1868,6 +1868,7 @@ jobs:
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
       CHECKS: /__w/_temp/factory-checks
+      CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
     steps:
       - name: Clean workspace
         shell: bash

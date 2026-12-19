@@ -37,6 +37,40 @@ Each entry contains:
 
 ---
 
+## 2026-12-18: The factory's Context7 key is required (the factory imported from the incubator, b9a2fca..a98e220)
+
+**Origin:** the incubator's smoke, then two projects' (each on v4.0.2), failed when Context7's keyless monthly quota ran
+out ("Monthly quota exceeded"). A project without `CONTEXT7_API_KEY` shares that quota with every other keyless caller,
+so once it runs out every stage loses its library docs, and smoke reads it as a failure ("no Context7 call
+succeeded"). CD made the key required (2026-12-18).
+
+**What changed:**
+1. **`process/factory.md`:** Enablement step 7 lists `CONTEXT7_API_KEY` as a required repository secret and says why.
+   The "Leaves open" item on whether the key reaches sandboxed Bash goes: every project's smoke now runs with it.
+   § After migrating gains the item: a project without the key sets it before the migration's PR merges.
+2. **The factory bundle** (imported from the incubator, b9a2fca..a98e220):
+   - `agent_job.sh mcp`, which writes every stage's MCP config, stops the stage with an error naming the secret when
+     the key isn't set, instead of writing a keyless config;
+   - `bootstrap.py` reports the key missing (exit 1), instead of a note that it's optional;
+   - `factory-smoke`'s `mcp-services` job gets the key like smoke's other agent jobs, since it builds its config the
+     same way.
+
+**Upgrading:** set the repository secret `CONTEXT7_API_KEY` (a key from https://context7.com/dashboard) before or with
+the migration: until it's set, every factory stage stops at its first step. `bootstrap.py` reports it missing.
+
+**Live runs,** in the incubator (main at a98e220):
+- **No key, a stage:** `factory-triage` run 50437133161 on a scratch issue (393) stopped at its "Write MCP config"
+  step with the error naming the secret, before the agent ran.
+- **No key, smoke:** `factory-smoke` run 50437136226, dispatched with `mcp_probe`: the five jobs that build a Context7
+  config (`smoke`, `general`, `general-replies`, `planning-sandbox`, `mcp-services`) each stopped with the same error;
+  the other jobs passed.
+- **No key, bootstrap:** its report listed the key missing, the only item to fix, and exited 1.
+- **With the key:** `factory-smoke` run 50438985605, dispatched with `mcp_probe`, passed every job, `mcp-services` with
+  the key it now gets, and `bash-sandbox`, whose probe compares every value sandboxed Bash can see against the job's
+  secrets, the key among them.
+
+---
+
 ## 2026-12-18: github-provenance fills four gaps a project had patched in its own copy
 
 **Origin:** a project that adopted the `github-provenance` bundle at v2.0.0 patched four places where its skills left a

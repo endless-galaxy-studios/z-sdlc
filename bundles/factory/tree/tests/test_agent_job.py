@@ -148,19 +148,23 @@ class Freeze(AgentJob):
 
 @NEEDS_JQ
 class Mcp(AgentJob):
-    def test_context7_without_a_key(self):
-        r = self.run_script("mcp")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        cfg = self.temp / "factory-mcp.json"
-        self.assertEqual(r.stdout.strip(), str(cfg))
-        self.assertEqual(self.lines("env"), [f"FACTORY_MCP_CONFIG={cfg}"])
-        self.assertEqual(json.loads(cfg.read_text()),
-                         {"mcpServers": {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"}}})
+    def test_no_key_stops_the_stage(self):
+        # The key is required: a keyless Context7 shares a monthly quota that runs out.
+        for env in (self.env, {**self.env, "CONTEXT7_API_KEY": ""}):
+            r = self.run_script("mcp", env=env)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("CONTEXT7_API_KEY isn't set", r.stderr)
+            self.assertEqual(r.stdout, "")
+            self.assertFalse((self.temp / "factory-mcp.json").exists())
+            self.assertEqual(self.lines("env"), [])
 
     def test_context7_with_a_key_names_the_variable_never_the_value(self):
         r = self.run_script("mcp", env={**self.env, "CONTEXT7_API_KEY": "ctx7sk-secret"})
         self.assertEqual(r.returncode, 0, r.stderr)
-        text = (self.temp / "factory-mcp.json").read_text()
+        cfg = self.temp / "factory-mcp.json"
+        self.assertEqual(r.stdout.strip(), str(cfg))
+        self.assertEqual(self.lines("env"), [f"FACTORY_MCP_CONFIG={cfg}"])
+        text = cfg.read_text()
         self.assertNotIn("ctx7sk-secret", text)
         self.assertEqual(json.loads(text)["mcpServers"]["context7"]["headers"],
                          {"CONTEXT7_API_KEY": "${CONTEXT7_API_KEY}"})

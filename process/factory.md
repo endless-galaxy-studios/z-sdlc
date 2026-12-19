@@ -215,7 +215,6 @@ Agent jobs run on self-hosted runners, and a runner host may also run production
 
 ### Leaves open
 
-- **`CONTEXT7_API_KEY`:** whether it reaches sandboxed Bash is exercised only in a project that sets the key. It's denied by name either way.
 - **Hooks and settings in a checkout of another branch** (the revise stages check out pull requests' branches): `disableAllHooks` and admin-required sandboxing cover hooks and sandbox loosening. A branch's project skills and `CLAUDE.md` are still agent instructions from that branch.
 - **Ephemeral runners.** Every tier's runners are registered and keep a workspace between jobs, which each job empties first (on the CI tier, a hook setup writes, before the job's container starts).
 
@@ -1309,8 +1308,12 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    `FACTORY_APP_CLIENT_ID` (the commands `create_app.py` printed; then delete the key file). In
    `factory-planning`: `FACTORY_DB_READER_PASSWORD` with a planning database, and `FACTORY_SVC_1`..`4`
    for services. Repository secrets: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`; never an
-   organization secret), optionally `CONTEXT7_API_KEY`, and the one `fixtures.secret` names, if any
-   (read-only; only the fixtures job references it).
+   organization secret), `CONTEXT7_API_KEY` (a key from Context7's dashboard), and the one
+   `fixtures.secret` names, if any (read-only; only the fixtures job references it). **The Context7 key
+   is required** (CD, 2026-12-18; optional before): every stage uses Context7, and without a key a
+   project shares a keyless monthly quota that runs out, after which every stage loses its library docs
+   and smoke fails. So `agent_job.sh mcp` stops a stage when the key isn't set, and `bootstrap.py`
+   reports it missing.
 8. **The runner host.** A Linux host with systemd, nftables, `python3`, rootless Docker's extras
    (`docker-ce-rootless-extras`) and room for the runners' work and images. Commit the host's own
    settings in `.github/factory/host/host.conf` to `main`: setup uses the default branch's, never a
@@ -1772,6 +1775,9 @@ project's previous version with the release's.
   step.
 - **Action pins:** the templates' action pins changed → run `factory-smoke` once the migration's PR merges
   (D2 rule 5).
+- **The Context7 key:** `agent_job.sh` stops a stage that has no `CONTEXT7_API_KEY` (required since
+  2026-12-18, Enablement step 7) → the project has none (`bootstrap.py` reports it missing) → set the
+  repository secret before the migration's PR merges, or every stage stops at its first step.
 - **The code brief's shape:** `implement.schema.json`'s `brief` changed (v4.0.0's walkthrough) → merge the
   migration's PR while no implement or execute run is working. A run's agent keeps the schema it started with,
   and a continued run's writer, or a new run's whose commits move onto a newer base, runs the new guard, which

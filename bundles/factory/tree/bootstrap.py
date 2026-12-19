@@ -363,8 +363,8 @@ class Bootstrap:
         self.secret("repository secret", "CLAUDE_CODE_OAUTH_TOKEN", repo_secrets, "from `claude setup-token`")
         if "CLAUDE_CODE_OAUTH_TOKEN" in org_secrets:
             self.note("problem", "secrets", "CLAUDE_CODE_OAUTH_TOKEN is also an organization secret: never share it")
-        if "CONTEXT7_API_KEY" not in repo_secrets:
-            self.note("optional", "secrets", "repository secret CONTEXT7_API_KEY (Context7's higher rate limit)")
+        self.secret("repository secret", "CONTEXT7_API_KEY", repo_secrets,
+                    "a key from https://context7.com/dashboard: every stage needs Context7")
         wanted = {self.envs["writer"]: ([("FACTORY_APP_PRIVATE_KEY", "the App's private key")],
                                         [("FACTORY_APP_CLIENT_ID", "the App's client ID")])}
         planning = []

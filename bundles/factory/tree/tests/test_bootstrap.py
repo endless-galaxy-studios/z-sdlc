@@ -176,6 +176,7 @@ class FakeGitHub:
         self.env("factory-writer")["secrets"].add("FACTORY_APP_PRIVATE_KEY")
         self.env("factory-writer")["variables"].add("FACTORY_APP_CLIENT_ID")
         self.repo_secrets.add("CLAUDE_CODE_OAUTH_TOKEN")
+        self.repo_secrets.add("CONTEXT7_API_KEY")
         pool = self.groups[0]
         pool["repos"].append(7)
         pool["selected_workflows"] += [f"{REPO}/.github/workflows/{w}@refs/heads/main" for w in SHARED]
@@ -250,10 +251,10 @@ class Bootstrap(unittest.TestCase):
         code, out = self.run_it()
         self.assertEqual(code, 1)
         self.assertEqual(self.gh.writes, [])
-        self.assertEqual(out.count("missing   factory:"), len(bootstrap.LABELS), out)
+        self.assertEqual(len(re.findall(r"missing +factory:", out)), len(bootstrap.LABELS), out)
         for text in ("factory-writer (deployable from main only)", "repository widget",
                      "workflow factory-plan.yml", "FACTORY_APP_PRIVATE_KEY", "FACTORY_APP_CLIENT_ID",
-                     "CLAUDE_CODE_OAUTH_TOKEN"):
+                     "CLAUDE_CODE_OAUTH_TOKEN", "repository secret CONTEXT7_API_KEY"):
             self.assertIn(text, out)
         self.assertNotIn("factory-production", out)  # no production tier
         self.assertNotIn("FACTORY_DB_READER_PASSWORD", out)  # planning.json names no database
@@ -560,6 +561,13 @@ class Bootstrap(unittest.TestCase):
         self.assertIn("repository secret FACTORY_EXEC_SVC_1 (service memory's credential)", out)
         self.assertNotIn("factory-planning secret FACTORY_EXEC_SVC_1", out)
 
+    def test_the_context7_key_is_required(self):
+        self.gh.set_up()
+        self.gh.repo_secrets.discard("CONTEXT7_API_KEY")
+        code, out = self.run_it()
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"missing +repository secret CONTEXT7_API_KEY \(a key from")
+
     def test_an_org_wide_claude_token_is_a_problem(self):
         self.gh.set_up()
         self.gh.org_secrets.add("CLAUDE_CODE_OAUTH_TOKEN")
@@ -775,7 +783,7 @@ class Bootstrap(unittest.TestCase):
             self.assertEqual(self.gh.envs[env]["branches"], ["main"])
             self.assertTrue(self.gh.envs[env]["policy"]["custom_branch_policies"])
         self.assertEqual([p for _, p, _ in self.gh.writes if "runner-groups" in p], [])
-        self.assertIn("missing   repository widget", out)
+        self.assertRegex(out, r"missing +repository widget")
         # Once the settings are filled, the second run adds the runner-group entries and nothing else.
         cfg_file.write_text(filled)
         self.gh.writes.clear()
