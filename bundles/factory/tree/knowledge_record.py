@@ -15,7 +15,9 @@ Usage:
       Prints the record, compact JSON, from the runtime's own account of the run: the step's execution file (EXEC
       in the environment), or, when the step left none (a time limit, a crash), the session files written since
       <stamp> under the <sessions dir>s. <workspace> is the agent's working directory: relative paths are resolved
-      against it as text, and nothing there is read.
+      against it as text, and nothing there is read. MCP_EXPECTED in the environment is the stage's expected list
+      (services.py, frozen in $CHECKS): when an entry there is the project's knowledge service (`knowledge: true`),
+      the record also counts each run's calls to that entry's listed tools.
   python3 -I knowledge_record.py render [--label TEXT] [--room BYTES]
       In a writer job, at the root of the default branch's checkout: the dropdown for the record in KNOWLEDGE (the
       agent job's output), counted against this checkout's map, knowledge files and installed agents, after a blank
@@ -24,7 +26,10 @@ Usage:
       and that to nothing, rather than take the post past MAX_POST.
 
 The record holds what happened, never agent text: each subagent run's type, the knowledge files its dispatch prompt
-named and the ones it opened, the files the orchestrator opened, as types, paths and numbers. A file counts as opened
+named and the ones it opened, the files the orchestrator opened, as types, paths and numbers; with a knowledge service,
+how many calls to each of its listed tools came back without an error, and how many failed, by the same callers (the
+tool's name and a count: never a query or an answer), and whether the run's init event saw the server connect. A file
+counts as opened
 when a call whose result came back read it with Read (and the read didn't fail), grepped it with Grep, or ran a
 reading command on it in Bash (cat, head, tail, sed, awk, less, more, grep, rg, jq, yq, nl), a glob included. Glob,
 and a Grep or grep -r over a directory, don't count. In Bash it errs toward not counting: grep's pattern, an option's
@@ -93,6 +98,9 @@ CLOSERS = {"fi", "done", "esac"}
 LEADERS = {"then", "do", "else", "elif", "!"}
 # Where a record came from; the last two are no record of the run.
 SOURCES = ("execution", "sessions", "none", "no-snapshot")
+# A knowledge service's name and its tools' names, as services.py takes them.
+SERVICE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+TOOL = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
 # ── Before the agent ────────────────────────────────────────────────────────────────────────────────────────────
@@ -235,6 +243,7 @@ class Run:
         self.results = set()      # tool_use ids whose result came back
         self.errors = set()       # tool_use ids whose result was an error
         self.cwd = None
+        self.servers = None       # the orchestrator's: MCP server name -> the statuses its init events gave
 
     def add(self, message):
         """A message's tool calls and failed results."""
@@ -286,6 +295,13 @@ def from_execution(events):
             continue
         if e.get("type") == "system" and e.get("subtype") == "task_started" and isinstance(e.get("tool_use_id"), str):
             tasks[e["tool_use_id"]] = e
+            continue
+        if e.get("type") == "system" and e.get("subtype") == "init" and e.get("parent_tool_use_id") is None \
+                and isinstance(e.get("mcp_servers"), list):
+            orchestrator.servers = orchestrator.servers or {}
+            for s in e["mcp_servers"]:
+                if isinstance(s, dict) and isinstance(s.get("name"), str):
+                    orchestrator.servers.setdefault(s["name"], set()).add(s.get("status"))
             continue
         if e.get("type") not in ("assistant", "user"):
             continue
@@ -678,13 +694,67 @@ def opened(run, knowledge, workspace):
     return found
 
 
-def build(runs, knowledge, workspace, source):
-    """The record: per agent type, its runs, the files its dispatches named and how many runs opened each file."""
+def knowledge_service(path):
+    """The stage's knowledge service, from its expected list (services.py): (name, its listed tools' final names), or
+    None when there's no list, it doesn't read, or no one entry in it says knowledge true."""
+    if not path:
+        return None
+    try:
+        data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    entries = data.get("services") if isinstance(data, dict) else None
+    flagged = [s for s in entries if isinstance(s, dict) and s.get("knowledge") is True] \
+        if isinstance(entries, list) else []
+    if len(flagged) != 1:
+        return None
+    name, tools = flagged[0].get("name"), flagged[0].get("tools")
+    if not (isinstance(name, str) and SERVICE_NAME.fullmatch(name) and isinstance(tools, list)):
+        return None
+    prefix = f"mcp__{name}__"
+    final = frozenset(t for t in tools if isinstance(t, str) and t.startswith(prefix) and TOOL.fullmatch(t[len(prefix):]))
+    return (name, final) if final else None
+
+
+def service_calls(run, service):
+    """One run's calls to the knowledge service's listed tools whose result came back: (tool -> calls that weren't an
+    error, how many were). A call cut off before its result, or to a tool the entry doesn't list, isn't counted."""
+    name, tools = service
+    done, failed = collections.Counter(), 0
+    for uid, (tool, _) in run.uses.items():
+        if tool not in tools or uid not in run.results:
+            continue
+        if uid in run.errors:
+            failed += 1
+        else:
+            done[tool[len(f"mcp__{name}__"):]] += 1
+    return done, failed
+
+
+def connected(runs, name):
+    """Whether the run's init event saw the service connect: None when the record has no init event (the session
+    files have none), and False when the server isn't among those it lists."""
+    servers = next((r.servers for r in runs if r.kind == "orchestrator"), None)
+    if servers is None:
+        return None
+    return "connected" in servers.get(name, set())
+
+
+def build(runs, knowledge, workspace, source, service=None):
+    """The record: per agent type, its runs, the files its dispatches named and how many runs opened each file; with a
+    knowledge service, each caller's calls to it."""
     types = {}
     orchestrator = collections.Counter()
     unidentified = {"runs": 0, "opened": collections.Counter()}
+    # (kind, type) -> [calls by tool, failed]: the orchestrator's type is None, as an unidentified run's is.
+    calls = collections.defaultdict(lambda: [collections.Counter(), 0])
     for run in runs:
         files = opened(run, knowledge, workspace)
+        if service:
+            done, failed = service_calls(run, service)
+            caller = (run.kind, None if run.kind == "orchestrator" else run.type)
+            calls[caller][0].update(done)
+            calls[caller][1] += failed
         if run.kind == "orchestrator":
             orchestrator.update(files)
             continue
@@ -701,18 +771,30 @@ def build(runs, knowledge, workspace, source):
         entry["opened"].update(files - {MAP})
     orchestrator.pop(MAP, None)
     unidentified["opened"].pop(MAP, None)
+
+    def used(kind, kind_type):
+        done, failed = calls.get((kind, kind_type), (collections.Counter(), 0))
+        return {"calls": dict(sorted(done.items())), "failed": failed} if service else {}
+
     record = {
         "v": 1, "source": source,
         "agents": [{"type": t, "runs": e["runs"], "map": e["map"], "named": sorted(e["named"]),
-                    "opened": dict(sorted(e["opened"].items()))} for t, e in sorted(types.items())],
-        "orchestrator": {"opened": dict(sorted(orchestrator.items()))},
-        "unidentified": {"runs": unidentified["runs"], "opened": dict(sorted(unidentified["opened"].items()))},
+                    "opened": dict(sorted(e["opened"].items())), **used("subagent", t)} for t, e in sorted(types.items())],
+        "orchestrator": {"opened": dict(sorted(orchestrator.items())), **used("orchestrator", None)},
+        "unidentified": {"runs": unidentified["runs"], "opened": dict(sorted(unidentified["opened"].items())),
+                         **used("subagent", None)},
         "truncated": False,
     }
+    if service:
+        record["service"] = {"name": service[0], "connected": connected(runs, service[0])}
     if len(compact(record)) > MAX_RECORD:
-        # Too long for a job output: the run counts stay.
-        record = {"v": 1, "source": source, "agents": [{"type": a["type"], "runs": a["runs"]} for a in record["agents"]],
-                  "orchestrator": {}, "unidentified": {"runs": unidentified["runs"]}, "truncated": True}
+        # Too long for a job output: the run counts stay, and the service's calls, which its tools list bounds.
+        record = {"v": 1, "source": source,
+                  "agents": [{"type": a["type"], "runs": a["runs"], **used("subagent", a["type"])}
+                             for a in record["agents"]],
+                  "orchestrator": used("orchestrator", None),
+                  "unidentified": {"runs": unidentified["runs"], **used("subagent", None)}, "truncated": True,
+                  **({"service": record["service"]} if service else {})}
     return record
 
 
@@ -720,8 +802,9 @@ def compact(record):
     return json.dumps(record, separators=(",", ":"))
 
 
-def record_run(snapshot_dir, stamp, workspace, roots, exec_path=""):
-    """The record of the agent step: from its execution file when it left one, else from the session files."""
+def record_run(snapshot_dir, stamp, workspace, roots, exec_path="", expected_path=""):
+    """The record of the agent step: from its execution file when it left one, else from the session files; with the
+    stage's knowledge service when its expected list (<expected_path>) names one."""
     try:
         files = pathlib.Path(snapshot_dir, "files").read_text().split()
     except OSError:
@@ -748,7 +831,7 @@ def record_run(snapshot_dir, stamp, workspace, roots, exec_path=""):
             since = None
         runs = from_sessions(roots, since) if since is not None else []
         source = "sessions" if runs else "none"
-    return build(runs, knowledge, posixpath.normpath(workspace), source)
+    return build(runs, knowledge, posixpath.normpath(workspace), source, knowledge_service(expected_path))
 
 
 # ── The writer: the map and the dropdown ────────────────────────────────────────────────────────────────────────
@@ -793,7 +876,8 @@ def parse_map(text):
 
 
 class View:
-    """The writer's own checkout of the default branch: its knowledge files, map and installed agents."""
+    """The writer's own checkout of the default branch: its knowledge files, map and installed agents, and its
+    knowledge service (services.json's entry with knowledge true), when it has one."""
 
     def __init__(self, root="."):
         root = self.root = pathlib.Path(root)
@@ -810,6 +894,14 @@ class View:
                                 for t, paths in parse_map(path.read_text(encoding="utf-8")).items()}
             except (Unreadable, OSError, UnicodeDecodeError):
                 self.map_state = "unreadable"
+        self.service = None
+        try:
+            data = json.loads((root / ".github/factory/services.json").read_text(encoding="utf-8"))
+            names = {e.get("name") for e in data.get("services") if isinstance(e, dict) and e.get("knowledge") is True}
+            name = names.pop() if len(names) == 1 else None
+            self.service = name if isinstance(name, str) and SERVICE_NAME.fullmatch(name) else None
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError, AttributeError, TypeError):
+            pass
 
     def known(self, kind):
         return SHOWN_TYPE.fullmatch(kind) is not None and (kind in self.agents or kind in BUILT_IN)
@@ -829,6 +921,20 @@ def counts(value):
 
 def paths(value):
     if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise Bad()
+    return value
+
+
+def tool_counts(value):
+    """A {tool: calls} object, checked."""
+    if not isinstance(value, dict) or not all(isinstance(k, str) and TOOL.fullmatch(k) and isinstance(n, int)
+                                              and not isinstance(n, bool) and n >= 1 for k, n in value.items()):
+        raise Bad()
+    return value
+
+
+def count(value):
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise Bad()
     return value
 
@@ -858,6 +964,16 @@ def checked(text):
     if not rec["truncated"]:
         counts(rec["orchestrator"].get("opened"))
         counts(rec["unidentified"].get("opened"))
+    # The knowledge service's calls (optional: a record from before them, or of a stage without one, has none).
+    service = rec.get("service")
+    if service is not None:
+        up = service.get("connected") if isinstance(service, dict) else None
+        if not isinstance(service, dict) or not isinstance(service.get("name"), str) \
+                or not SERVICE_NAME.fullmatch(service["name"]) or not (up is None or isinstance(up, bool)):
+            raise Bad()
+        for part in (*rec["agents"], rec["orchestrator"], rec["unidentified"]):
+            tool_counts(part.get("calls"))
+            count(part.get("failed"))
     return rec
 
 
@@ -882,6 +998,23 @@ def not_recorded(why):
     return [f"**Knowledge opened:** not recorded ({why})."]
 
 
+def service_text(name, part):
+    """One caller's calls to the knowledge service, for its line: by tool, most first, and the failed ones apart."""
+    calls, failed = part.get("calls") or {}, part.get("failed") or 0
+    done = ", ".join(f"`{t}` {n}" for t, n in sorted(calls.items(), key=lambda x: (-x[1], x[0])))
+    return (f"{name} calls: {done}" if done else f"no {name} call") + (f" ({failed} failed)" if failed else "")
+
+
+def service_note(name, files):
+    """The note's sentences on the service's calls: after the file note, or alone when only the calls are shown."""
+    calls = (f"A call to {name} counts when its result came back, and one that failed is counted apart. Neither shows "
+             f"what the agent made of the answer.")
+    if files:
+        return f"{NOTE} {calls}"
+    return (f"{calls} Each agent was asked to search for what bears on its task, and the orchestrator may have "
+            f"searched for it before the dispatch.")
+
+
 def dropdown(text, view, label="Knowledge opened"):
     """The dropdown's lines for the agent job's record (its JSON text). It never refuses: a record that's empty or
     doesn't check is one "not recorded" line."""
@@ -896,12 +1029,30 @@ def dropdown(text, view, label="Knowledge opened"):
     if rec["source"] == "no-snapshot":
         return not_recorded("the agent job had no copy of the default branch's knowledge files")
     dropped_runs, dropped_paths = 0, set()
+    service = rec.get("service")
+    name = service["name"] if service else None
+    # The project has a knowledge service, and this record holds none of its calls: the stage doesn't list it, or the
+    # run is older than the count.
+    absent = None if service else view.service
+    # A project whose knowledge is all in its service (no knowledge file on the default branch, and no map) is shown
+    # the calls alone: its file counts would be zeros that say nothing.
+    files = not ((service or absent) and view.map_state == "missing" and not view.files)
+    if service:
+        note = service_note(name, files)
+    elif absent and not files:
+        note = (f"This run's record holds no calls to {absent}: its stage doesn't list it in services.json, or the run "
+                f"is older than the count. Each agent was asked to search for what bears on its task.")
+    else:
+        note = NOTE
 
-    def keep(files):
-        good = {f: n for f, n in (files.items() if isinstance(files, dict) else ((f, 1) for f in files))
+    def keep(found):
+        good = {f: n for f, n in (found.items() if isinstance(found, dict) else ((f, 1) for f in found))
                 if f in view.files}
-        dropped_paths.update(f for f in files if f not in view.files)
+        dropped_paths.update(f for f in found if f not in view.files)
         return good
+
+    def calls_in(part):
+        return f"; {service_text(name, part)}" if service else ""
 
     agents = []
     for a in rec["agents"]:
@@ -911,15 +1062,33 @@ def dropdown(text, view, label="Knowledge opened"):
         agents.append(a if rec["truncated"] else {**a, "named": set(keep(a["named"])), "opened": keep(a["opened"])})
     runs = sum(a["runs"] for a in agents)
     mapped = view.mapping if view.map_state == "found" else None
+
+    def summed(part):
+        return sum((part.get("calls") or {}).values())
+
+    if service and service.get("connected") is False:
+        about_service = f"; {name} didn't connect"
+    elif service:
+        total = sum(summed(p) for p in (*agents, rec["orchestrator"], rec["unidentified"]))
+        mine = summed(rec["orchestrator"])
+        about_service = f"; {plural(total, f'{name} call')}" + (f", {mine} by the orchestrator" if total and mine else "")
+    elif absent and not files:
+        about_service = f"; no {absent} calls recorded"
+    else:
+        about_service = ""
     if rec["truncated"]:
-        lines = [f"- **{a['type']}** ({plural(a['runs'], 'run')})" for a in agents]
+        lines = [f"- **{a['type']}** ({plural(a['runs'], 'run')})" + (f": {service_text(name, a)}" if service else "")
+                 for a in agents]
         if rec["unidentified"]["runs"]:
-            lines.append(f"- **Unidentified agents** ({plural(rec['unidentified']['runs'], 'run')})")
+            lines.append(f"- **Unidentified agents** ({plural(rec['unidentified']['runs'], 'run')})"
+                         + (f": {service_text(name, rec['unidentified'])}" if service else ""))
+        if service:
+            lines.append(f"- **The orchestrator:** {service_text(name, rec['orchestrator'])}")
         lines.append("- File lists left out: the record was too long for the job's output.")
         others = rec["unidentified"]["runs"] + dropped_runs
         more = f"; {plural(others, 'more run')} it couldn't type" if others else ""
-        summary = f"{label}: {plural(len(agents), 'agent')} in {plural(runs, 'run')}{more} (file lists left out)"
-        return wrap(summary, lines, dropped_runs, dropped_paths)
+        summary = f"{label}: {plural(len(agents), 'agent')} in {plural(runs, 'run')}{more} (file lists left out){about_service}"
+        return wrap(summary, lines, dropped_runs, dropped_paths, note)
     orchestrator = keep(rec["orchestrator"]["opened"])
     unidentified = keep(rec["unidentified"]["opened"])
 
@@ -929,22 +1098,26 @@ def dropdown(text, view, label="Knowledge opened"):
             head = f"- **{a['type']}** ({plural(a['runs'], 'run')})"
             looked = f"; read the map in {plural(a['map'], 'run')}" if a["map"] else ""
             entry = mapped.get(a["type"]) if mapped is not None else None
+            if not files:
+                out.append(f"{head}: {service_text(name, a)}{looked}" if service
+                           else head + (f": {looked[2:]}" if looked else ""))
+                continue
             if mapped is None:
                 out.append(f"{head}: opened {plural(len(a['opened']), 'knowledge file')}; its dispatch named "
-                           f"{len(a['named'])}{looked}")
+                           f"{len(a['named'])}{looked}{calls_in(a)}")
                 if full and a["opened"]:
                     out.append(f"  - Opened: {code_runs(a['opened'])}")
                 continue
             if entry is None:
                 out.append(f"{head}: no entry in the map" + (f"; opened {len(a['opened'])}" if a["opened"] else "")
-                           + looked)
+                           + looked + calls_in(a))
                 if full and a["opened"]:
                     out.append(f"  - Opened: {code_runs(a['opened'])}")
                 continue
             mine = {f: n for f, n in a["opened"].items() if f in entry}
             hit, total = hit + len(mine), total + len(entry)
             out.append(f"{head}: opened {len(mine)} of {plural(len(entry), 'mapped file')}; its dispatch named "
-                       f"{len(a['named'] & set(entry))}{looked}")
+                       f"{len(a['named'] & set(entry))}{looked}{calls_in(a)}")
             if full:
                 if mine:
                     out.append(f"  - Opened: {code_runs(mine)}")
@@ -955,34 +1128,45 @@ def dropdown(text, view, label="Knowledge opened"):
                 if other:
                     out.append(f"  - Also opened, not mapped to it: {code_runs(other)}")
         if rec["unidentified"]["runs"]:
-            out.append(f"- **Unidentified agents** ({plural(rec['unidentified']['runs'], 'run')}): "
-                       + (f"opened {code_runs(unidentified)}" if full and unidentified
-                          else f"opened {plural(len(unidentified), 'knowledge file')}"))
-        out.append("- **The orchestrator:** " + (f"opened {code(orchestrator)}" if full and orchestrator
-                                                 else f"opened {plural(len(orchestrator), 'knowledge file')}"))
+            head = f"- **Unidentified agents** ({plural(rec['unidentified']['runs'], 'run')}): "
+            if not files:
+                out.append(head + service_text(name, rec["unidentified"]) if service else head.rstrip(": "))
+            else:
+                out.append(head + (f"opened {code_runs(unidentified)}" if full and unidentified
+                                   else f"opened {plural(len(unidentified), 'knowledge file')}")
+                           + calls_in(rec["unidentified"]))
+        if not files:
+            out.append(f"- **The orchestrator:** {service_text(name, rec['orchestrator'])}" if service
+                       else f"- **The orchestrator:** no {absent} calls recorded")
+        else:
+            out.append("- **The orchestrator:** " + (f"opened {code(orchestrator)}" if full and orchestrator
+                                                     else f"opened {plural(len(orchestrator), 'knowledge file')}")
+                       + calls_in(rec["orchestrator"]))
         return out, hit, total
 
     lines, hit, total = lines_for(True)
     # Runs it saw but can't show by type: unidentified, or of a type the default branch doesn't install.
     others = rec["unidentified"]["runs"] + dropped_runs
     more = f"; {plural(others, 'more run')} it couldn't type" if others else ""
-    if mapped is None:
+    if not files:
+        summary = f"{label}: {plural(len(agents), 'agent')} in {plural(runs, 'run')}{more}{about_service}"
+    elif mapped is None:
         why = "there is no agent-context-map.yaml" if view.map_state == "missing" else "agent-context-map.yaml doesn't parse"
         summary = (f"{label}: {plural(len(agents), 'agent')} in {plural(runs, 'run')}{more}; not checked against a map "
-                   f"({why})")
+                   f"({why}){about_service}")
     elif not agents and not others:
-        summary = f"{label}: no agent was dispatched"
+        summary = f"{label}: no agent was dispatched{about_service}"
     else:
         summary = (f"{label}: {hit} of {plural(total, 'mapped file')}, by {plural(len(agents), 'agent')} in "
-                   f"{plural(runs, 'run')}{more}")
-    out = wrap(summary, lines, dropped_runs, dropped_paths)
+                   f"{plural(runs, 'run')}{more}{about_service}")
+    out = wrap(summary, lines, dropped_runs, dropped_paths, note)
     if len("\n".join(out)) > MAX_KNOWLEDGE:
         lines, _, _ = lines_for(False)
-        out = wrap(summary, lines + ["- File lists left out for length."], dropped_runs, dropped_paths)
+        out = wrap(summary, lines + ["- File lists left out for length."], dropped_runs, dropped_paths, note)
     return out
 
 
-def wrap(summary, lines, dropped_runs, dropped_paths):
+def wrap(summary, lines, dropped_runs, dropped_paths, note=NOTE):
     left = []
     if dropped_runs:
         left.append(f"{plural(dropped_runs, 'run')} of agent types not installed on the default branch")
@@ -990,20 +1174,26 @@ def wrap(summary, lines, dropped_runs, dropped_paths):
         left.append(f"{plural(len(dropped_paths), 'path')} not in its knowledge directory")
     if left:
         lines = lines + [f"- Left out: {' and '.join(left)}."]
-    return [f"<details><summary>{summary}</summary>", "", NOTE, "", *lines, "", "</details>"]
+    return [f"<details><summary>{summary}</summary>", "", note, "", *lines, "", "</details>"]
 
 
 def metrics(rec, mapping):
     """The record in numbers, for run_metrics.py: the agent types identified, every subagent run (unidentified ones
     included), and (against the frozen map) the mapped files of the types dispatched, how many their dispatches named
-    and how many they opened. None when not recorded."""
+    and how many they opened; with a knowledge service, the calls to it that came back (`service_calls`, every
+    caller's) and the ones that failed (`service_failed`). None when not recorded."""
     if not isinstance(rec, dict) or rec.get("source") in (None, "none", "no-snapshot"):
         return None
     agents = [a for a in rec.get("agents") or [] if isinstance(a, dict)]
     unidentified = (rec.get("unidentified") or {}).get("runs")
     out = {"agents": len(agents), "runs": sum(a.get("runs", 0) for a in agents if isinstance(a.get("runs"), int))
            + (unidentified if isinstance(unidentified, int) else 0),
-           "mapped": None, "named": None, "opened": None}
+           "mapped": None, "named": None, "opened": None, "service_calls": None, "service_failed": None}
+    if isinstance(rec.get("service"), dict):
+        parts = [p for p in (*agents, rec.get("orchestrator"), rec.get("unidentified")) if isinstance(p, dict)]
+        out["service_calls"] = sum(n for p in parts if isinstance(p.get("calls"), dict)
+                                   for n in p["calls"].values() if isinstance(n, int))
+        out["service_failed"] = sum(p["failed"] for p in parts if isinstance(p.get("failed"), int))
     if mapping is not None and not rec.get("truncated"):
         entries = [(a, set(mapping[a["type"]])) for a in agents if a.get("type") in mapping]
         out["mapped"] = sum(len(e) for _, e in entries)
@@ -1021,7 +1211,8 @@ def main(argv):
         print(f"knowledge shortcut: {'installed' if shortcut(argv[2], argv[3], argv[4]) else 'none (no map with files)'}")
         return 0
     if cmd == "record" and len(argv) >= 5:
-        print(compact(record_run(argv[2], argv[3], argv[4], argv[5:], os.environ.get("EXEC", ""))))
+        print(compact(record_run(argv[2], argv[3], argv[4], argv[5:], os.environ.get("EXEC", ""),
+                                 os.environ.get("MCP_EXPECTED", ""))))
         return 0
     if cmd == "render":
         opts = dict(zip(argv[2::2], argv[3::2]))

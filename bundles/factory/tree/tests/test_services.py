@@ -357,6 +357,38 @@ class BothTiers(unittest.TestCase):
             self.assertEqual(svc.widening(wide, services, stage), ["mcp__memory"], stage)
 
 
+class KnowledgeService(unittest.TestCase):
+    """An mcp entry may say it's the project's knowledge layer (CD, 2026-12-20): an adapter's memory store. The
+    expected list carries the flag, for the knowledge record to count the calls to its listed tools."""
+
+    def test_the_expected_list_carries_it(self):
+        services = load([dict(BOTH, knowledge=True), dict(EXEC_FS, stages=["implement"])])
+        for stage in ("plan", "implement"):
+            entries = {e["name"]: e for e in svc.expected(services, stage)["services"]}
+            self.assertIs(entries["memory"]["knowledge"], True, stage)
+        self.assertNotIn("knowledge", {e["name"]: e for e in svc.expected(services, "implement")["services"]}["firestore"])
+        # False, or left out, adds nothing to the list: the expected lists of projects without one don't change.
+        for entry in (dict(BOTH, knowledge=False), BOTH):
+            self.assertNotIn("knowledge", svc.expected(load([entry]), "plan")["services"][0])
+
+    def test_only_an_mcp_entry_with_a_tools_list(self):
+        for bad, why in ((dict(ENV, knowledge=True), "knowledge applies only to an attach mcp service"),
+                         (dict(MCP, knowledge=True), "a knowledge service needs a tools list"),
+                         (dict(BOTH, knowledge="yes"), "knowledge must be true or false"),
+                         (dict(BOTH, knowledge=1), "knowledge must be true or false")):
+            with self.assertRaisesRegex(svc.Invalid, why, msg=bad):
+                load([bad])
+        self.assertEqual(len(load([dict(MCP, knowledge=True, tools=["search"])])), 1)
+
+    def test_at_most_one_a_stage(self):
+        with self.assertRaisesRegex(svc.Invalid, "the plan stage has more than one knowledge service"):
+            load([dict(BOTH, knowledge=True), dict(MCP, knowledge=True, tools=["search"])])
+        # One entry per tier under one name (different keys): each tier's is that tier's one.
+        planning = dict(BOTH, stages=["plan", "spec"], slot="FACTORY_SVC_1", read_only=True, knowledge=True)
+        execution = dict(BOTH, stages=["implement", "execute", "revise"], knowledge=True)
+        self.assertEqual(len(load([planning, execution])), 2)
+
+
 class Caveat(unittest.TestCase):
     """An entry's caveat: one line the agent reads with the service in its context (how old a copy's data is)."""
 

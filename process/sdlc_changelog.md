@@ -37,11 +37,68 @@ Each entry contains:
 
 ---
 
+## 2026-12-20: The knowledge record counts the calls to a project's knowledge service (the factory imported from the incubator, 0ecd5bd..b7be4dc)
+
+**Origin:** a project whose knowledge lives in an adapter's memory store (Neuroloom) saw every factory PR's knowledge
+record read "opened 0 knowledge files; its dispatch named 0" for every agent. Its plan run's transcript showed the
+knowledge was used: the orchestrator searched the store 7 times (once before each kind of dispatch, as the adapter's
+dispatch does) and stored a lesson once, and an agent read 2 entries. The record counted only knowledge files, which
+such a project has none of. CD (2026-12-20): build it; a second opinion (Codex) agreed with the shape.
+
+**What changed:**
+1. **`process/factory.md`:** D3 rule 4: an MCP entry with a tools list may say `knowledge: true`, at most one a
+   stage. § The knowledge record gains "A project whose knowledge is in a service": what's counted, what the
+   dropdown shows, and why the orchestrator's searches are shown apart. Rule 10: smoke's entry for both tiers is
+   the knowledge service. The paragraphs the Neuroloom plugin reviews word for word are unchanged.
+2. **The factory bundle** (imported from the incubator, 0ecd5bd..b7be4dc):
+   - `services.py`: the `knowledge` field (an MCP entry with a tools list; at most one a stage, so an entry per tier
+     may each say it). The expected list carries it only when true, so projects without one see no change.
+   - `knowledge_record.py`: with `MCP_EXPECTED` (the stage's frozen expected list), the record counts each caller's
+     calls to the knowledge entry's listed tools whose result came back, by tool, the failed ones apart, and whether
+     the init event saw the server connect. Tool names and numbers only. The record stays `v: 1`, the new keys
+     optional, so a record from before renders as it did. The dropdown shows only the calls when the default branch
+     has no knowledge file and no map, and both when it has. A record with none of the service's calls, in a project
+     that has one (a stage the entry doesn't list, or an older run), says none were recorded instead of file zeros.
+     `metrics()` adds `service_calls` and `service_failed`.
+   - `agent_job.sh knowledge`: passes `$CHECKS/mcp-expected.json`, and the step summary gives the service's total.
+   - `factory-smoke.yml`, `mcp-services`: `standin-both` is the knowledge service, and the verdict checks the record
+     counted each probe's calls to it and saw it connect.
+   - Tests: `test_services.py` (`KnowledgeService`), `test_knowledge_record.py` (`ServiceCallsRecorded`,
+     `ServiceDropdown`), `test_agent_job.py`, `test_mcp_check.py`.
+
+**Checked:** the record and the dropdown, run locally on that project's real plan transcript with its entry flagged,
+show the orchestrator's 7 searches and 1 store, the 2 entry reads under the agent that made them, and neither of the
+two calls the entry's tools list refused.
+
+**Live runs,** in the incubator:
+- **Smoke:** `factory-smoke` run 50608227679 on main (0e92ed5), dispatched with `mcp_probe`, passed every job. Its
+  `mcp-services` verdict found the record counted 1 call to the knowledge service from each probe, planning and
+  execution, and saw it connect.
+- **Real stages:** a trial entry for every planning and execution stage, `knowledge: true`, pointing at the echo
+  stand-in in `FACTORY_EXEC_SVC_3` (a throwaway value), with a caveat asking the agent to call it once, merged to
+  main (PR 405) and reverted after (PR 412).
+  - `factory-plan` run 50609777438 (issue 406): "3 of 46 mapped files, by 4 agents in 12 runs; 1 trial-knowledge
+    call, 1 by the orchestrator", the calls beside the file view, which is what a port that kept its files shows.
+  - `factory-revise-doc` run 50610984407 (a change request on plan PR 408): "1 trial-knowledge call, 1 by the
+    orchestrator".
+  - `factory-implement` run 50609455348 (issue 407): the agent declined the untriaged issue, and its report's
+    dropdown still carried the service: "no agent was dispatched; 0 trial-knowledge calls".
+- **A service that didn't connect:** the trial entry pointed at an address that never resolves, `required: false`
+  (PR 409): `factory-plan` run 50612623371 (issue 410) reported "trial-knowledge didn't connect".
+- **Not run live:** the calls-only view and its "no calls recorded" line, which show only when the default branch
+  has no knowledge file and no map. The incubator has both, so no trial of its own produces them. The first is
+  checked on the real transcript above, and both by unit tests; a Neuroloom project's first run after it adds the
+  flag shows them live.
+
+**Upgrading:** none required. A project whose knowledge is in a service adds `"knowledge": true` to that entry.
+
+---
+
 ## 2026-12-20: Two factory tests pass in a CI job container
 
 **Origin:** a project running the factory's tests on its CI tier, in a job container as a user other than root,
 found two that pass under `docker run` and fail there. CD (2026-12-20): fix both. They're fixed here, in the bundle,
-as a fix a project found, and go to the incubator with `--to-incubator`.
+as a fix a project found, and went to the incubator with `--to-incubator` (its PR 404, merged once its CI passed).
 
 **What changed** (`bundles/factory/tree/tests/`):
 1. **`evidence_helper_check.mjs`, `pack()`:** runs the evidence packer with its own `GITHUB_OUTPUT`, a file in the

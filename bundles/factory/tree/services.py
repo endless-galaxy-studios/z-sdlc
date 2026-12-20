@@ -44,6 +44,10 @@ pass through this script.
   echoes request headers back would show the agent the real value, so never point a real credential at one.
 - An entry may carry a caveat: one line of at most 700 characters the agent reads with the service in its context
   (how old a copy's data is, say), written as the project gave it.
+- An mcp entry may say it is the project's knowledge layer (`knowledge: true`, CD 2026-12-20): an adapter that keeps
+  the knowledge in a memory store, in place of ops/sdlc/knowledge/. At most one entry a stage says so. The expected
+  list carries the flag, and the knowledge record (knowledge_record.py) counts each agent's calls to that entry's
+  listed tools beside the files it opened.
 - The project's own .claude/settings.json (the agent steps load it, --setting-sources user,project) may
   not allow a stage's mcp server more than its entry's tools list: main() refuses the stage when its
   permissions.allow names the whole server or a tool the list leaves out.
@@ -88,10 +92,14 @@ def load(path):
         where = f"service {name}"
         allowed = {"name", "stages", "slot", "attach", "read_only", "domains", "auth", "caveat"} \
             if s.get("attach") == "env" \
-            else {"name", "stages", "slot", "attach", "read_only", "url", "prefix", "tools", "required", "caveat"}
+            else {"name", "stages", "slot", "attach", "read_only", "url", "prefix", "tools", "required", "caveat",
+                  "knowledge"}
         if "required" in s and s.get("attach") != "mcp":
             raise Invalid(f"{where}: required applies only to an attach mcp service (an env service has no startup "
                           f"check to require)")
+        if "knowledge" in s and s.get("attach") != "mcp":
+            raise Invalid(f"{where}: knowledge applies only to an attach mcp service (the knowledge record counts an "
+                          f"mcp server's tool calls)")
         if set(s) - allowed:
             raise Invalid(f"{where}: unknown fields {sorted(set(s) - allowed)}")
         caveat = s.get("caveat", "")
@@ -147,8 +155,18 @@ def load(path):
                 raise Invalid(f"{where}: prefix must be a short scheme such as 'Bearer ' or 'Sentry-Bearer '")
             if "required" in s and not isinstance(s["required"], bool):
                 raise Invalid(f"{where}: required must be true or false")
+            if "knowledge" in s and not isinstance(s["knowledge"], bool):
+                raise Invalid(f"{where}: knowledge must be true or false")
+            if s.get("knowledge") and "tools" not in s:
+                raise Invalid(f"{where}: a knowledge service needs a tools list: the knowledge record counts the calls "
+                              f"to the tools it lists")
         else:
             raise Invalid(f"{where}: attach must be env or mcp")
+    for stage in sorted(STAGES | EXEC_STAGES):
+        flagged = [s["name"] for s in services if s.get("knowledge") is True and stage in s["stages"]]
+        if len(flagged) > 1:
+            raise Invalid(f"the {stage} stage has more than one knowledge service ({', '.join(flagged)}): at most one "
+                          f"entry a stage may say knowledge true")
     return services
 
 
@@ -250,8 +268,10 @@ def mcp_servers(services, stage):
 
 
 def expected(services, stage):
-    """The MCP servers the stage's run must have connected, and the tools each must offer (mcp_check.py)."""
-    return {"stage": stage, "services": [{"name": s["name"], "tools": tool_names(s), "required": s.get("required", True)}
+    """The MCP servers the stage's run must have connected, and the tools each must offer (mcp_check.py); the
+    knowledge service, when one is, says so (knowledge_record.py)."""
+    return {"stage": stage, "services": [{"name": s["name"], "tools": tool_names(s), "required": s.get("required", True),
+                                          **({"knowledge": True} if s.get("knowledge") is True else {})}
                                          for s in mcp_services(services, stage)]}
 
 

@@ -1906,8 +1906,10 @@ jobs:
         run: |
           set -euo pipefail
           install -d -m 700 "$CHECKS"
-          # The probes' agents have sandboxed Bash with workspace write access: the check runs from this copy.
+          # The probes' agents have sandboxed Bash with workspace write access: the checks run from these copies.
           install -m 644 .github/factory/mcp_check.py "$CHECKS/"
+          install -m 644 .github/factory/knowledge_record.py "$CHECKS/"
+          python3 -I .github/factory/knowledge_record.py snapshot . "$CHECKS/knowledge" > /dev/null
           # Not real credentials: random values in two planning slots and two execution slots.
           {
             echo "FACTORY_SVC_1=mcpplan$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -1920,6 +1922,7 @@ jobs:
           # The execution entry shares the planning entry's name, one entry per tier (D2 rule 9), and declares a key
           # that can write (read_only false, rule 8): the verdict's slot and scheme show each stage got its own tier's.
           # standin-both is one entry for both tiers (rule 9, CD 2026-12-19): the same slot reaches both probes' server.
+          # It is also the knowledge service (knowledge: true, CD 2026-12-20): the knowledge record counts its calls.
           jq -n '{services: [
             {name: "standin", stages: ["plan"], slot: "FACTORY_SVC_1", attach: "mcp", read_only: true,
              url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"],
@@ -1929,7 +1932,8 @@ jobs:
             {name: "standin", stages: ["implement"], slot: "FACTORY_EXEC_SVC_4", attach: "mcp", read_only: false,
              url: "https://%{smoke.echo_host}/mcp", prefix: "Sentry-Bearer ", tools: ["header_digest"]},
             {name: "standin-both", stages: ["plan", "implement"], slot: "FACTORY_EXEC_SVC_3", attach: "mcp",
-             read_only: true, url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"]}]}' \
+             read_only: true, url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"],
+             knowledge: true}]}' \
             > "$RUNNER_TEMP/services.json"
           cfg=$(.github/factory/agent_job.sh mcp)
           for stage in plan implement; do
@@ -2022,7 +2026,7 @@ jobs:
           path: ${{ steps.exec.outputs.execution_file }}
           retention-days: 7
 
-      - name: Assert each credential reached its server, the left-out tool was refused, and Bash saw a placeholder
+      - name: Assert each credential reached its server, the left-out tool was refused, Bash saw a placeholder, and the knowledge record counted the calls
         if: always()
         shell: bash
         env:
@@ -2071,6 +2075,17 @@ jobs:
             echo "| MCP services: the entry for both tiers, from the $label probe | credential reached the server: $both_arrived; sandbox saw a placeholder: $both_masked |" >> "$GITHUB_STEP_SUMMARY"
             echo "$label both: arrived=$both_arrived masked=$both_masked"
             if [ "$both_arrived" != yes ] || [ "$both_masked" != yes ]; then bad=1; fi
+            # It is the knowledge service too: the knowledge record, from this probe's execution file and its stage's
+            # expected list, counts the calls to it (and not standin's, the same tool on another entry), and its init
+            # event saw it connect.
+            record=$(EXEC="$file" MCP_EXPECTED="$CHECKS/mcp-expected-$stage.json" /usr/local/bin/python3 -I \
+              "$CHECKS/knowledge_record.py" record "$CHECKS/knowledge" "$RUNNER_TEMP/no-stamp" "$GITHUB_WORKSPACE") \
+              || record='{}'
+            knowledge=$(jq -r 'if .service.name == "standin-both" and .service.connected == true
+                               then (.orchestrator.calls.header_digest // 0) else "no service" end' <<< "$record")
+            echo "| MCP services: the knowledge record, from the $label probe | calls to the knowledge service counted: $knowledge |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$label knowledge: calls=$knowledge"
+            [[ $knowledge =~ ^[1-9][0-9]*$ ]] || bad=1
             if [ "$label" = plan ]; then
               # The planning entry's caveat reaches the agent's services context, with its service.
               caveat=$(jq -r '.services[] | select(.name == "standin") | .caveat // "none"' "$RUNNER_TEMP/services-context-plan.json")

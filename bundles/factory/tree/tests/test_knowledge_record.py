@@ -740,6 +740,243 @@ def v_root(v):
     return v.root
 
 
+# ── A knowledge service (services.json's knowledge: true): an adapter's memory store in place of the files ─────────
+
+MEMORY_TOOLS = ["mcp__memory__search", "mcp__memory__get_detail", "mcp__memory__store"]
+
+
+def expected_list(test, services):
+    root, _, _ = stamp_and_tree(test)
+    path = root / "mcp-expected.json"
+    path.write_text(json.dumps({"stage": "plan", "services": services}))
+    return str(path)
+
+
+def service_events():
+    """An orchestrator that searched before each dispatch (as Neuroloom's dispatches do) and stored a lesson, a subagent
+    that read two entries, one run no record types, and calls the record mustn't count: another service's, a tool the
+    entry doesn't list (refused), and one cut off before its result."""
+    return [
+        {"type": "system", "subtype": "init", "mcp_servers": [{"name": "memory", "status": "connected"},
+                                                              {"name": "docs", "status": "connected"}]},
+        assistant(use("o1", "mcp__memory__search", query="q"), use("o2", "mcp__memory__search", query="q"),
+                  use("o3", "mcp__memory__store", title="t"), use("o4", "mcp__docs__lookup", q="x"),
+                  use("o5", "mcp__memory__store_batch", items=[]), use("o6", "mcp__memory__search", query="q"),
+                  use("o7", "mcp__memory__search", query="q")),
+        user(res("o1"), res("o2"), res("o3"), res("o4"), res("o5", error=True), res("o6", error=True)),
+        assistant(use("A1", "Agent", subagent_type="sdet", prompt="Knowledge: two entries bear on it.")),
+        assistant(use("s1", "mcp__memory__get_detail", id="1"), use("s2", "mcp__memory__get_detail", id="1"),
+                  parent="A1", subagent_type="sdet"),
+        user(res("s1"), res("s2"), parent="A1", subagent_type="sdet"),
+        assistant(use("u1", "mcp__memory__search", query="q"), parent="toolu_X9"),
+        user(res("u1"), parent="toolu_X9"),
+        {"type": "result", "subtype": "success"},
+    ]
+
+
+SERVICE = ("memory", frozenset(MEMORY_TOOLS))
+
+
+class ServiceCallsRecorded(unittest.TestCase):
+    def test_the_calls_by_caller(self):
+        rec = kr.build(kr.from_execution(service_events()), kr.Knowledge([], WS), WS, "execution", SERVICE)
+        self.assertEqual(rec["service"], {"name": "memory", "connected": True})
+        self.assertEqual((rec["orchestrator"]["calls"], rec["orchestrator"]["failed"]), ({"search": 2, "store": 1}, 1))
+        self.assertEqual(rec["agents"], [{"type": "sdet", "runs": 1, "map": 0, "named": [], "opened": {},
+                                          "calls": {"get_detail": 2}, "failed": 0}])
+        self.assertEqual(rec["unidentified"], {"runs": 1, "opened": {}, "calls": {"search": 1}, "failed": 0})
+        self.assertEqual(kr.checked(kr.compact(rec)), rec)
+        # Nothing of a query or an answer: tool names and numbers.
+        self.assertNotIn('"q"', kr.compact(rec))
+
+    def test_from_the_session_files(self):
+        # A step that left no execution file: the same calls, from the session files, which have no init event.
+        root, stamp, _ = stamp_and_tree(self)
+        now = iso(stamp.stat().st_mtime + 60)
+        projects = root / "projects" / "-w-repo"
+        write_jsonl(projects / "S1.jsonl", [{**r, "timestamp": now, "cwd": WS} for r in (
+            assistant(use("o1", "mcp__memory__search", query="q"), use("T1", "Agent", subagent_type="sdet", prompt="p")),
+            user(res("o1"), res("T1")))])
+        write_jsonl(projects / "S1/subagents/agent-a1.jsonl", [{**r, "timestamp": now, "cwd": WS} for r in (
+            assistant(use("s1", "mcp__memory__get_detail", id="1"), use("s2", "mcp__memory__search", query="q")),
+            user(res("s1"), res("s2", error=True)))])
+        (projects / "S1/subagents/agent-a1.meta.json").write_text(json.dumps({"agentType": "sdet", "toolUseId": "T1"}))
+        rec = kr.build(kr.from_sessions([str(root / "projects")], stamp.stat().st_mtime), kr.Knowledge([], WS), WS,
+                       "sessions", SERVICE)
+        self.assertEqual(rec["service"], {"name": "memory", "connected": None})
+        self.assertEqual((rec["orchestrator"]["calls"], rec["orchestrator"]["failed"]), ({"search": 1}, 0))
+        self.assertEqual([(a["type"], a["calls"], a["failed"]) for a in rec["agents"]], [("sdet", {"get_detail": 1}, 1)])
+        self.assertEqual(kr.checked(kr.compact(rec)), rec)
+
+    def test_without_a_service_the_record_is_as_before(self):
+        rec = kr.build(kr.from_execution(service_events()), kr.Knowledge([], WS), WS, "execution")
+        self.assertNotIn("service", rec)
+        self.assertNotIn("calls", rec["orchestrator"])
+        self.assertNotIn("calls", rec["agents"][0])
+
+    def test_connected(self):
+        events = service_events()
+        for servers, want in (([{"name": "memory", "status": "failed"}], False), ([{"name": "docs", "status": "connected"}],
+                                                                                  False)):
+            events[0] = {"type": "system", "subtype": "init", "mcp_servers": servers}
+            rec = kr.build(kr.from_execution(events), kr.Knowledge([], WS), WS, "execution", SERVICE)
+            self.assertIs(rec["service"]["connected"], want, servers)
+        # No init event (the session files have none): unknown.
+        rec = kr.build(kr.from_execution(service_events()[1:]), kr.Knowledge([], WS), WS, "execution", SERVICE)
+        self.assertIsNone(rec["service"]["connected"])
+
+    def test_the_service_from_the_expected_list(self):
+        good = {"name": "memory", "tools": MEMORY_TOOLS, "required": True, "knowledge": True}
+        self.assertEqual(kr.knowledge_service(expected_list(self, [{"name": "docs", "tools": []}, good])), SERVICE)
+        for services in ([], [dict(good, knowledge=False)], [{k: v for k, v in good.items() if k != "knowledge"}],
+                         [good, dict(good, name="other", tools=["mcp__other__x"])], [dict(good, name="Bad`")],
+                         [dict(good, tools=["mcp__elsewhere__search"])], [dict(good, knowledge="true")]):
+            with self.subTest(services=services):
+                self.assertIsNone(kr.knowledge_service(expected_list(self, services)))
+        self.assertIsNone(kr.knowledge_service(""))
+        self.assertIsNone(kr.knowledge_service("/nonexistent/mcp-expected.json"))
+
+    def test_record_run_reads_it(self):
+        root, stamp, _ = stamp_and_tree(self)
+        (root / "exec.json").write_text(json.dumps(service_events()))
+        (root / "snap").mkdir()
+        (root / "snap/files").write_text("")
+        good = {"name": "memory", "tools": MEMORY_TOOLS, "required": True, "knowledge": True}
+        rec = kr.record_run(root / "snap", stamp, WS, [], str(root / "exec.json"), expected_list(self, [good]))
+        self.assertEqual(rec["orchestrator"]["calls"], {"search": 2, "store": 1})
+        self.assertNotIn("service", kr.record_run(root / "snap", stamp, WS, [], str(root / "exec.json")))
+
+    def test_a_long_record_keeps_the_calls(self):
+        events = service_events()
+        for i in range(400):
+            kind = f"agent-{i:03d}-with-a-long-type-name"
+            events += [assistant(use(f"B{i}", "Agent", subagent_type=kind, prompt="p")),
+                       {"type": "system", "subtype": "task_started", "tool_use_id": f"B{i}", "subagent_type": kind,
+                        "prompt": "p", "task_type": "local_agent"}]
+        rec = kr.build(kr.from_execution(events), kr.Knowledge([], WS), WS, "execution", SERVICE)
+        self.assertTrue(rec["truncated"])
+        self.assertEqual(rec["orchestrator"], {"calls": {"search": 2, "store": 1}, "failed": 1})
+        self.assertEqual(rec["service"], {"name": "memory", "connected": True})
+        self.assertEqual(kr.checked(kr.compact(rec)), rec)
+
+    def test_a_service_record_that_doesnt_check(self):
+        for change in ({"service": {"name": "Memory`", "connected": True}}, {"service": {"name": "memory", "connected": 1}},
+                       {"service": "memory"},
+                       {"orchestrator": {"opened": {}, "calls": {"bad tool": 1}, "failed": 0}},
+                       {"orchestrator": {"opened": {}, "calls": {"search": 0}, "failed": 0}},
+                       {"orchestrator": {"opened": {}, "calls": {}, "failed": -1}},
+                       {"orchestrator": {"opened": {}}}):
+            with self.subTest(change=change):
+                with self.assertRaises(kr.Bad):
+                    kr.checked(service_record(**change))
+
+
+def service_record(**kw):
+    rec = {"v": 1, "source": "execution",
+           "agents": [{"type": "sdet", "runs": 2, "map": 0, "named": [], "opened": {}, "calls": {"get_detail": 2},
+                       "failed": 0},
+                      {"type": "code-reviewer", "runs": 1, "map": 0, "named": [], "opened": {}, "calls": {}, "failed": 0}],
+           "orchestrator": {"opened": {}, "calls": {"search": 7, "store": 1}, "failed": 1},
+           "unidentified": {"runs": 0, "opened": {}, "calls": {}, "failed": 0}, "truncated": False,
+           "service": {"name": "memory", "connected": True}}
+    rec.update(kw)
+    return json.dumps(rec)
+
+
+def bare_view(test, agents=("code-reviewer", "sdet")):
+    """A checkout with no knowledge directory and no map: an adapter's install, whose knowledge is in its service."""
+    root, _, _ = stamp_and_tree(test)
+    (root / ".claude/agents").mkdir(parents=True)
+    for a in agents:
+        (root / f".claude/agents/{a}.md").write_text("---\n")
+    return kr.View(root)
+
+
+class ServiceDropdown(unittest.TestCase):
+    def test_only_the_service(self):
+        lines = kr.dropdown(service_record(), bare_view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 2 agents in 3 runs; 10 memory calls, 8 by the "
+                                   "orchestrator</summary>")
+        self.assertTrue(lines[2].startswith("A call to memory counts when its result came back"), lines[2])
+        self.assertIn("the orchestrator may have searched for it before the dispatch", lines[2])
+        self.assertEqual(lines[4:-2], [
+            "- **sdet** (2 runs): memory calls: `get_detail` 2",
+            "- **code-reviewer** (1 run): no memory call",
+            "- **The orchestrator:** memory calls: `search` 7, `store` 1 (1 failed)"])
+        self.assertNotIn("knowledge file", "\n".join(lines))
+        self.assertNotIn("dispatch named", "\n".join(lines))
+
+    def test_beside_the_files(self):
+        # A port that kept its files and map: the file view as before, and the calls after each line.
+        rec = json.loads(record())
+        for part in (*rec["agents"], rec["orchestrator"], rec["unidentified"]):
+            part.update(calls={}, failed=0)
+        rec["orchestrator"]["calls"] = {"search": 3}
+        rec["service"] = {"name": "memory", "connected": True}
+        lines = kr.dropdown(json.dumps(rec), view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 1 of 3 mapped files, by 3 agents in 6 runs; "
+                                   "3 memory calls, 3 by the orchestrator</summary>")
+        self.assertTrue(lines[2].startswith(kr.NOTE + " A call to memory"), lines[2])
+        self.assertIn("- **code-reviewer** (3 runs): opened 1 of 3 mapped files; its dispatch named 2; read the map in "
+                      "1 run; no memory call", lines)
+        self.assertIn("- **The orchestrator:** opened `coding/b.yaml`; memory calls: `search` 3", lines)
+        # Knowledge files but no map: the files still show, unmapped.
+        lines = kr.dropdown(json.dumps(rec), view(self, None))
+        self.assertIn("- **code-reviewer** (3 runs): opened 2 knowledge files; its dispatch named 2; read the map in "
+                      "1 run; no memory call", lines)
+
+    def test_it_didnt_connect(self):
+        lines = kr.dropdown(service_record(service={"name": "memory", "connected": False}), bare_view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 2 agents in 3 runs; memory didn't connect</summary>")
+
+    def test_no_call(self):
+        rec = json.loads(service_record())
+        for part in (*rec["agents"], rec["orchestrator"]):
+            part.update(calls={}, failed=0)
+        self.assertEqual(kr.dropdown(json.dumps(rec), bare_view(self))[0],
+                         "<details><summary>Knowledge opened: 2 agents in 3 runs; 0 memory calls</summary>")
+
+    def test_truncated(self):
+        rec = service_record(agents=[{"type": "sdet", "runs": 4, "calls": {"get_detail": 1}, "failed": 0}],
+                             orchestrator={"calls": {"search": 2}, "failed": 0},
+                             unidentified={"runs": 0, "calls": {}, "failed": 0}, truncated=True)
+        lines = kr.dropdown(rec, bare_view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 1 agent in 4 runs (file lists left out); "
+                                   "3 memory calls, 2 by the orchestrator</summary>")
+        self.assertIn("- **sdet** (4 runs): memory calls: `get_detail` 1", lines)
+        self.assertIn("- **The orchestrator:** memory calls: `search` 2", lines)
+
+    def test_a_stage_without_the_projects_knowledge_service(self):
+        # The project has one (services.json says so), and this run's record holds none of its calls: a stage that
+        # doesn't list it (reproduce, say), or a run older than the count. No zeros of files it never had.
+        v = bare_view(self)
+        (v.root / ".github/factory").mkdir(parents=True)
+        (v.root / ".github/factory/services.json").write_text(json.dumps({"services": [
+            {"name": "memory", "stages": ["plan"], "knowledge": True}, {"name": "memory", "stages": ["implement"],
+                                                                         "knowledge": True}]}))
+        v = kr.View(v.root)
+        self.assertEqual(v.service, "memory")
+        rec = record(agents=[{"type": "code-reviewer", "runs": 3, "map": 0, "named": [], "opened": {}},
+                             {"type": "sdet", "runs": 1, "map": 0, "named": [], "opened": {}}],
+                     orchestrator={"opened": {}}, unidentified={"runs": 1, "opened": {}})
+        lines = kr.dropdown(rec, v)
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 2 agents in 4 runs; 1 more run it couldn't type; "
+                                   "no memory calls recorded</summary>")
+        self.assertTrue(lines[2].startswith("This run's record holds no calls to memory"), lines[2])
+        self.assertEqual(lines[4:-2], ["- **code-reviewer** (3 runs)", "- **sdet** (1 run)",
+                                       "- **Unidentified agents** (1 run)", "- **The orchestrator:** no memory calls recorded"])
+        # A services.json that doesn't read, or names two, is no knowledge service.
+        for text in ("{nope", json.dumps({"services": [{"name": "a", "knowledge": True}, {"name": "b", "knowledge": True}]}),
+                     json.dumps({"services": None}), json.dumps([1])):
+            (v.root / ".github/factory/services.json").write_text(text)
+            self.assertIsNone(kr.View(v.root).service, text)
+
+    def test_a_record_from_before_the_service_still_renders(self):
+        self.assertEqual(kr.dropdown(record(), bare_view(self))[0],
+                         "<details><summary>Knowledge opened: 3 agents in 6 runs; not checked against a map (there is no "
+                         "agent-context-map.yaml)</summary>")
+
+
 class Guard(unittest.TestCase):
     """Where the dropdown goes in the posts the guards write."""
 
@@ -788,11 +1025,17 @@ class Metrics(unittest.TestCase):
         (snap / kr.MAP).write_text(MAP_TEXT)
         (root / "k.json").write_text(record())
         self.assertEqual(run_metrics.knowledge(str(root / "k.json"), str(snap)),
-                         {"agents": 3, "runs": 6, "mapped": 3, "named": 2, "opened": 1})
+                         {"agents": 3, "runs": 6, "mapped": 3, "named": 2, "opened": 1, "service_calls": None,
+                          "service_failed": None})
         # Without the map: the counts it can still give.
         (snap / kr.MAP).unlink()
         self.assertEqual(run_metrics.knowledge(str(root / "k.json"), str(snap)),
-                         {"agents": 3, "runs": 6, "mapped": None, "named": None, "opened": None})
+                         {"agents": 3, "runs": 6, "mapped": None, "named": None, "opened": None, "service_calls": None,
+                          "service_failed": None})
+        # With a knowledge service: every caller's calls, and the failed ones.
+        (root / "s.json").write_text(service_record())
+        self.assertEqual({k: v for k, v in run_metrics.knowledge(str(root / "s.json"), str(snap)).items()
+                          if k.startswith("service")}, {"service_calls": 10, "service_failed": 1})
         self.assertIsNone(run_metrics.knowledge(str(root / "missing.json"), str(snap)))
         self.assertIsNone(run_metrics.knowledge("", str(snap)))
         (root / "none.json").write_text(record(source="none"))

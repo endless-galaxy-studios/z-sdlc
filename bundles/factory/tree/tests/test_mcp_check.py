@@ -493,6 +493,15 @@ class TemplatePlacement(unittest.TestCase):
         self.assertIn("printf '%s %s' \"$scheme\" \"$real\"", run)
         self.assertIn("connected (init event): $connected", run)
         self.assertIn('"$connected" != yes', run)
+        # The entry for both tiers is the knowledge service: the knowledge record, from the frozen copy and the stage's
+        # expected list, must count the calls to it and see it connect.
+        self.assertIn('install -m 644 .github/factory/knowledge_record.py "$CHECKS/"', standin["run"])
+        self.assertIn('knowledge_record.py snapshot . "$CHECKS/knowledge"', standin["run"])
+        self.assertIn('knowledge: true}]}', standin["run"])
+        self.assertIn('MCP_EXPECTED="$CHECKS/mcp-expected-$stage.json"', run)
+        self.assertIn('"$CHECKS/knowledge_record.py" record', run)
+        self.assertIn('.service.name == "standin-both" and .service.connected == true', run)
+        self.assertIn("[[ $knowledge =~ ^[1-9][0-9]*$ ]] || bad=1", run)
 
     def test_a_failed_agent_is_named_beside_the_check(self):
         for workflow, job in self.CASES:

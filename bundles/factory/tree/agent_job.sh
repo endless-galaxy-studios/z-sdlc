@@ -79,7 +79,9 @@
 #   knowledge           which knowledge files the run's agents opened (knowledge_record.py record: from EXEC, or
 #                       from the session files written since the agent's start when the step left no EXEC), as
 #                       $RUNNER_TEMP/knowledge.json and the step output record, for the writer's dropdown and
-#                       the metrics record. Paths and numbers only; it reads nothing in the workspace.
+#                       the metrics record; with the calls to the stage's knowledge service when its expected
+#                       list ($CHECKS/mcp-expected.json, services.py) names one. Paths, tool names and numbers
+#                       only; it reads nothing in the workspace.
 #   lost <who>          an agent step that ended with no result: keep its session log (session_log.sh,
 #                       with OAUTH and GHTOKEN to refuse) and say why, as "the <who> agent ..."
 #   metrics <stage>     the run's metrics record for the improve loop (run_metrics.py, inputs in the
@@ -526,11 +528,15 @@ case "$cmd" in
   knowledge)
     # The runtime's own account of the run, outside the workspace: the execution file, or the session files (a fresh
     # session under HOME's projects directory; a resumed one beside the file it resumed from, in $CHECKS).
-    /usr/local/bin/python3 -I "$here/knowledge_record.py" record "$CHECKS/knowledge" "$RUNNER_TEMP/agent-start" \
+    # With the stage's knowledge service, when services.py's expected list names one (none without the list).
+    MCP_EXPECTED="$CHECKS/mcp-expected.json" \
+      /usr/local/bin/python3 -I "$here/knowledge_record.py" record "$CHECKS/knowledge" "$RUNNER_TEMP/agent-start" \
       "$GITHUB_WORKSPACE" /github/home/.claude/projects "$CHECKS" > "$RUNNER_TEMP/knowledge.json"
     echo "record=$(cat "$RUNNER_TEMP/knowledge.json")" >> "$GITHUB_OUTPUT"
-    jq -r '"Knowledge record (\(.source)): \(.agents | map(.runs) | add // 0) subagent runs of \(.agents | length) types"' \
-      "$RUNNER_TEMP/knowledge.json" >> "$GITHUB_STEP_SUMMARY" || true
+    summary='"Knowledge record (\(.source)): \(.agents | map(.runs) | add // 0) subagent runs of \(.agents | length) types"'
+    summary+=' + (if .service then "; \(.service.name): \([.orchestrator, .unidentified, .agents[]]'
+    summary+=' | map(.calls // {} | [.[]] | add // 0) | add) calls" else "" end)'
+    jq -r "$summary" "$RUNNER_TEMP/knowledge.json" >> "$GITHUB_STEP_SUMMARY" || true
     ;;
 
   lost)

@@ -941,6 +941,26 @@ class Knowledge(AgentJob):
         numbers = json.loads((self.temp / "metrics/metrics.json").read_text())["knowledge"]
         self.assertEqual((numbers["agents"], numbers["runs"]), (1, 1))
 
+    def test_the_knowledge_services_calls_from_the_frozen_expected_list(self):
+        self.assertEqual(self.run_script("freeze").returncode, 0)
+        (self.temp / "agent-start").write_text("")
+        (self.checks / "mcp-expected.json").write_text(json.dumps({"stage": "plan", "services": [
+            {"name": "memory", "tools": ["mcp__memory__search"], "required": True, "knowledge": True}]}))
+        exec_file = self.root / "exec.json"
+        exec_file.write_text(json.dumps([
+            {"type": "system", "subtype": "init", "mcp_servers": [{"name": "memory", "status": "connected"}]},
+            {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_use", "id": "m1", "name": "mcp__memory__search", "input": {"query": "q"}}]}},
+            {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "m1", "content": "text"}]}}]))
+        env = {**self.env, "EXEC": str(exec_file), "GITHUB_WORKSPACE": "/__w/repo/repo"}
+        r = self.run_script("knowledge", script=self.checks / "agent_job.sh", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        record = json.loads((self.temp / "knowledge.json").read_text())
+        self.assertEqual((record["service"], record["orchestrator"]["calls"]),
+                         ({"name": "memory", "connected": True}, {"search": 1}))
+        self.assertEqual(self.lines("summary"), ["Knowledge record (execution): 0 subagent runs of 0 types; memory: 1 calls"])
+
 
 class Services(AgentJob):
     """services runs the stack profile's test-services.sh with the project's database, into its env file."""
