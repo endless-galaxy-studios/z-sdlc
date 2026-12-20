@@ -37,6 +37,135 @@ Each entry contains:
 
 ---
 
+## 2026-12-19: The CI tier's docs name every setting v4 retired, a second organization's runner names, and what the factory's tests need in a job image
+
+**Origin:** a project adding a second organization's CI tier to a shared runner host, on v4.0.2, found three gaps in
+the docs. CD took all three (2026-12-19).
+
+**What changed:**
+1. **`process/factory.md` § After migrating, the move to registered runners:** `host.conf` also drops
+   `CI_IDLE_HOURS` and `CI_MIN_FREE_GB`, which the step left out. A migration never rewrites a project's `host.conf`
+   (it's seeded once), so the step says to replace its CI paragraph with the release's seed's and drop the
+   `RUNNER_INSTANCE` comment's sentence about setup's bootstrap. The project's copy still listed seven settings setup
+   no longer reads, and said a GPU could be named by index, which setup refuses.
+2. **Enablement step 8, a host for several organizations, and the seed's `host.conf`:** a second organization sets
+   `RUNNER_NAME_PREFIX` as well as `RUNNER_INSTANCE`, to `<host>-<instance>` say, before its first setup run, since a
+   registered runner keeps the name it registered with. The default, the short hostname, gave both organizations' CI
+   runners the same names: GitHub allows it across organizations, but the host's journals can't tell them apart.
+3. **Enablement step 10, the CI tier:** what a project's job image needs before the factory's own tests pass in it,
+   found by running them there: Python 3.11 or later (`unittest`'s `enterContext`), PyYAML, jq 1.7 or later (one test
+   dies of SIGPIPE under 1.6), git 2.40 or later (the overlap tests need `merge-tree --merge-base`, and skip on Debian
+   bookworm's 2.39), a user other than root, and git's `safe.directory` naming the workspace and its `.git` when that
+   user doesn't own the checkout.
+
+**Upgrading:** none. A project whose `host.conf` dates from before v4 replaces its CI paragraph as item 1 says. A
+second organization whose runners are registered already keeps their names until they're registered again.
+
+---
+
+## 2026-12-19: A factory service both tiers use is one services.json entry and one secret (the factory imported from the incubator, a98e220..0ecd5bd)
+
+**Origin:** a project whose planning and execution stages both use the same MCP services (its memory store, its
+database) had to list each twice in `services.json`, under one name, and store the same key in two secrets
+(`FACTORY_SVC_n` for planning, `FACTORY_EXEC_SVC_n` for execution). CD (2026-12-19): one entry and one secret,
+unless the tiers need separate keys.
+
+**Why it was two:** services began planning-only (2026-10-10), their secrets in the `factory-planning`
+environment. Execution stages got MCP services a month later (2026-11-05) with their own slots, as repository
+secrets, and one tier per entry, so a planning credential could never land in a job that runs agent-written code.
+No project used one service in both tiers until now. An MCP credential sits in the server's Authorization header,
+out of every stage's sandbox (D2 rule 10), and each stage can call only the entry's tools, so a second entry for the
+same key bought nothing.
+
+**What changed:**
+1. **`process/factory.md`:** D2 rule 9: an execution entry may list planning stages too, one entry and one secret
+   with the same url and tools in every stage it lists; two entries under one name, one per tier, when the tiers need
+   different keys, urls or tools. The execution slots may reach a planning agent step that builds its settings with
+   `services.py`. Rule 10 describes smoke's new stand-in. Enablement step 7 lists `FACTORY_EXEC_SVC_1`..`4` among the
+   repository secrets, which it had left out.
+2. **The factory bundle** (imported from the incubator, a98e220..0ecd5bd):
+   - `services.py`: an entry's stages may span both tiers. Any execution stage makes it an execution entry (attach
+     mcp, a tools list, an execution slot), and its name is taken in each tier it serves.
+   - `factory-plan.yml` (both agent steps) and `factory-revise-doc.yml`: the agent step also holds
+     `FACTORY_EXEC_SVC_1`..`4`. `services.py` masks every slot in every stage's sandbox.
+   - `workflow_policy.py`: the execution slots may reach a planning agent step beside `services.py`, each as its own
+     secret. A planning slot still never reaches a strict-tier job.
+   - `factory-smoke.yml`: `planning-sandbox` holds the execution slots as the planning steps do, and looks for their
+     values. `mcp-services` adds `standin-both` (plan and implement, one execution slot): both probes call it, and the
+     verdict checks its credential arrived from each stage and was a placeholder in each stage's Bash.
+   - Tests: `test_services.py` (`BothTiers`), `test_planning_probe.py`, `test_mcp_check.py`, `test_plan_workflow.py`.
+
+**Upgrading:** none required. A project with one entry per tier for the same key can fold them into one entry in an
+execution slot and delete the planning secret.
+
+**Live runs,** in the incubator:
+- **Smoke:** `factory-smoke` run 50532716448 on main (9cf17ad), dispatched with `mcp_probe`, passed every job.
+  `standin-both`'s credential arrived from the planning probe and from the execution probe, and each stage's Bash saw
+  a placeholder. Its `planning-sandbox` job, re-run (attempt 2) with a value in `FACTORY_EXEC_SVC_3`, passed: the
+  probe looked for that value from the planning sandbox and found none.
+- **Real stages:** a trial entry for every planning and execution stage, in `FACTORY_EXEC_SVC_3` (a throwaway value),
+  pointing at the echo service, merged to main (PR 396) and reverted after (PR 400). `factory-plan` run 50533779457
+  (issue 397), `factory-revise-doc` run 50535555182 (a change request on plan PR 399) and `factory-implement` run
+  50533782521 (issue 398) each wired it ("services for plan: trial-both", "services for implement: trial-both") and
+  passed "Check the MCP services connected", which fails a required service that didn't connect or lacks a tool. The
+  implement agent then declined the issue as untriaged, after the check.
+- **Not run live:** the refusals (an entry for both tiers in a planning slot, without a tools list, as an env
+  service, or under a name another entry has in either tier): unit tests only, as for the per-tier names.
+
+---
+
+## 2026-12-19: The broker's runbook says what baseline walks, which token it needs, how to leave a prompt and when the drift check turns green; factory.md says who merges main into a factory PR after a workflow change
+
+**Origin:** a project enabling the `factory-broker` bundle found six gaps while running its runbook, and a second
+project's conflict resolver stopped on a factory PR after a migration changed its CI workflow. CD took all seven
+(2026-12-19).
+
+**What changed:**
+1. **`process/factory-broker.md`, step 8:** a plain `baseline` walks no history: it records the host's state with the
+   release head where the record, or `release_head_start`, has it. `--advance-release-head` is what checks every
+   commit from there to the branch's tip and asks for an `accept <sha>` for each one no reviewed PR merged. The step
+   said the reverse, so a branch with about 40 commits from before release PRs would have needed 40 accepts.
+2. **Step 4, `release_head_start`:** on a branch with history CD reviewed another way (releases cut before release
+   PRs, tag merges, old hotfixes), it's the last such commit, not the branch's first.
+3. **Step 8, the token:** `--advance-release-head` asks for a fine-grained token with **Contents** and **Pull
+   requests** read-only, since it looks up each commit's PRs (`commits/<sha>/pulls`). Contents alone was refused with
+   a 403.
+4. **§ How it works, signals:** the broker ignores SIGINT, so a Ctrl-C can't stop a step halfway. A command waiting
+   at a prompt holds the broker's lock, so no gate runs until it ends: Enter cancels it at any prompt, and SIGTERM
+   ends it from another terminal. A baseline left at its token prompt had held the lock for about 4 hours.
+5. **Step 4, the catalog in `CLAUDE.md`:** a line in the project's `CLAUDE.md` names
+   `.github/factory/production/ops.json`. `sdlc-plan` and `sdlc-lite-plan` give a plan's gates `gate-ops` blocks
+   only when `CLAUDE.md` names a catalog (`process/production-gates.md` § Operations Catalog), and no step wrote it.
+6. **Step 8, the drift check:** until the first baseline, the daily drift unit fails every run with `drift: no
+   recorded state`, as it should. The step's check now starts the unit once after the baseline
+   (`systemctl start factory-op-drift`), which passes and clears the failed unit, where running `drift-check` by
+   hand had left the unit red until the next day's run.
+7. **Step 10, release gates on:** a test of the project's own that expects `release_gates` false (its host module's)
+   changes in the same PR. The project's had pinned it.
+8. **`process/factory.md` § After migrating:** a migration that changes a workflow (the release's templates, or the
+   project's own `ci.yml` in the same PR) leaves each factory PR that then conflicts with the default branch for CD
+   to merge by hand, or close: the resolver stops on a workflow the default branch changed, since the App has no
+   workflows permission.
+
+The broker's own prompts are unchanged: `factory_op.py` is in the operations digest, so even a wording change makes
+every broker host re-run setup before its next gate. They can name the token's permissions and Enter's cancel with
+the next change to the broker's code.
+
+**The runbook end to end, live,** in that project (2026-12-19), steps 1 to 10:
+- **Step 9:** an issue went through triage to a plan with one read-only gate (`health`), which CD merged. Execution
+  stopped at the gate; CD approved its run in `factory-production` (50536988398), and the broker ran `health`. The
+  ledger's finish record, the request's digest and the factory's receipt on the issue agreed, and execution went on to
+  record the gate's values in its result.
+- **Step 10:** `release_gates` true, setup re-run, `check` passed, and the plan guard accepted a `**Release:**` gate
+  against the default branch's catalog.
+- **The first release under the broker:** a release PR into the release branch, then a host change that removed a
+  service the catalog doesn't list. `check-hosts` passed and the drift check printed `drift: ok`, with no accept and
+  no new baseline.
+
+**Upgrading:** none. A project that installed the broker bundle names its catalog in `CLAUDE.md` if it doesn't yet.
+
+---
+
 ## 2026-12-18: The factory's Context7 key is required (the factory imported from the incubator, b9a2fca..a98e220)
 
 **Origin:** the incubator's smoke, then two projects' (each on v4.0.2), failed when Context7's keyless monthly quota ran

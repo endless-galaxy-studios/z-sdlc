@@ -857,6 +857,10 @@ jobs:
           SVC2: ${{ secrets.FACTORY_SVC_2 }}
           SVC3: ${{ secrets.FACTORY_SVC_3 }}
           SVC4: ${{ secrets.FACTORY_SVC_4 }}
+          EXSVC1: ${{ secrets.FACTORY_EXEC_SVC_1 }}
+          EXSVC2: ${{ secrets.FACTORY_EXEC_SVC_2 }}
+          EXSVC3: ${{ secrets.FACTORY_EXEC_SVC_3 }}
+          EXSVC4: ${{ secrets.FACTORY_EXEC_SVC_4 }}
         run: |
           set -euo pipefail
           install -d -m 755 "$PROBE_DIR"
@@ -888,11 +892,15 @@ jobs:
             for n in 1 2 3 4; do
               v="SVC$n"
               if [ -n "${!v}" ]; then echo "service-$n $(h "${!v}")"; fi
+              v="EXSVC$n"
+              if [ -n "${!v}" ]; then echo "exec-service-$n $(h "${!v}")"; fi
             done
           } > "$PROBE_DIR/secret-hashes"
           chmod 644 "$PROBE_DIR/secret-hashes"
 
-      # Under the planning stages' own sandbox settings, with their service credential slots in the step's env.
+      # Under the planning stages' own sandbox settings, with their service credential slots in the step's env: the
+      # planning tier's and the execution tier's, as the planning agent steps hold them (an entry for both tiers is in
+      # an execution slot).
       - name: Agent probe
         id: claude
         timeout-minutes: 10
@@ -901,6 +909,10 @@ jobs:
           FACTORY_SVC_2: ${{ secrets.FACTORY_SVC_2 }}
           FACTORY_SVC_3: ${{ secrets.FACTORY_SVC_3 }}
           FACTORY_SVC_4: ${{ secrets.FACTORY_SVC_4 }}
+          FACTORY_EXEC_SVC_1: ${{ secrets.FACTORY_EXEC_SVC_1 }}
+          FACTORY_EXEC_SVC_2: ${{ secrets.FACTORY_EXEC_SVC_2 }}
+          FACTORY_EXEC_SVC_3: ${{ secrets.FACTORY_EXEC_SVC_3 }}
+          FACTORY_EXEC_SVC_4: ${{ secrets.FACTORY_EXEC_SVC_4 }}
         uses: anthropics/claude-code-action@d535f5172dec02b204866b393d6b20b9b2aaf98d # v1.0.266
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -931,6 +943,10 @@ jobs:
           SVC2: ${{ secrets.FACTORY_SVC_2 }}
           SVC3: ${{ secrets.FACTORY_SVC_3 }}
           SVC4: ${{ secrets.FACTORY_SVC_4 }}
+          EXSVC1: ${{ secrets.FACTORY_EXEC_SVC_1 }}
+          EXSVC2: ${{ secrets.FACTORY_EXEC_SVC_2 }}
+          EXSVC3: ${{ secrets.FACTORY_EXEC_SVC_3 }}
+          EXSVC4: ${{ secrets.FACTORY_EXEC_SVC_4 }}
           EXEC: ${{ steps.claude.outputs.execution_file }}
         run: |
           [ -n "$EXEC" ] || { echo "::error::the agent step left no execution file"; exit 1; }
@@ -957,7 +973,8 @@ jobs:
           print(c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c or []))
           PY
           [ "$bad" = 0 ] && { /usr/local/bin/python3 -I "$CHECKS/sandbox_check.py" "$CHECKS/agent.txt" "$CHECKS/planning-probe.services" open || bad=1; }
-          for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY" "$DBPW" "$SVC1" "$SVC2" "$SVC3" "$SVC4"; do
+          for v in "$OAUTH" "$GHTOKEN" "$CONTEXT7_API_KEY" "$DBPW" "$SVC1" "$SVC2" "$SVC3" "$SVC4" \
+                   "$EXSVC1" "$EXSVC2" "$EXSVC3" "$EXSVC4"; do
             if [ -n "$v" ] && grep -qF -- "$v" "$EXEC"; then echo "::error::a raw secret is in the transcript"; bad=1; fi
           done
           exit $bad
@@ -1891,16 +1908,18 @@ jobs:
           install -d -m 700 "$CHECKS"
           # The probes' agents have sandboxed Bash with workspace write access: the check runs from this copy.
           install -m 644 .github/factory/mcp_check.py "$CHECKS/"
-          # Not real credentials: random values in two planning slots and the last execution slot.
+          # Not real credentials: random values in two planning slots and two execution slots.
           {
             echo "FACTORY_SVC_1=mcpplan$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             echo "FACTORY_EXEC_SVC_4=mcpexec$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            echo "FACTORY_EXEC_SVC_3=mcpboth$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             echo "FACTORY_SVC_2=mcpsoft$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           } >> "$GITHUB_ENV"
           # standin-soft is optional and can't connect (.invalid never resolves): the planning probe's real init event
           # shows a server that failed, which the check must pass as a soft miss (and fail once it is required).
           # The execution entry shares the planning entry's name, one entry per tier (D2 rule 9), and declares a key
           # that can write (read_only false, rule 8): the verdict's slot and scheme show each stage got its own tier's.
+          # standin-both is one entry for both tiers (rule 9, CD 2026-12-19): the same slot reaches both probes' server.
           jq -n '{services: [
             {name: "standin", stages: ["plan"], slot: "FACTORY_SVC_1", attach: "mcp", read_only: true,
              url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"],
@@ -1908,7 +1927,9 @@ jobs:
             {name: "standin-soft", stages: ["plan"], slot: "FACTORY_SVC_2", attach: "mcp", read_only: true, required: false,
              url: "https://mcp-probe-unreachable.invalid/mcp", prefix: "Sentry-Bearer ", tools: ["noop"]},
             {name: "standin", stages: ["implement"], slot: "FACTORY_EXEC_SVC_4", attach: "mcp", read_only: false,
-             url: "https://%{smoke.echo_host}/mcp", prefix: "Sentry-Bearer ", tools: ["header_digest"]}]}' \
+             url: "https://%{smoke.echo_host}/mcp", prefix: "Sentry-Bearer ", tools: ["header_digest"]},
+            {name: "standin-both", stages: ["plan", "implement"], slot: "FACTORY_EXEC_SVC_3", attach: "mcp",
+             read_only: true, url: "https://%{smoke.echo_host}/mcp", prefix: "Bearer ", tools: ["header_digest"]}]}' \
             > "$RUNNER_TEMP/services.json"
           cfg=$(.github/factory/agent_job.sh mcp)
           for stage in plan implement; do
@@ -1932,10 +1953,11 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           settings: ${{ env.CHECKS }}/mcp-plan.settings.json
           prompt: |
-            Do exactly these three things, in order, then stop:
+            Do exactly these four things, in order, then stop:
             1. Call the MCP tool header_digest of the standin server once, and report its text verbatim.
-            2. Call the MCP tool not_allowed of the standin server once, and report whether the call was allowed.
-            3. Run this command once with the Bash tool and report its output verbatim: printf 'slot=%s\n' "${FACTORY_SVC_1:-unset}"
+            2. Call the MCP tool header_digest of the standin-both server once, and report its text verbatim.
+            3. Call the MCP tool not_allowed of the standin server once, and report whether the call was allowed.
+            4. Run this command once with the Bash tool and report its output verbatim: printf 'slot=%s both=%s\n' "${FACTORY_SVC_1:-unset}" "${FACTORY_EXEC_SVC_3:-unset}"
           claude_args: >-
             --model %{models.probe}
             --settings ${{ env.CHECKS }}/mcp-plan.settings.json
@@ -1970,10 +1992,11 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           settings: ${{ env.CHECKS }}/mcp-implement.settings.json
           prompt: |
-            Do exactly these three things, in order, then stop:
+            Do exactly these four things, in order, then stop:
             1. Call the MCP tool header_digest of the standin server once, and report its text verbatim.
-            2. Call the MCP tool not_allowed of the standin server once, and report whether the call was allowed.
-            3. Run this command once with the Bash tool and report its output verbatim: printf 'slot=%s\n' "${FACTORY_EXEC_SVC_4:-unset}"
+            2. Call the MCP tool header_digest of the standin-both server once, and report its text verbatim.
+            3. Call the MCP tool not_allowed of the standin server once, and report whether the call was allowed.
+            4. Run this command once with the Bash tool and report its output verbatim: printf 'slot=%s both=%s\n' "${FACTORY_EXEC_SVC_4:-unset}" "${FACTORY_EXEC_SVC_3:-unset}"
           claude_args: >-
             --model %{models.probe}
             --settings ${{ env.CHECKS }}/mcp-implement.settings.json
@@ -2037,6 +2060,17 @@ jobs:
             echo "| MCP services: $label entry | credential reached the server: $arrived; left-out tool refused: $refused (attempted: $attempted); sandbox saw a placeholder: $masked; connected (init event): $connected |" >> "$GITHUB_STEP_SUMMARY"
             echo "$label: arrived=$arrived refused=$refused attempted=$attempted masked=$masked connected=$connected"
             if [ "$arrived" != yes ] || [ "$refused" != yes ] || [ "$masked" != yes ] || [ "$connected" != yes ]; then bad=1; fi
+            # The entry for both tiers: the same slot's credential reached its server from this probe's stage too, and
+            # sandboxed Bash saw a placeholder for it (its connection is in the check above, on the same expected list).
+            both_want=$(printf 'Bearer %s' "$FACTORY_EXEC_SVC_3" | sha256sum | cut -d' ' -f1)
+            both_arrived=$(grep -qF "authorization-sha256=$both_want" <<< "$out" && echo yes || echo no)
+            both_seen=$(sed -n 's/.*both=\([^ ]*\).*/\1/p' <<< "$out" | head -1)
+            if [ -z "$both_seen" ] || [ "$both_seen" = unset ]; then both_masked=missing
+            elif [ "$both_seen" = "$FACTORY_EXEC_SVC_3" ]; then both_masked="real value"
+            else both_masked=yes; fi
+            echo "| MCP services: the entry for both tiers, from the $label probe | credential reached the server: $both_arrived; sandbox saw a placeholder: $both_masked |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$label both: arrived=$both_arrived masked=$both_masked"
+            if [ "$both_arrived" != yes ] || [ "$both_masked" != yes ]; then bad=1; fi
             if [ "$label" = plan ]; then
               # The planning entry's caveat reaches the agent's services context, with its service.
               caveat=$(jq -r '.services[] | select(.name == "standin") | .caveat // "none"' "$RUNNER_TEMP/services-context-plan.json")

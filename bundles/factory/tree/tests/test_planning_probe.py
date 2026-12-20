@@ -41,7 +41,7 @@ class PlanningProbe(unittest.TestCase):
         self.assertIn("python3 -I .github/factory/services.py .github/factory/services.json plan", run)
         agent = next(s for s in self.probe["steps"] if str(s.get("uses", "")).startswith(policy.ACTION))
         self.assertIn("planning-sandbox.settings.json", agent["with"]["settings"])
-        self.assertEqual(set(agent["env"]), policy.SERVICE_SLOTS)
+        self.assertEqual(set(agent["env"]), policy.SERVICE_SLOTS | policy.EXEC_SERVICE_SLOTS)
 
     def test_no_other_smoke_job_may_use_the_planning_tier(self):
         failures = self.failures("bash-sandbox-on-planning", self.probe)
@@ -83,9 +83,10 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(HAS_YAML, "needs PyYAML")
 class ServiceSlotTiers(unittest.TestCase):
-    """Each tier's service credentials stay in their tier: FACTORY_SVC_n (planning) only in planning agent
-    jobs, FACTORY_EXEC_SVC_n (execution) only in implement and revise agent jobs, and either only where the
-    job builds its settings with services.py, which masks every slot (process/factory.md, D2 rule 9, D3)."""
+    """A planning credential stays in its tier: FACTORY_SVC_n only in planning agent jobs. FACTORY_EXEC_SVC_n is in
+    implement, revise and the planning agent jobs, since an entry with an execution stage may serve the planning
+    stages too (CD, 2026-12-19). Either only where the job builds its settings with services.py, which masks every
+    slot (process/factory.md, D2 rule 9, D3)."""
 
     def setUp(self):
         self.assertEqual(policy.configure(FACTORY), [])
@@ -110,11 +111,11 @@ class ServiceSlotTiers(unittest.TestCase):
     EXECUTION = ("factory-implement.yml", "factory-revise.yml")
 
     def agent_env_problems(self, workflow, agent, bare=False):
-        """The agent step's env, exactly: its tier's slots (the execution workflows, implement and revise, hold
-        FACTORY_EXEC_SVC_1..4; the planning workflows, plan and revise-doc, FACTORY_SVC_1..4), and
+        """The agent step's env, exactly: its slots (the execution workflows, implement and revise, hold
+        FACTORY_EXEC_SVC_1..4; the planning workflows, plan and revise-doc, FACTORY_SVC_1..4 and FACTORY_EXEC_SVC_1..4), and
         MCP_DISCOVERY_CACHE, as the string "0", in all four (an unlisted key would carry any value, a token
         included, past the guards). `bare` is the planning brief rewrite: no slot, nothing judges it, no env at all."""
-        want = policy.EXEC_SERVICE_SLOTS if workflow in self.EXECUTION else policy.SERVICE_SLOTS
+        want = policy.EXEC_SERVICE_SLOTS if workflow in self.EXECUTION else policy.SERVICE_SLOTS | policy.EXEC_SERVICE_SLOTS
         env = dict(agent.get("env") or {})
         problems = []
         if bare:
@@ -165,7 +166,7 @@ class ServiceSlotTiers(unittest.TestCase):
         self.assertEqual(policy.EXEC_SERVICE_SLOTS, set(services.EXEC_SLOTS))
         self.assertEqual(policy.SERVICE_SLOTS, set(services.SLOTS))
         self.assertEqual(len(policy.EXEC_SERVICE_SLOTS), 4)
-        for workflow in self.EXECUTION:
+        for workflow in self.flows:
             _, agent = self.agent_job(workflow)
             step = next(s for s in agent["steps"] if str(s.get("uses", "")).startswith(policy.ACTION))
             slots = {k: v for k, v in step["env"].items() if k.startswith("FACTORY_EXEC_SVC_")}
@@ -209,10 +210,17 @@ class ServiceSlotTiers(unittest.TestCase):
         moved = self.with_agent_env(job, {"FACTORY_SVC_1": "${{ secrets.FACTORY_SVC_1 }}"})
         self.assertIn(f"{name}: Implement env FACTORY_SVC_1 reaches the agent", self.failures("factory-implement.yml", name, moved))
 
-    def test_an_execution_slot_never_reaches_a_planning_job(self):
+    def test_an_execution_slot_reaches_a_planning_job_only_as_its_own_secret_beside_services_py(self):
+        # An entry for both tiers is in an execution slot, so the planning agent steps hold them too (CD, 2026-12-19).
         name, job = self.agent_job("factory-plan.yml")
-        moved = self.with_agent_env(job, {"FACTORY_EXEC_SVC_1": "${{ secrets.FACTORY_EXEC_SVC_1 }}"})
-        self.assertTrue(any("FACTORY_EXEC_SVC_1 reaches the agent" in f for f in self.failures("factory-plan.yml", name, moved)))
+        self.assertEqual(self.failures("factory-plan.yml", name, job), [])
+        swapped = self.with_agent_env(job, {"FACTORY_EXEC_SVC_1": "${{ secrets.FACTORY_EXEC_SVC_2 }}"})
+        self.assertTrue(any("FACTORY_EXEC_SVC_1 reaches the agent" in f
+                            for f in self.failures("factory-plan.yml", name, swapped)))
+        unbuilt = dict(job, steps=[dict(s, run=str(s["run"]).replace("python3 -I .github/factory/services.py", "true"))
+                                   if "services.py" in str(s.get("run", "")) else s for s in job["steps"]])
+        self.assertTrue(any("FACTORY_EXEC_SVC_1 reaches the agent" in f
+                            for f in self.failures("factory-plan.yml", name, unbuilt)))
 
     def test_an_execution_slot_needs_services_py(self):
         name, job = self.agent_job("factory-implement.yml")

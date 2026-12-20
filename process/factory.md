@@ -182,8 +182,8 @@ Agent jobs run on self-hosted runners, and a runner host may also run production
 8. **A service key that can write is the project's to accept, entry by entry** (CD, 2026-12-18: a project uses the key it has, even one that can write; before, only a key read-only at its source was supported). Every `services.json` entry declares `read_only`: `true` is CD's attestation that the key is read-only at its source (rule 9), and `false` says it can write. `services.py` refuses an entry that leaves it out or gives anything else, so each entry says what its key can do where CD reviews the list. A key that can write serves only an MCP entry with a `tools` list, and `services.py` refuses it on an env service or an entry without one: the agent can call only the listed tools, and the key stays in the server's Authorization header, out of the sandbox (rule 10). A database is still read through a read-only login (D3 rule 3), whatever its entry says.
 9. **The execution stages may use MCP services from the reviewed list** (CD, 2026-11-05; planning-only before, CD 2026-10-10). An entry in `services.json` for implement, execute or revise:
    - is an MCP server (`attach: mcp`), never an env service: Bash runs agent-written code;
-   - lists its stages from one tier only, so a planning credential never reaches a strict-tier job. Its name is unique within its tier, not across the file (CD, 2026-12-18): a project's agents are granted a server's tools by name (`mcp__<name>__*`), so the same server can have a planning entry and an execution entry under one name, each with its own slot, url and tools, and each stage gets only its own tier's;
-   - has its own slot, `FACTORY_EXEC_SVC_1` to `_4` (repository secrets), and the workflow policy refuses any of them outside an implement or revise agent step that builds its settings with `services.py`;
+   - may list planning stages too (CD, 2026-12-19; one tier per entry before): **a service both tiers use is one entry and one secret**, with the same url and tools in every stage it lists. Its credential sits in the server's Authorization header, out of every stage's sandbox (rule 10), and each stage can call only the entry's tools, so a second entry for the same key bought nothing. When the tiers need different keys, urls or tools, the same server instead has a planning entry and an execution entry under one name (CD, 2026-12-18): a name is unique within each tier an entry serves, since a project's agents are granted a server's tools by name (`mcp__<name>__*`), and a stage gets only the entries that list it;
+   - has its own slot, `FACTORY_EXEC_SVC_1` to `_4` (repository secrets, which every job can reference; a planning slot never reaches a strict-tier job), and the workflow policy refuses any of them outside an implement, revise or planning agent step that builds its settings with `services.py`, which masks every slot in every stage's sandbox;
    - names the tools the agent may call (`tools`). `services.py` allows exactly those in the stage's sandbox settings, and auto mode can't prompt for others. The agent steps also load the project's own `.claude/settings.json`, so `services.py` stops the stage when its `permissions.allow` lets a listed server do more: the whole server, a wildcard, or a tool the entry's list leaves out;
    - may set `required: false` (below);
    - declares `read_only` (rule 8). `true` is CD's attestation that the credential itself is read-only at its source: the key can't write on the server, a database login has only `SELECT` (D3 rule 3), and a service's own read-only mode or a tools list isn't enough. A key that can write says `false`.
@@ -192,7 +192,7 @@ Agent jobs run on self-hosted runners, and a runner host may also run production
 
    **A stage fails when one of its MCP services doesn't connect** (CD, 2026-12-06: implement and revise, then the planning stages too). Claude Code has no setting that makes a failed connection fatal, and no hook sees it, so the job checks afterwards: `services.py` writes the stage's expected list (`mcp-expected-<stage>.json`) into the frozen checks before the agent starts, and `mcp_check.py` reads the run's init event against it after the agent step. A service missing from the event, not `connected`, or without a tool its entry names fails the stage, and nothing is packaged or published: a missing or unreadable record is a failure, never a pass. Every agent step sets `MCP_DISCOVERY_CACHE=0`, since with the cache on a healthy remote server shows `pending` at init and connects on its first call; a slow server needs a longer `MCP_TIMEOUT`, never a looser check. A server that drops after startup isn't caught. `workflow_policy.py` holds every agent job that builds settings with `services.py` to this shape (the list on the `services.py` call, the cache off, one `mcp` check step after the last agent step, and the package step gated on it), and the stages with no project services (reproduce, triage, improve, the reply handler) have no check. A planning run whose check didn't pass keeps no session (D3 rule 4), so it can't be resumed: CD's reply starts it over.
    - **`required: false`** (an MCP entry only; default true) makes an outage soft: a service missing from the init event, a known status other than `connected`, or a missing tool no longer fails the run, and the factory's own code, never the agent, says on the PR (or the stop comment) which services were missing (`implement_guard.py soft-notice`). A broken setup still fails: an entry Claude Code's config validation rejected, a service listed twice, or a status nobody recognizes. A resumed plan reports the misses of its earlier part too (`resume_state.py soft-save`, `soft-union`); a continued execution's notice covers its own segment. A project marks a third party's server optional when an outage or a renamed tool shouldn't stop its runs (a project's error tracker, say), and keeps its own data services required.
-10. **An MCP service's credential goes in its Authorization header only.** Node's `fetch` drops `Authorization` on a redirect to another origin but forwards any other header (tested on Node 22, 2026-11-05). The MCP SDK's HTTP client is built on `fetch`, so the same is expected of Claude Code's client: an inference, not an observation, since the stand-in below never redirects. So `services.py` refuses any other header, and the credential reaches no URL but the configured one, which only a code-owned `services.json` and `--strict-mcp-config` set. `factory-smoke`'s `mcp-services` job proves each tier end to end against a stand-in MCP server on the echo host: the credential arrives (the server answers with its digest), sandboxed Bash sees a placeholder, and a tool the entry leaves out is refused. It runs when `services.json` lists an MCP service, or when dispatched with `mcp_probe`. The execution entry uses the last slot, `FACTORY_EXEC_SVC_4`, and Sentry's hyphenated scheme, under the planning entry's name and with `read_only: false` (rule 8), so the credential each probe's server receives shows that its stage got its own tier's entry (rule 9). The planning probe wires an optional stand-in that can't connect (`.invalid` never resolves): `mcp_check.py` must pass it as a soft miss and fail the same run's required entries if they didn't connect (rule 9). Its summary also says whether each agent tried the left-out tool, since a refusal proves the list only when the agent tried. Its first run (2026-11-05, in a third project) observed the execution entry end to end: the credential arrived, sandboxed Bash saw a placeholder, and the agent tried the left-out tool and was refused under auto mode. The planning entry's verdict that run read the execution probe's transcript (claude-code-action writes every run's output to one path), so the job now keeps a copy of the first probe's transcript. The next run (v2.3.2, the same day) observed the planning entry end to end as well.
+10. **An MCP service's credential goes in its Authorization header only.** Node's `fetch` drops `Authorization` on a redirect to another origin but forwards any other header (tested on Node 22, 2026-11-05). The MCP SDK's HTTP client is built on `fetch`, so the same is expected of Claude Code's client: an inference, not an observation, since the stand-in below never redirects. So `services.py` refuses any other header, and the credential reaches no URL but the configured one, which only a code-owned `services.json` and `--strict-mcp-config` set. `factory-smoke`'s `mcp-services` job proves each tier end to end against a stand-in MCP server on the echo host: the credential arrives (the server answers with its digest), sandboxed Bash sees a placeholder, and a tool the entry leaves out is refused. It runs when `services.json` lists an MCP service, or when dispatched with `mcp_probe`. The execution entry uses the last slot, `FACTORY_EXEC_SVC_4`, and Sentry's hyphenated scheme, under the planning entry's name and with `read_only: false` (rule 8), so the credential each probe's server receives shows that its stage got its own tier's entry (rule 9). The planning probe wires an optional stand-in that can't connect (`.invalid` never resolves): `mcp_check.py` must pass it as a soft miss and fail the same run's required entries if they didn't connect (rule 9). Its summary also says whether each agent tried the left-out tool, since a refusal proves the list only when the agent tried. A third entry, `standin-both`, lists `plan` and `implement` in one execution slot (`FACTORY_EXEC_SVC_3`): both probes call it, and the verdict checks that its credential arrived from each stage and that each stage's sandboxed Bash saw a placeholder for it. Its first run (2026-11-05, in a third project) observed the execution entry end to end: the credential arrived, sandboxed Bash saw a placeholder, and the agent tried the left-out tool and was refused under auto mode. The planning entry's verdict that run read the execution probe's transcript (claude-code-action writes every run's output to one path), so the job now keeps a copy of the first probe's transcript. The next run (v2.3.2, the same day) observed the planning entry end to end as well.
 
 ### Forbids
 
@@ -1307,7 +1307,8 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
 7. **Secrets.** In `factory-writer`: secret `FACTORY_APP_PRIVATE_KEY` and variable
    `FACTORY_APP_CLIENT_ID` (the commands `create_app.py` printed; then delete the key file). In
    `factory-planning`: `FACTORY_DB_READER_PASSWORD` with a planning database, and `FACTORY_SVC_1`..`4`
-   for services. Repository secrets: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`; never an
+   for planning services. Repository secrets: `FACTORY_EXEC_SVC_1`..`4` for a service an execution stage
+   uses (both tiers' included, D2 rule 9), `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`; never an
    organization secret), `CONTEXT7_API_KEY` (a key from Context7's dashboard), and the one
    `fixtures.secret` names, if any (read-only; only the fixtures job references it). **The Context7 key
    is required** (CD, 2026-12-18; optional before): every stage uses Context7, and without a key a
@@ -1333,7 +1334,10 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
    project's planning database exception. One host serves the whole
    organization, and can serve other organizations too: each one after the first sets `RUNNER_INSTANCE`
    in its `host.conf` and gets its own users, firewall tables and services, isolated from the others'
-   as from the host. Setup refuses runners registered to another organization, and a planning database
+   as from the host. It sets `RUNNER_NAME_PREFIX` too, to `<host>-<instance>` say, before its first setup
+   run (a registered runner keeps the name it registered with): the default, the short hostname, gives its
+   runners the first organization's runner names, which GitHub allows across organizations but which make
+   the host's journals hard to tell apart. Setup refuses runners registered to another organization, and a planning database
    port is only ever the organization's own. Each tier has one designated repository, recorded in
    `/etc/factory-runner/tiers/<unit>`: setup refuses a run for another repository, whose `host.conf`
    would re-cap or re-label a tier it doesn't own. The record is made only when the operator names
@@ -1605,6 +1609,14 @@ needs an organization owner's `gh` login (`admin:org`) for the runner groups and
       - `persist-credentials: false`, and no secret or job token.
 
       The policy holds every job on the label to all of that.
+    - **The factory's own tests on the tier.** A project that moves the factory checks job (the
+      `unittest discover` run above) onto the tier runs them in its own job image, which then needs
+      what GitHub's hosted runners already have: Python 3.11 or later, PyYAML, jq 1.7 or later (one
+      test dies of SIGPIPE under 1.6) and git 2.40 or later (with an older git, the open-work overlap
+      tests skip). Run them as a user other than root, since the host setup tests fail as root. When
+      that user doesn't own the checkout, git's `safe.directory` names both `$GITHUB_WORKSPACE` and
+      `$GITHUB_WORKSPACE/.git`: a test clones the workspace with `--no-local`, which checks the `.git`
+      path on its own.
     - **Capacity.** Each job's caps are its container's options, in the project's workflow: the one
       place they're set, and reviewed there. Give `--memory-swap` equal to `--memory`, so a job past
       its cap is OOM-killed rather than slowed. The slice caps the runner user's jobs together:
@@ -1775,6 +1787,11 @@ project's previous version with the release's.
   step.
 - **Action pins:** the templates' action pins changed → run `factory-smoke` once the migration's PR merges
   (D2 rule 5).
+- **Open factory PRs, when the migration changes a workflow:** the release's templates, or the project's
+  own CI (`ci.yml`) in the same PR, change a file under `.github/workflows/` → a factory PR that conflicts with
+  the default branch after the merge can't be resolved by the factory: its resolver stops on a workflow the
+  default branch changed since the PR left it, since the App has no workflows permission (§ Resolving
+  conflicts). CD merges the default branch into each such PR by hand, or closes it.
 - **The Context7 key:** `agent_job.sh` stops a stage that has no `CONTEXT7_API_KEY` (required since
   2026-12-18, Enablement step 7) → the project has none (`bootstrap.py` reports it missing) → set the
   repository secret before the migration's PR merges, or every stage stops at its first step.
@@ -1794,8 +1811,11 @@ project's previous version with the release's.
      `host.conf`'s `CI_JOB_*` gave it: `--memory-swap` equal to `--memory`, and on a GPU host
      `--device nvidia.com/gpu=all`. The workflow policy refuses the PR without them.
   2. *In the same PR:* the project's Dockerfile takes the GPU's user-space libraries, which setup used to layer
-     on the image. `host.conf` drops `CI_APP_CLIENT_ID` and the `CI_JOB_*` settings except `CI_JOB_GPUS`, which
-     now takes only the host's GPU UUIDs, and only with `CI_RUNNERS=1`. The factory checks job's
+     on the image. `host.conf` drops `CI_APP_CLIENT_ID`, `CI_IDLE_HOURS`, `CI_MIN_FREE_GB` and the `CI_JOB_*`
+     settings except `CI_JOB_GPUS`, which now takes only the host's GPU UUIDs, and only with `CI_RUNNERS=1`. Setup
+     no longer reads them, and a migration never rewrites the project's `host.conf` (it's seeded once): replace its
+     CI paragraph with the release's seed's, whose comments describe what setup reads now, and drop the
+     `RUNNER_INSTANCE` comment's sentence about setup's bootstrap, which v4 doesn't have. The factory checks job's
      `FACTORY_DOCKER_SMOKE` goes: the launcher's Docker test was its only reader.
   3. *After the merge,* once the image workflow's run has passed and no job runs on the tier: a registration
      token in a fresh clone's `.github/factory/host/reg-token`, then `sudo TIER=ci bash

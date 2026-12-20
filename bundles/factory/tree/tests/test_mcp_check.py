@@ -973,8 +973,13 @@ class SmokeSoftProbe(unittest.TestCase):
             path.write_text(out.stdout)
             loaded = services.load(path)
         expected = services.expected(loaded, "plan")["services"]
-        self.assertEqual([(e["name"], e["required"]) for e in expected], [("standin", True), ("standin-soft", False)])
-        self.assertEqual([e["name"] for e in services.expected(loaded, "implement")["services"]], ["standin"])
+        self.assertEqual([(e["name"], e["required"]) for e in expected],
+                         [("standin", True), ("standin-soft", False), ("standin-both", True)])
+        self.assertEqual([e["name"] for e in services.expected(loaded, "implement")["services"]], ["standin", "standin-both"])
+        # The entry for both tiers is one slot in both stages' MCP config.
+        for stage in ("plan", "implement"):
+            self.assertEqual(services.mcp_servers(loaded, stage)["standin-both"]["headers"],
+                             {"Authorization": "Bearer ${FACTORY_EXEC_SVC_3}"}, stage)
         # The planning entry's caveat is in the planning stage's context, which the verdict reads.
         self.assertEqual([e.get("caveat") for e in services.context(loaded, "plan")["services"] if e["name"] == "standin"],
                          ["smoke stand-in: it echoes a digest of the request, never real data"])

@@ -48,8 +48,9 @@ Allowlists, not blocklists:
   .github/factory/*-tools.args file that exists; no env (workflow, job or agent step) that sets
   FACTORY_TOOL_ARGS, an Anthropic variable or a token, or references any secret but CONTEXT7_API_KEY.
   The services' credential slots are the exception, in an agent step whose job builds its settings with
-  services.py: FACTORY_SVC_1..4 in a planning job only, FACTORY_EXEC_SVC_1..4 in an implement or
-  revise job only, each exactly its own secret (process/factory.md, D2 rule 9 and D3 rule 4).
+  services.py: FACTORY_SVC_1..4 in a planning job only, FACTORY_EXEC_SVC_1..4 in an implement, revise or
+  planning job (an entry with an execution stage may serve the planning stages too), each exactly its own
+  secret (process/factory.md, D2 rule 9 and D3 rule 4).
 - The MCP check (mcp_check.py): a stage's agent job that builds its settings with services.py passes it the
   expected list in the frozen $CHECKS and won't start the agent without one; every agent step there turns the MCP
   discovery cache off (MCP_DISCOVERY_CACHE "0"); one step with id `mcp`, after the last agent step, runs the frozen
@@ -554,7 +555,8 @@ def agent_failures(name, job, workflow_env, factory_dir, workflow_name=""):
     envs += [(s.get("name", "agent step"), s.get("env") or {}) for s in steps if str(s.get("uses", "")).startswith(ACTION)]
     # Service credential slots (process/factory.md D2 rule 9) may reach an agent step, each exactly its own secret,
     # when the job builds its sandbox settings with services.py, which masks every slot: a planning job its
-    # own four, an execution job (strict tier) its own four. A planning slot never reaches a strict-tier job.
+    # own four and the execution four (an entry for both tiers is in an execution slot), an execution job
+    # (strict tier) its own four. A planning slot never reaches a strict-tier job.
     builds_services = any(SERVICES_RUN.search(str(s.get("run", ""))) for s in steps[:first_agent])
     if builds_services and workflow_name != "factory-smoke.yml":
         failures += mcp_check_failures(name, steps)
@@ -564,7 +566,7 @@ def agent_failures(name, job, workflow_env, factory_dir, workflow_name=""):
             execution = workflow_name in EXECUTION_WORKFLOWS and not planning
             own_secret = str(value).strip() == f"${{{{ secrets.{key} }}}}" and where not in ("workflow", "job")
             if own_secret and builds_services and ((key in SERVICE_SLOTS and planning)
-                                                   or (key in EXEC_SERVICE_SLOTS and execution)):
+                                                   or (key in EXEC_SERVICE_SLOTS and (execution or planning))):
                 continue
             refs = set(re.findall(r"secrets\.(\w+)", str(value)))
             if ENV_NAME.search(key) or refs - {"CONTEXT7_API_KEY"}:

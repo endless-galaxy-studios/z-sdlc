@@ -6,8 +6,9 @@ Builds a stage's sandbox settings from a frozen base file plus the services that
 a non-secret services context for the agent, and adds MCP servers to the MCP config. Credentials sit
 in fixed slots, GitHub secrets the agent step's env references literally (a workflow can't name a secret
 at runtime): FACTORY_SVC_1..4 for the planning stages (plan, spec; the factory-planning environment's
-secrets) and FACTORY_EXEC_SVC_1..4 for the execution stages (implement, execute, revise; repository
-secrets). The slot values never pass through this script.
+secrets) and FACTORY_EXEC_SVC_1..4 for an entry with an execution stage (implement, execute, revise; repository
+secrets, which every stage's agent step references, so an entry for both tiers is one secret). The slot values never
+pass through this script.
 
 - env services (planning only): the slot is masked in the Bash sandbox (sandboxed commands see a
   placeholder) and the proxy injects the real value only on requests to the service's domains, which
@@ -26,12 +27,15 @@ secrets). The slot values never pass through this script.
   starts with the workspace's services.json, which the agent may have changed by the time the run is judged.
 - Every slot is masked in every run, configured or not, so a secret set for a service another stage
   uses never reaches sandboxed Bash in plain text (the env scrub only strips credential-shaped names).
-- A service is wired only for the stages it lists, and an entry's stages come from one tier: planning
-  credentials never reach a strict-tier job (process/factory.md, D3). An execution entry must be an mcp
-  service with a tools list (CD 2026-11-05; planning-only before, CD 2026-10-10).
-- A name is unique within its tier, so the same server can have a planning entry and an execution entry
-  under one name, each with its own slot, url and tools (CD 2026-12-18): the project's agents are granted
-  a server's tools by name (mcp__<name>__*), whichever stage runs them. A stage gets only its own tier's.
+- A service is wired only for the stages it lists. An entry with an execution stage must be an mcp service
+  with a tools list (CD 2026-11-05; planning-only before, CD 2026-10-10) and takes an execution slot, so a
+  planning slot never reaches a strict-tier job. Its stages may include planning ones too (CD 2026-12-19): one
+  entry and one secret serve a service both tiers use, since an mcp credential sits in the server's header,
+  out of every stage's sandbox, and a stage's tools are its list either way.
+- A name is unique within each tier it serves, so the same server can instead have a planning entry and an
+  execution entry under one name, each with its own slot, url and tools (CD 2026-12-18), when the tiers need
+  different keys or tools: the project's agents are granted a server's tools by name (mcp__<name>__*), whichever
+  stage runs them. A stage gets only the entries that list it.
 - Masking limits where a credential goes, not what it can do: every entry declares read_only. true is CD's
   attestation that the credential itself is read-only at its source (the key can't write on the server,
   a database login has only SELECT; a service's own read-only mode or a tools list isn't enough, D2 rule
@@ -94,18 +98,23 @@ def load(path):
         if not isinstance(caveat, str) or len(caveat) > 700 or not caveat.isprintable():
             raise Invalid(f"{where}: caveat must be one printable line of at most 700 characters")
         stages = s.get("stages")
-        if not isinstance(stages, list) or not stages or not (set(stages) <= STAGES or set(stages) <= EXEC_STAGES):
-            raise Invalid(f"{where}: stages must be a non-empty subset of {sorted(STAGES)} (planning) or of "
-                          f"{sorted(EXEC_STAGES)} (execution), never both")
-        execution = set(stages) <= EXEC_STAGES
-        tier = "execution" if execution else "planning"
-        if (tier, name) in names:
-            raise Invalid(f"duplicate service name {name!r} in the {tier} tier (a name may have one entry per tier)")
-        names.add((tier, name))
+        if not isinstance(stages, list) or not stages or not all(isinstance(x, str) for x in stages) \
+                or not set(stages) <= STAGES | EXEC_STAGES:
+            raise Invalid(f"{where}: stages must be a non-empty list of {sorted(STAGES)} (planning) and "
+                          f"{sorted(EXEC_STAGES)} (execution) stages")
+        # Any execution stage makes it an execution entry: an mcp service with a tools list, in an execution slot.
+        execution = bool(set(stages) & EXEC_STAGES)
+        tiers = [t for t, ts in (("planning", STAGES), ("execution", EXEC_STAGES)) if set(stages) & ts]
+        for tier in tiers:
+            if (tier, name) in names:
+                raise Invalid(f"duplicate service name {name!r} in the {tier} tier (a name may have one entry per "
+                              f"tier, and an entry for both tiers is that name's only one)")
+            names.add((tier, name))
         tier_slots = EXEC_SLOTS if execution else SLOTS
         slot = s.get("slot")
         if slot not in tier_slots or slot in slots:
-            raise Invalid(f"{where}: slot must be one of {tier_slots}, each used once")
+            raise Invalid(f"{where}: slot must be one of {tier_slots}, each used once"
+                          f"{' (an entry with an execution stage takes an execution slot)' if execution else ''}")
         slots.add(slot)
         if not isinstance(s.get("read_only"), bool):
             raise Invalid(f"{where}: read_only must be true (the credential is read-only at its source) or false (it "

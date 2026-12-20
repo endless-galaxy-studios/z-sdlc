@@ -57,10 +57,10 @@ class Validation(unittest.TestCase):
         with self.assertRaises(svc.Invalid):
             load([dict(MCP, url="http://mcp.linear.app/mcp")])
 
-    def test_one_tier_per_entry(self):
-        for bad in [[dict(MCP, stages=["plan", "implement"])], [dict(EXEC, stages=["revise", "spec"])]]:
-            with self.assertRaisesRegex(svc.Invalid, "never both", msg=bad):
-                load(bad)
+    def test_stages_are_known_names(self):
+        for bad in ([], ["deploy"], ["plan", "triage"], "plan", [["plan"]], None):
+            with self.assertRaisesRegex(svc.Invalid, "stages must be a non-empty list", msg=bad):
+                load([dict(EXEC, stages=bad)])
 
     def test_execution_entries(self):
         with self.assertRaisesRegex(svc.Invalid, "must be attach mcp"):
@@ -303,6 +303,58 @@ class PerTierNames(unittest.TestCase):
                 # Neither slot reaches sandboxed Bash in plain text, whichever tier the stage is in.
                 masks = {v["name"]: v for v in svc.settings(BASE, services, stage)["sandbox"]["credentials"]["envVars"]}
                 self.assertEqual((masks[own["slot"]]["mode"], masks[other["slot"]]["mode"]), ("mask", "mask"))
+
+
+BOTH = {"name": "memory", "stages": ["plan", "spec", "implement", "execute", "revise"], "slot": "FACTORY_EXEC_SVC_3",
+        "attach": "mcp", "read_only": False, "url": "https://memory.example/mcp", "prefix": "Bearer ",
+        "tools": ["memory_search", "memory_store"]}
+
+
+class BothTiers(unittest.TestCase):
+    """One entry for a service both tiers use (CD, 2026-12-19): one slot, one secret, the same url and tools in every
+    stage it lists. It's held to the execution tier's rules, and takes its name in both tiers."""
+
+    def test_one_entry_serves_every_stage_it_lists(self):
+        services = load([BOTH])
+        for stage in sorted(svc.STAGES | svc.EXEC_STAGES):
+            self.assertEqual(svc.mcp_servers(services, stage), {"memory": {
+                "type": "http", "url": BOTH["url"], "headers": {"Authorization": "Bearer ${FACTORY_EXEC_SVC_3}"}}},
+                stage)
+            settings = svc.settings(BASE, services, stage)
+            self.assertEqual(settings["permissions"]["allow"], ["mcp__memory__memory_search", "mcp__memory__memory_store"],
+                             stage)
+            masks = {v["name"]: v["mode"] for v in settings["sandbox"]["credentials"]["envVars"]}
+            self.assertEqual(masks["FACTORY_EXEC_SVC_3"], "mask", stage)
+            self.assertEqual([e["name"] for e in svc.expected(services, stage)["services"]], ["memory"], stage)
+        # Only the stages it lists.
+        services = load([dict(BOTH, stages=["plan", "implement"])])
+        self.assertEqual(svc.mcp_servers(services, "spec"), {})
+        self.assertEqual(svc.mcp_servers(services, "revise"), {})
+        self.assertEqual(list(svc.mcp_servers(services, "plan")), ["memory"])
+
+    def test_it_is_held_to_the_execution_tiers_rules(self):
+        # An execution slot (a repository secret, which both tiers' jobs reference), attach mcp, a tools list: a
+        # planning slot never reaches a strict-tier job, and Bash runs agent-written code there.
+        for bad, why in ((dict(BOTH, slot="FACTORY_SVC_1"), "an entry with an execution stage takes an execution slot"),
+                         ({k: v for k, v in dict(BOTH, read_only=True).items() if k != "tools"},
+                          "required for an execution stage"),
+                         (dict(ENV, stages=["plan", "implement"], slot="FACTORY_EXEC_SVC_3"), "must be attach mcp")):
+            with self.assertRaisesRegex(svc.Invalid, why, msg=bad):
+                load([bad])
+
+    def test_its_name_is_taken_in_both_tiers(self):
+        for other, tier in ((dict(PLAN_FS, name="memory"), "planning"), (dict(EXEC_FS, name="memory"), "execution")):
+            for services in ([BOTH, other], [other, BOTH]):
+                with self.assertRaisesRegex(svc.Invalid, f"duplicate service name 'memory' in the {tier} tier"):
+                    load(services)
+        # Beside other services, each in its own slot.
+        self.assertEqual(len(load([BOTH, PLAN_FS, EXEC_FS])), 3)
+
+    def test_the_project_settings_check_covers_every_stage(self):
+        services = load([BOTH])
+        wide = {"permissions": {"allow": ["mcp__memory"]}}
+        for stage in ("plan", "implement"):
+            self.assertEqual(svc.widening(wide, services, stage), ["mcp__memory"], stage)
 
 
 class Caveat(unittest.TestCase):

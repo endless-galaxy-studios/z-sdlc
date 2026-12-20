@@ -431,8 +431,8 @@ class CodeAlreadyOpen(OpenFixtures, unittest.TestCase):
 
 class McpSlots(unittest.TestCase):
     """A step that loads the MCP config after its job's services.py wrote the services' servers into it needs their
-    credential slots in its env: the config names ${FACTORY_SVC_n} (planning) or ${FACTORY_EXEC_SVC_n} (execution),
-    and a slot it can't fill fails the config."""
+    credential slots in its env: the config names ${FACTORY_SVC_n} (planning) or ${FACTORY_EXEC_SVC_n} (execution, or
+    an entry for both tiers), and a slot it can't fill fails the config."""
 
     STEP = re.compile(r"(?m)^ {6}- name: ")
     JOB = re.compile(r"(?m)^ {2}(?=[a-z][a-z0-9-]*:\n)")
@@ -452,9 +452,10 @@ class McpSlots(unittest.TestCase):
                     slots = set(re.findall(r"(FACTORY_(?:EXEC_)?SVC_[0-9]): \$\{\{ secrets\.", step)) | job_wide
                     self.assertTrue(slots, f"{template.name}: {name} loads the services' MCP config without their slots")
                     if not job_wide:
+                        # A planning step holds the execution slots too: an entry for both tiers is in one of them.
                         planning = {f"FACTORY_SVC_{n}" for n in range(1, 5)}
                         execution = {f"FACTORY_EXEC_SVC_{n}" for n in range(1, 5)}
-                        self.assertIn(slots, (planning, execution), f"{template.name}: {name}")
+                        self.assertIn(slots, (planning | execution, execution), f"{template.name}: {name}")
                     checked += 1
         self.assertGreaterEqual(checked, 5)
 

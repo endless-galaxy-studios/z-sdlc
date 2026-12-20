@@ -72,7 +72,10 @@ reports when the two differ. The library must hold the host module, or every com
 default branch without one. A command reads the installed package once, from the same bytes it hashes, and refuses,
 to be run again, when setup changed the package while it loaded or while it waited for the lock (a gate gets a
 refusal, and `factory:gate-retry` asks for it again). A root command stopped by any signal that would end it unwinds
-cleanly: it stops its step and releases what it holds.
+cleanly: it stops its step and releases what it holds. SIGINT isn't one of them: the broker ignores it, so a Ctrl-C
+can't stop a step halfway. **A command waiting at a prompt holds the broker's lock,** so no gate runs until it ends:
+pressing Enter cancels it at any prompt (an empty token is refused, and any answer but the exact one CD types refuses
+an `accept` or `yes` prompt), and `SIGTERM` ends it from another terminal.
 
 **The instance comes from the install path.** The first tier on a host is `factory-prod`; each later one has its
 own suffix (`factory-prod-<instance>`), in its users, directories, units, firewall table and socket (D4 rule 16).
@@ -189,16 +192,21 @@ written `factory-op`.
    - `production/ops.json` from `ops.example.json`: the `broker` block from step 2, `release_gates` false.
    - `production/config.json`: `repo`, `default_branch`, `release_branch` (factory.json's `release.branch`), and
      `environment` when the project renamed it (factory.json's `environments.production`; setup refuses either when
-     it differs); `release_head_start`, the commit the release branch was created at, which the first `baseline`
-     starts provenance from; `app_bot_id` (the App's GitHub user id); the tier's own paths (the seed's are the
+     it differs); `release_head_start`, the commit provenance starts from: the release branch's first commit, or,
+     when the branch already has history CD reviewed another way (releases cut before release PRs, tag merges, old
+     hotfixes), its last such commit, since every commit after it must have a reviewed PR or CD's `accept` (step 8);
+     `app_bot_id` (the App's GitHub user id); the tier's own paths (the seed's are the
      first tier's; a later tier's are `factory-prod-<instance>`'s, and `clone_dir` is `<clone base>/<name>.git`); and
      the `host` block the host module reads.
    - `host/production.conf`: `AGENT_USER` and `PROD_RUNNER_NAME` (required), the instance, and the rest as needed.
    - CODEOWNERS covering `production/` and `host/`, and the same paths in the seeded `tests/test_codeowners.py`'s
      lists.
+   - A line in the project's `CLAUDE.md` naming the catalog, `.github/factory/production/ops.json`: the planning
+     skills give a plan's gates `gate-ops` blocks only when `CLAUDE.md` names one
+     (`[sdlc-root]/process/production-gates.md` § Operations Catalog), and a gate without one is CD's to run.
 
-   **Check:** the bundle's catalog test passes on `ops.json`, `config.json` and the host module, and the CODEOWNERS
-   test passes with the new paths.
+   **Check:** the bundle's catalog test passes on `ops.json`, `config.json` and the host module, the CODEOWNERS
+   test passes with the new paths, and `CLAUDE.md` names the catalog.
 5. **Merge** steps 3 and 4 in a PR CD reviews. **Check:** they're on the default branch.
 6. **[CD] GitHub's side:** now that `ops.json` exists, run the factory's `bootstrap.py --apply` again
    (`[sdlc-root]/process/factory.md` § Enablement): it creates the `factory-production` environment and the
@@ -210,14 +218,21 @@ written `factory-op`.
    register). The tier's first run names the repository: `sudo TIER_OWNER=<owner>/<repository> bash
    .github/factory/host/setup-production.sh`; later runs don't. Then write each `by: cd` secret where setup's `ACTION NEEDED` lines say. **Check:** setup's acceptance
    checks pass, and `sudo factory-op check` prints `"ok": true`.
-8. **[CD] Record a first `baseline`:** `sudo factory-op baseline NOTE`. It checks the release branch's provenance
-   from the record, or from `release_head_start`; a commit that reached the branch without the review provenance
-   needs (a hotfix) is shown, and recorded only when CD types `accept <sha>` for it. When the release branch already
-   has commits CD has reviewed another way, `baseline --advance-release-head NOTE` records the branch's head as the
-   new start. **Check:** `sudo factory-op drift-check` prints `drift: ok`.
+8. **[CD] Record a first `baseline`:** `sudo factory-op baseline NOTE` records the host's state, with the release
+   head where the record has it, or at `release_head_start` for the first; it walks no history. `baseline
+   --advance-release-head NOTE` also moves the release head to the branch's tip: it checks every commit from the
+   recorded head (or `release_head_start`) to the tip, shows each one no reviewed PR merged (a hotfix), and records
+   only when CD types `accept <sha>` for each. So a branch with a long history from before release PRs sets
+   `release_head_start` past it (step 4) rather than accepting it commit by commit. It asks for a GitHub token that
+   can only read: a fine-grained token on the repository with **Contents** and **Pull requests** read-only (it looks
+   up each commit's PRs). Until this first baseline, the daily drift check fails every run with `drift: no recorded
+   state`, as it should. **Check:** start its unit once, `sudo systemctl start factory-op-drift` (`factory-op-<instance>-drift`
+   for a second tier on the host): it runs the check, which passes (`journalctl -u factory-op-drift -n 5` ends
+   `drift: ok`), and the unit is no longer failed.
 9. **A gate end to end:** a throwaway plan with one read gate (`health`). **Check:** its receipt answers the request,
    and the factory reports it.
-10. **Release gates on:** `release_gates` true in `ops.json`, merged, then setup run again (the digest moved).
+10. **Release gates on:** `release_gates` true in `ops.json`, merged, then setup run again (the digest moved). A test
+    of the project's own that expects `release_gates` false (its host module's, say) changes in the same PR.
     **Check:** `check` passes, and a release gate in a plan passes the plan guard.
 
 ## Adopting it by hand
