@@ -133,7 +133,10 @@ function filmFile(dir, { missing = [], claim = '; filmed at a person\'s pace whe
 }
 function pack(root) {
   const out = join(root, "out");
-  const run = spawnSync("python3", ["-I", PACKER, root, ".factory/evidence", out, "evidence"], { encoding: "utf8" });
+  // Its own GITHUB_OUTPUT, never the job's that runs these tests: the packer appends its outputs there, which on a
+  // hosted runner wrote into the job's step and in a job container, as a user other than root, was refused.
+  const env = { ...process.env, GITHUB_OUTPUT: join(root, "github_output") };
+  const run = spawnSync("python3", ["-I", PACKER, root, ".factory/evidence", out, "evidence"], { encoding: "utf8", env });
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(readFileSync(join(out, "evidence.json"), "utf8"));
 }

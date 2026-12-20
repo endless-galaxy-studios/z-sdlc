@@ -37,6 +37,31 @@ Each entry contains:
 
 ---
 
+## 2026-12-20: Two factory tests pass in a CI job container
+
+**Origin:** a project running the factory's tests on its CI tier, in a job container as a user other than root,
+found two that pass under `docker run` and fail there. CD (2026-12-20): fix both. They're fixed here, in the bundle,
+as a fix a project found, and go to the incubator with `--to-incubator`.
+
+**What changed** (`bundles/factory/tree/tests/`):
+1. **`evidence_helper_check.mjs`, `pack()`:** runs the evidence packer with its own `GITHUB_OUTPUT`, a file in the
+   test's directory. It passed the job's on, so the packer appended `manifest=` to the step that ran the tests: on a
+   hosted runner a stray output, in a job container as another user a `PermissionError`, since root owns the
+   runner's file-command files.
+2. **`test_django_node.py`, a signal stops a node area's tools:** a process the cleanup killed counts as gone when
+   it's a zombie (state `Z` in `/proc/<pid>/stat`), not only when it no longer exists. A job container's process 1
+   is the runner's `tail -f /dev/null`, which never reaps the orphans it inherits, so the killed `sleep` stayed a
+   zombie and `os.kill(pid, 0)` still found it. The workflow policy refuses `--init` in a job's options, so the
+   test, not the project, handles it. Nothing outside the tests checks whether a process is alive.
+
+**Checked:** in a container shaped like a job's (process 1 `tail -f /dev/null`, the tests run as `nobody`, a
+root-owned `GITHUB_OUTPUT`), both tests failed before the change, with the project's errors, and pass after it.
+They pass on macOS too.
+
+**Upgrading:** none.
+
+---
+
 ## 2026-12-19: The CI tier's docs name every setting v4 retired, a second organization's runner names, and what the factory's tests need in a job image
 
 **Origin:** a project adding a second organization's CI tier to a shared runner host, on v4.0.2, found three gaps in

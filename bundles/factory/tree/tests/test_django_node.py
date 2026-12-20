@@ -30,6 +30,23 @@ def write(path, text="", mode=None):
     return path
 
 
+def gone(pid):
+    """Whether process pid has ended: it doesn't exist, or it's a zombie nothing has reaped. A job container's process
+    1 (the runner's `tail -f /dev/null`) never reaps the orphans it inherits, so a killed one stays a zombie there."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    proc = pathlib.Path("/proc")
+    if not (proc / "self").exists():
+        return False  # no /proc (macOS, say): an orphan's new parent reaps it, so this one still runs
+    try:
+        stat_line = (proc / str(pid) / "stat").read_text()
+    except FileNotFoundError:
+        return True
+    return stat_line.rsplit(")", 1)[1].split()[0] == "Z"
+
+
 def node_root(repo, name, deps=(), scripts=("build",), lock="pnpm-lock.yaml", files=()):
     d = pathlib.Path(repo) / name
     write(d / "package.json", json.dumps({"name": name, "scripts": {s: "x" for s in scripts},
@@ -497,8 +514,7 @@ class Verify(Repo):
         proc.communicate(timeout=15)
         self.assertEqual(proc.returncode, 143)
         time.sleep(0.5)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(helper, 0)
+        self.assertTrue(gone(helper), "the helper outlived verify")
 
     def test_a_signal_during_the_redis_wait_ends_verify_at_once(self):
         self.stubs()
