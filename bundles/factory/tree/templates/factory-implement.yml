@@ -285,6 +285,7 @@ jobs:
       mcp: ${{ steps.mcp.outputs.why }}
       # An optional (required: false) MCP service the run went without: the guards print it in the PR or comment.
       mcp-soft: ${{ steps.mcp.outputs.soft }}
+      leftovers: ${{ steps.package.outputs.leftovers }}
       incomplete: ${{ steps.package.outputs.incomplete }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
@@ -499,7 +500,8 @@ jobs:
         shell: bash
         run: |
           /usr/local/bin/python3 -I "$CHECKS/pause_hook.py" install /etc/claude-code/managed-settings.json \
-            --pause "$GITHUB_WORKSPACE/.factory/pause" --start "$RUNNER_TEMP/agent-start" --minutes "$AGENT_MINUTES" --margin 20
+            --pause "$GITHUB_WORKSPACE/.factory/pause" --start "$RUNNER_TEMP/agent-start" --minutes "$AGENT_MINUTES" --margin 20 \
+            --leftovers "$RUNNER_TEMP/leftovers-told" --excludes "$CHECKS/excludes" --workspace "$GITHUB_WORKSPACE"
 
       # What the agent writes from here on is its own; a step that ends with no result keeps it (session_log.sh).
       - name: Mark the agent's start
@@ -607,6 +609,19 @@ jobs:
           path: ${{ runner.temp }}/implement
           retention-days: 7
           if-no-files-found: error
+
+      # What the agent left in the checkout without committing it (agent_job.sh bundle, leftovers.py): untracked files
+      # never stop a result from publishing, so they're kept here, size-capped, for CD to fetch one that was meant to be
+      # part of the work. The post names them (LEFTOVERS).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.package.outputs.leftovers != ''
+        continue-on-error: true
+        with:
+          name: implement-leftovers
+          path: ${{ runner.temp }}/leftovers
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
 
       # The browser evidence the agent left in .factory/evidence/ (process/factory.md D6 rule 7), checked and packed by
       # frozen code after quiesce: screenshots, one video and one trace, as recorded and capped, and
@@ -819,6 +834,7 @@ jobs:
           STATS: ${{ needs.implement.outputs.stats }}
           KNOWLEDGE: ${{ needs.implement.outputs.knowledge }}
           MCP_SOFT: ${{ needs.implement.outputs.mcp-soft }}
+          LEFTOVERS: ${{ needs.implement.outputs.leftovers }}
           EVIDENCE_MANIFEST: ${{ needs.implement.outputs.evidence }}
           EVIDENCE_REPORT: ${{ needs.implement.outputs.evidence-report }}
           EVIDENCE_VIDEO: ${{ needs.implement.outputs.evidence-video }}
@@ -935,6 +951,7 @@ jobs:
           PAUSED: ${{ needs.implement.outputs.paused }}
           KNOWLEDGE: ${{ needs.implement.outputs.knowledge }}
           MCP_SOFT: ${{ needs.implement.outputs.mcp-soft }}
+          LEFTOVERS: ${{ needs.implement.outputs.leftovers }}
         run: |
           set -euo pipefail
           printf '%s' "$RESULT" > result.json
@@ -1191,7 +1208,7 @@ jobs:
           elif [ "$IMPLEMENT" = failure ] && [ "$RAN" != success ]; then
             why="The implement agent failed: it may have run out of plan usage, hit its time or turn limit, or returned no result."
           elif [ "$IMPLEMENT" = failure ] && [ "$INCOMPLETE" = yes ]; then
-            why="The agent committed work but left uncommitted changes, so nothing was pushed. Its commits are in the run's implement-bundle artifact."
+            why="The agent committed work but left changes to tracked files uncommitted, so nothing was pushed (a file it never tracked doesn't stop a run). The run page names them, and its commits are in the run's implement-bundle artifact."
           elif [ "$IMPLEMENT" = failure ] && [ "$PACKAGED" = failure ]; then
             why="The agent's result was refused (sandbox processes outlived the agent, the result broke the output rules, no commit was made, or .git was altered); the run page says which."
           elif [ "$IMPLEMENT" = failure ]; then

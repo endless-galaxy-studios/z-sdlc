@@ -37,6 +37,101 @@ Each entry contains:
 
 ---
 
+## 2026-12-21: An untracked file never stops a finished run, and implement's agent hears what it left before it returns (the factory imported from the incubator, 9801eb7..3170117)
+
+**Origin:** a project's implement run finished its work (70 turns, about three hours) and was refused at packaging
+for one empty untracked file, `scripts/.probe`. Its agent had made the file with the Write tool to test whether it
+could write there. Claude Code's sandbox mounts some workspace paths read-only for Bash (`package.json`, `.env*`,
+`node_modules`, and in that project `scripts/`), and Write isn't bound by it, so the agent's Bash couldn't remove the
+file and no tool could. The whole run was lost, and CD salvaged its commits by hand. CD (2026-12-21): never lose a
+finished run over untracked files, since they were never committed, and check for leftovers before the agent says done.
+
+**What changed:**
+1. **`process/factory.md`:** D2 rule 4 says what the bundle step does with each kind of leftover and describes the
+   check before the result; smoke's pause-hook line gains it; Enablement step 4 no longer says a run that leaves an
+   untracked file isn't published.
+2. **The factory bundle** (imported from the incubator, 9801eb7..3170117):
+   - `agent_job.sh bundle`, new `leftovers.py`: a change to a tracked file left uncommitted still fails a result
+     that publishes; an untracked file never does. It isn't published, the post names it ("**Not published:**",
+     `LEFTOVERS` in all four writers, through `implement_guard.leftovers_notice`), and the run's `<stage>-leftovers`
+     artifact keeps it for 7 days: regular files only, each up to 5 MB, 25 MB and 200 files in all. A sandbox mount
+     point at the root with content counts as a leftover too.
+   - `pause_hook.py`: when implement's main agent calls `StructuredOutput`, the stop hook reads the checkout as the
+     bundle step does and turns the call back once, naming what's left. The same leftovers a second time go through,
+     so a file the agent can't remove never strands the run. Not while paused or past the time budget, and anything
+     it can't read lets the call go.
+   - `pause_check.py` (smoke's stop-hook probe): three cases against a scratch repository: a clean checkout's result
+     goes on, a leftover turns it back once, the same leftover then goes on.
+   - Tests: `test_agent_job.py`, `test_pause_hook.py`, `test_implement_guard.py` (`LeftoversNotice`),
+     `test_resolve.py`; the bundle tests run `agent_job.sh` with the test's own interpreter in place of the job
+     image's.
+
+**Live runs,** in the incubator:
+- **Smoke:** `factory-smoke` run 50896140557 on main (3170117) passed every job; `implement-tools`' stop-hook probe
+  ran the three leftover cases in implement's container (it fails without them).
+- **A real implement run:** scratch issue 439 asked for a one-line docs change, and for two untracked files made with
+  the Write tool: one to remove once told, one never to commit or delete. Triage run 50896160064 marked it a direct
+  fix and started `factory-implement` run 50896456260. The agent's first `StructuredOutput` was turned back naming
+  both files; it removed the first and returned, was told again about the one left, and its third return went
+  through. Packaging warned of the one untracked file and published; PR 440 held only the docs change and said
+  "**Not published:** the agent left 1 file in the checkout it never committed: `docs/scratch/keep-me.tmp`", and the
+  `implement-leftovers` artifact kept it. PR 440 and the issue were closed after.
+- **Not run live:** a tracked change left uncommitted, which still fails (unit tests), and the leftovers of the
+  plan, revise and revise-doc stages, which share the bundle step and the writers' note but have no stop hook, so
+  no check before their result.
+
+**Upgrading:** none required.
+
+---
+
+## 2026-12-21: The knowledge record lists each call to the knowledge service, with its parameters and its result in short (the factory imported from the incubator, 1b9d86e..9801eb7)
+
+**Origin:** with the calls to a project's knowledge service counted (2026-12-20), CD (2026-12-21) asked to see what
+each call asked for and what came back, to tell whether agents search their own domains. A result's text stays out:
+it's the knowledge itself, already in the store, and many searches' worth would crowd out the post. How many results
+and the first titles say whether a search found something.
+
+**What changed:**
+1. **`process/factory.md`,** § The knowledge record: "A project whose knowledge is in a service" says each call is
+   listed, and how; "How it's recorded" names the calls as the record's one agent text; "How the writer checks it"
+   gives the details their own share and the order things give way in.
+2. **The factory bundle** (imported from the incubator, 1b9d86e..9801eb7):
+   - `knowledge_record.py`: each caller's first 20 calls to the knowledge service's listed tools, in order: the tool,
+     its first 8 parameters (each cut at 150 characters, anything but a string as compact JSON) and what came back in
+     short: how many results and the first 5 titles with their scores, when the result's text is a JSON object with
+     a `results` list (or is that list) whose items have a `title` (or `name`); the `title` of an object that has one
+     (an entry read or saved); "failed"; or nothing for any other form. The details sit on top of the record's
+     16,000 characters (48,000 more; past that, `logs` is false and the dropdown says they were left out), with a
+     share of their own in the dropdown (24,000). The record stays `v: 1`, the new keys optional.
+   - The dropdown lists them under each caller, in code spans with no marker, `@`mention or `#`ref and no control or
+     bidi character. `dropdown()` returns the smaller dropdowns too, and the guard's `fit_knowledge` and `render` try
+     them before the one-line notice: the details give way first, then the file lists.
+   - `metrics()` keeps only the counts.
+   - `factory-smoke.yml`, `mcp-services`: the verdict fails unless the record lists each call it counts.
+   - Tests: `test_knowledge_record.py` (`ServiceCallDetails`), `test_mcp_check.py`.
+
+**Checked:** run locally on two real plan transcripts of a project whose knowledge is in a service, the dropdown came
+to 3,900 and 5,900 characters with every call listed: the search queries and tags each agent used, and the titles
+that came back with their scores.
+
+**Live runs,** in the incubator:
+- **Smoke:** `factory-smoke` run 50851554471 on main (9801eb7), dispatched with `mcp_probe`, passed every job; its
+  `mcp-services` verdict found each probe's call counted and listed (`calls=1 listed=1`, planning and execution).
+- **A real stage:** a trial entry for every planning and execution stage, `knowledge: true`, pointing at the echo
+  stand-in in `FACTORY_EXEC_SVC_3` (a throwaway value), with a caveat asking for 21 calls with parameters, merged to
+  main (PR 434) and reverted after (PR 437). `factory-plan` run 50853781747 (issue 435) posted "21 trial-knowledge
+  calls, 21 by the orchestrator" beside the file view, the first 20 listed with their query and tags and then "and
+  1 more call"; the stand-in's plain-text answer showed no summary.
+- **Not run live:** a result summary (the stand-in answers in plain text, so a count with titles shows only from a
+  service that answers in JSON, as the memory-graph adapter's search does), a failed call's mark, the details left out for length
+  (in the record or the dropdown), and the guard's smaller dropdown when a post is near its cap. The summary was
+  checked on the real transcripts above, and all four by unit tests; a memory-graph project's first run with the flag
+  shows the summary live.
+
+**Upgrading:** none required.
+
+---
+
 ## 2026-12-21: The code-writing stages reach the package registries and have WebFetch, smoke keeps its plumbing probes, and the browser host keeps what keeps it offline (the factory imported from the incubator, c183258..1b9d86e) [contract-change]
 
 **Origin:** CD (2026-12-21) decided three more rules go, each for its own cost, below:

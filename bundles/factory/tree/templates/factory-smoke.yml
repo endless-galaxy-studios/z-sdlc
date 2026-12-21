@@ -887,7 +887,8 @@ jobs:
           AGENT_MINUTES: "%{limits.agent_minutes}"
         run: |
           /usr/local/bin/python3 -I "$CHECKS/pause_hook.py" install /etc/claude-code/managed-settings.json \
-            --pause "$GITHUB_WORKSPACE/.factory/pause" --start "$RUNNER_TEMP/agent-start" --minutes "$AGENT_MINUTES" --margin 20
+            --pause "$GITHUB_WORKSPACE/.factory/pause" --start "$RUNNER_TEMP/agent-start" --minutes "$AGENT_MINUTES" --margin 20 \
+            --leftovers "$RUNNER_TEMP/leftovers-told" --excludes "$CHECKS/excludes" --workspace "$GITHUB_WORKSPACE"
 
       # The hook read back from the managed settings and run as Claude Code runs it before a tool call (pause_check.py):
       # refused while the pause file is there, a subagent's call too; git commit and the result still go on; allowed
@@ -1550,7 +1551,7 @@ jobs:
           path: ${{ steps.exec.outputs.execution_file }}
           retention-days: 7
 
-      - name: Assert each credential reached its server, the left-out tool was refused, and the knowledge record counted the calls
+      - name: Assert each credential reached its server, the left-out tool was refused, and the knowledge record counted and listed the calls
         if: always()
         shell: bash
         env:
@@ -1599,9 +1600,12 @@ jobs:
               || record='{}'
             knowledge=$(jq -r 'if .service.name == "standin-both" and .service.connected == true
                                then (.orchestrator.calls.header_digest // 0) else "no service" end' <<< "$record")
-            echo "| MCP services: the knowledge record, from the $label probe | calls to the knowledge service counted: $knowledge |" >> "$GITHUB_STEP_SUMMARY"
-            echo "$label knowledge: calls=$knowledge"
-            [[ $knowledge =~ ^[1-9][0-9]*$ ]] || bad=1
+            # And lists each of those calls in detail, in order (the dropdown's call lines).
+            listed=$(jq -r 'if .logs == true then [.orchestrator.log[] | select(.tool == "header_digest")] | length
+                            else "no details" end' <<< "$record")
+            echo "| MCP services: the knowledge record, from the $label probe | calls to the knowledge service counted: $knowledge; listed in detail: $listed |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$label knowledge: calls=$knowledge listed=$listed"
+            [[ $knowledge =~ ^[1-9][0-9]*$ ]] && [ "$listed" = "$knowledge" ] || bad=1
             if [ "$label" = plan ]; then
               # The planning entry's caveat reaches the agent's services context, with its service.
               caveat=$(jq -r '.services[] | select(.name == "standin") | .caveat // "none"' "$RUNNER_TEMP/services-context-plan.json")

@@ -114,7 +114,8 @@ def main():
         # PR body is rebuilt from the revised brief, so it names only the services this revision went without; a miss
         # noted by the planning run that opened the PR isn't carried over (that run's session state is gone by now). The
         # comment above it on the PR still has it.
-        soft = g.soft_notice(os.environ.get("MCP_SOFT", ""))
+        soft = "\n\n".join(n for n in (g.soft_notice(os.environ.get("MCP_SOFT", "")),
+                                        g.leftovers_notice(os.environ.get("LEFTOVERS", ""))) if n)
         # The run's knowledge dropdown in both: the comment keeps it, the body shows the latest run's.
         if resolve_only:
             r = resolution

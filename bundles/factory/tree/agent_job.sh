@@ -80,8 +80,8 @@
 #                       from the session files written since the agent's start when the step left no EXEC), as
 #                       $RUNNER_TEMP/knowledge.json and the step output record, for the writer's dropdown and
 #                       the metrics record; with the calls to the stage's knowledge service when its expected
-#                       list ($CHECKS/mcp-expected.json, services.py) names one. Paths, tool names and numbers
-#                       only; it reads nothing in the workspace.
+#                       list ($CHECKS/mcp-expected.json, services.py) names one, each listed with its
+#                       parameters and its result in short. It reads nothing in the workspace.
 #   lost <who>          an agent step that ended with no result: keep its session log (session_log.sh,
 #                       with OAUTH and GHTOKEN to refuse) and say why, as "the <who> agent ..."
 #   metrics <stage>     the run's metrics record for the improve loop (run_metrics.py, inputs in the
@@ -491,6 +491,31 @@ case "$cmd" in
       elif [ "$s" = "$status?" ]; then publishes=yes empty=yes; fi
     done
     [ "$publishes" = yes ] || exit 0
+    # The sandbox's mount points at the root (ROOT_MOUNTS): one a killed sandbox left (quiesce kills one that outlived
+    # the agent) is an empty, untracked placeholder, so remove it. One that isn't empty counts as a leftover below,
+    # named here when only the job's excludes hide it, and not when the project ignores it.
+    left=()
+    for p in $ROOT_MOUNTS; do
+      if g ls-files --error-unmatch -- "$p" > /dev/null 2>&1; then continue
+      elif [ ! -L "$p" ] && [ -f "$p" ] && [ ! -s "$p" ]; then rm -f -- "$p"; echo "removed the sandbox's empty placeholder $p"
+      elif [ ! -L "$p" ] && [ -d "$p" ] && [ -z "$(ls -A -- "$p")" ]; then
+        rmdir -- "$p"; echo "removed the sandbox's empty placeholder $p/"
+      elif [ -e "$p" ] || [ -L "$p" ]; then
+        case $(gx check-ignore -v -- "$p" 2> /dev/null || true) in .git/info/exclude:*|"$CHECKS/excludes":*) left+=("$p") ;; esac
+      fi
+    done
+    # What the agent left uncommitted (leftovers.py). An untracked file never stops a result that publishes (CD,
+    # 2026-12-21): it was never committed, so publishing loses nothing, and the agent's Write tool can make one its
+    # sandboxed Bash can't remove. It's named in the post (LEFTOVERS, the writer's) and kept in the run's leftovers
+    # artifact. A change to a tracked file still fails the result, below: the work isn't all in its commits.
+    leftovers=$(/usr/local/bin/python3 -I "$here/leftovers.py" "$CHECKS/excludes" "$RUNNER_TEMP/leftovers" ${left[@]+"${left[@]}"}) \
+      || { echo "::error::what the agent left uncommitted couldn't be read"; exit 1; }
+    untracked=$(jq '.untracked | length' <<< "$leftovers")
+    if [ "$untracked" -gt 0 ]; then
+      echo "leftovers=$(jq -c '{n: (.untracked | length), paths: .untracked[:50], kept}' <<< "$leftovers")" >> "$GITHUB_OUTPUT"
+      echo "::warning::the agent left $untracked untracked file(s) it never committed; they're not published, and the run's leftovers artifact keeps $(jq .kept <<< "$leftovers") of them:"
+      jq -r '.untracked[:20][] | "  \(.)"' <<< "$leftovers"
+    fi
     if [ "$n" -gt 0 ]; then
       install -d -m 700 "$(dirname "$bundle")"
       g bundle create -q "$bundle" "${since[@]}"
@@ -499,24 +524,10 @@ case "$cmd" in
     elif [ "$empty" = no ]; then
       echo "::error::status $status but the agent made no commit"; exit 1
     fi
-    # The sandbox's mount points at the root (ROOT_MOUNTS): one a killed sandbox left (quiesce kills one that outlived
-    # the agent) is an empty, untracked placeholder, so remove it. A tracked one is the check's below; any other
-    # untracked one fails it too, named here when only the job's excludes hide it, and not when the project ignores it.
-    left=""
-    for p in $ROOT_MOUNTS; do
-      if g ls-files --error-unmatch -- "$p" > /dev/null 2>&1; then continue
-      elif [ ! -L "$p" ] && [ -f "$p" ] && [ ! -s "$p" ]; then rm -f -- "$p"; echo "removed the sandbox's empty placeholder $p"
-      elif [ ! -L "$p" ] && [ -d "$p" ] && [ -z "$(ls -A -- "$p")" ]; then
-        rmdir -- "$p"; echo "removed the sandbox's empty placeholder $p/"
-      elif [ -e "$p" ] || [ -L "$p" ]; then
-        case $(gx check-ignore -v -- "$p" 2> /dev/null || true) in .git/info/exclude:*|"$CHECKS/excludes":*) left="$left $p" ;; esac
-      fi
-    done
-    # Every untracked file, not only its directory, so a failure names what wrote it.
-    changes=$(gx status --porcelain --untracked-files=all --ignore-submodules=all; for p in $left; do echo "?? $p"; done)
-    if [ -n "$changes" ]; then
+    tracked=$(jq -r '.tracked[] | "  \(.)"' <<< "$leftovers")
+    if [ -n "$tracked" ]; then
       echo "incomplete=yes" >> "$GITHUB_OUTPUT"
-      echo "::error::status $status but the agent left uncommitted changes:"; printf '%s\n' "$changes" | head -20 || true
+      echo "::error::status $status but the agent left changes to tracked files uncommitted:"; printf '%s\n' "$tracked" | head -20 || true
       exit 1
     fi
     ;;

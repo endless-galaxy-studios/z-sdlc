@@ -783,11 +783,17 @@ class ServiceCallsRecorded(unittest.TestCase):
         self.assertEqual(rec["service"], {"name": "memory", "connected": True})
         self.assertEqual((rec["orchestrator"]["calls"], rec["orchestrator"]["failed"]), ({"search": 2, "store": 1}, 1))
         self.assertEqual(rec["agents"], [{"type": "sdet", "runs": 1, "map": 0, "named": [], "opened": {},
-                                          "calls": {"get_detail": 2}, "failed": 0}])
-        self.assertEqual(rec["unidentified"], {"runs": 1, "opened": {}, "calls": {"search": 1}, "failed": 0})
+                                          "calls": {"get_detail": 2}, "failed": 0,
+                                          "log": [{"tool": "get_detail", "args": {"id": "1"}}] * 2, "log_more": 0}])
+        self.assertEqual(rec["unidentified"], {"runs": 1, "opened": {}, "calls": {"search": 1}, "failed": 0,
+                                               "log": [{"tool": "search", "args": {"query": "q"}}], "log_more": 0})
+        # Each call in order with its parameters: another service's, a tool the entry doesn't list and a call cut off
+        # before its result aren't there.
+        self.assertEqual(rec["orchestrator"]["log"], [
+            {"tool": "search", "args": {"query": "q"}}, {"tool": "search", "args": {"query": "q"}},
+            {"tool": "store", "args": {"title": "t"}}, {"tool": "search", "args": {"query": "q"}, "failed": True}])
+        self.assertIs(rec["logs"], True)
         self.assertEqual(kr.checked(kr.compact(rec)), rec)
-        # Nothing of a query or an answer: tool names and numbers.
-        self.assertNotIn('"q"', kr.compact(rec))
 
     def test_from_the_session_files(self):
         # A step that left no execution file: the same calls, from the session files, which have no init event.
@@ -806,6 +812,8 @@ class ServiceCallsRecorded(unittest.TestCase):
         self.assertEqual(rec["service"], {"name": "memory", "connected": None})
         self.assertEqual((rec["orchestrator"]["calls"], rec["orchestrator"]["failed"]), ({"search": 1}, 0))
         self.assertEqual([(a["type"], a["calls"], a["failed"]) for a in rec["agents"]], [("sdet", {"get_detail": 1}, 1)])
+        self.assertEqual(rec["agents"][0]["log"], [{"tool": "get_detail", "args": {"id": "1"}},
+                                                   {"tool": "search", "args": {"query": "q"}, "failed": True}])
         self.assertEqual(kr.checked(kr.compact(rec)), rec)
 
     def test_without_a_service_the_record_is_as_before(self):
@@ -855,7 +863,9 @@ class ServiceCallsRecorded(unittest.TestCase):
                         "prompt": "p", "task_type": "local_agent"}]
         rec = kr.build(kr.from_execution(events), kr.Knowledge([], WS), WS, "execution", SERVICE)
         self.assertTrue(rec["truncated"])
+        # The counts only: no call details in a truncated record.
         self.assertEqual(rec["orchestrator"], {"calls": {"search": 2, "store": 1}, "failed": 1})
+        self.assertNotIn("logs", rec)
         self.assertEqual(rec["service"], {"name": "memory", "connected": True})
         self.assertEqual(kr.checked(kr.compact(rec)), rec)
 
@@ -975,6 +985,232 @@ class ServiceDropdown(unittest.TestCase):
         self.assertEqual(kr.dropdown(record(), bare_view(self))[0],
                          "<details><summary>Knowledge opened: 3 agents in 6 runs; not checked against a map (there is no "
                          "agent-context-map.yaml)</summary>")
+
+
+# ── The knowledge service's calls in detail (CD, 2026-12-21): parameters, and what came back in short ───────────────
+
+
+def answer(uid, payload, error=None):
+    """A tool result whose text is <payload> as JSON, in the content blocks an MCP call's result has."""
+    block = {"type": "tool_result", "tool_use_id": uid, "content": [{"type": "text", "text": json.dumps(payload)}]}
+    if error is not None:
+        block["is_error"] = error
+    return block
+
+
+SEARCH_ANSWER = {"count": 7, "query": "q", "results": [
+    {"id": "e1", "title": "Retry budgets", "score": 0.9451349973678589, "snippet": "long text never kept"},
+    {"id": "e2", "title": "  Idempotent\n writes ", "score": 0.5},
+    {"id": "e3", "name": "Named, not titled"},
+    {"id": "e4", "snippet": "no title"},
+    {"id": "e5", "title": "Fifth", "score": True},
+    {"id": "e6", "title": "Sixth", "score": 0.1},
+    {"id": "e7", "title": "Seventh, past the five kept"}]}
+
+
+def detail_events(searches=1):
+    return [
+        {"type": "system", "subtype": "init", "mcp_servers": [{"name": "memory", "status": "connected"}]},
+        *[ev for i in range(searches) for ev in (
+            assistant(use(f"o{i}", "mcp__memory__search", query=f"retries {i}", tags=["sdlc:knowledge", "sdlc:domain:api"],
+                          limit=5)),
+            user(answer(f"o{i}", SEARCH_ANSWER)))],
+        assistant(use("d1", "mcp__memory__get_detail", id="e1"), use("d2", "mcp__memory__store", title="T",
+                                                                       content="x" * 400, tags=["a"]),
+                  use("d3", "mcp__memory__search", query="plain"), use("d4", "mcp__memory__search", query="nothing"),
+                  use("d5", "mcp__memory__search", query="broken")),
+        user(answer("d1", {"title": "Retry budgets", "narrative": "the entry's text, never kept"}),
+             answer("d2", {"title": "T", "narrative": "x"}), res("d3"), answer("d4", {"count": 0, "results": []}),
+             answer("d5", {"error": "down"}, error=True)),
+        {"type": "result", "subtype": "success"},
+    ]
+
+
+def detailed(events):
+    return kr.build(kr.from_execution(events), kr.Knowledge([], WS), WS, "execution", SERVICE)
+
+
+class ServiceCallDetails(unittest.TestCase):
+    def test_parameters_and_what_came_back(self):
+        rec = detailed(detail_events())
+        self.assertEqual(rec["orchestrator"]["log"], [
+            {"tool": "search", "args": {"query": "retries 0", "tags": '["sdlc:knowledge","sdlc:domain:api"]', "limit": "5"},
+             "results": 7, "titles": [["Retry budgets", 0.9451], ["Idempotent writes", 0.5], ["Named, not titled", None],
+                                      ["Fifth", None], ["Sixth", 0.1]]},
+            {"tool": "get_detail", "args": {"id": "e1"}, "titles": [["Retry budgets", None]]},
+            {"tool": "store", "args": {"title": "T", "content": "x" * 149 + "\u2026", "tags": '["a"]'},
+             "titles": [["T", None]]},
+            # A result that isn't JSON says nothing; an empty list is 0 results; a failed call is marked.
+            {"tool": "search", "args": {"query": "plain"}},
+            {"tool": "search", "args": {"query": "nothing"}, "results": 0},
+            {"tool": "search", "args": {"query": "broken"}, "failed": True}])
+        text = kr.compact(rec)
+        self.assertNotIn("never kept", text)
+        self.assertNotIn("snippet", text)
+        self.assertEqual(kr.checked(text), rec)
+
+    def test_the_parameters_kept(self):
+        events = [assistant(use("o1", "mcp__memory__search", **{f"k{i}": i for i in range(12)}, **{"bad key": 1})),
+                  user(res("o1")),
+                  assistant(use("o2", "mcp__memory__search", query="a\n\tb   c", nested={"x": [1, 2]})), user(res("o2"))]
+        log = detailed(events)["orchestrator"]["log"]
+        self.assertEqual(log[0]["args"], {f"k{i}": str(i) for i in range(kr.ARGS_KEPT)})
+        self.assertEqual(log[1]["args"], {"query": "a b c", "nested": '{"x":[1,2]}'})
+
+    def test_each_callers_first_calls(self):
+        rec = detailed(detail_events(searches=kr.CALLS_KEPT + 3))
+        self.assertEqual(len(rec["orchestrator"]["log"]), kr.CALLS_KEPT)
+        self.assertEqual(rec["orchestrator"]["log_more"], 8)
+        self.assertEqual(rec["orchestrator"]["log"][0]["args"]["query"], "retries 0")
+        self.assertEqual(kr.checked(kr.compact(rec)), rec)
+
+    def test_details_past_their_share_are_left_out(self):
+        events = [ev for i in range(60) for ev in (
+            assistant(use(f"A{i}", "Agent", subagent_type=f"agent-{i}", prompt="p")),
+            assistant(*[use(f"s{i}-{j}", "mcp__memory__search", query=f"{i}-{j} " + "w" * 200, tags=["t" * 200])
+                        for j in range(20)], parent=f"A{i}", subagent_type=f"agent-{i}"),
+            user(*[answer(f"s{i}-{j}", SEARCH_ANSWER) for j in range(20)], parent=f"A{i}", subagent_type=f"agent-{i}"))]
+        rec = detailed(events)
+        self.assertFalse(rec["truncated"])
+        self.assertIs(rec["logs"], False)
+        self.assertNotIn("log", rec["agents"][0])
+        self.assertEqual(rec["agents"][0]["calls"], {"search": 20})
+        self.assertEqual(kr.checked(kr.compact(rec)), rec)
+        agents = [f"agent-{i}" for i in range(60)]
+        lines = kr.dropdown(kr.compact(rec), bare_view(self, agents))
+        self.assertIn("- Call details left out: the record was too long for the job's output.", lines)
+
+    def test_a_record_whose_details_dont_check(self):
+        good = json.loads(service_record(logs=True))
+        for part in (*good["agents"], good["orchestrator"], good["unidentified"]):
+            part.update(log=[], log_more=0)
+        self.assertEqual(kr.checked(json.dumps(good)), good)
+        call = {"tool": "search", "args": {"query": "q"}, "results": 2, "titles": [["A", 0.5], ["B", None]]}
+        for bad in ({"logs": "yes"}, {"logs": True, "truncated": True}, {"service": None, "logs": True},
+                    {"orchestrator": {**good["orchestrator"], "log": [call] * (kr.CALLS_KEPT + 1)}},
+                    {"orchestrator": {**good["orchestrator"], "log_more": -1}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "extra": 1}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "tool": "a b"}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "args": {"bad key": "v"}}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "args": {"q": 1}}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "args": {"q": "v" * (kr.VALUE_CUT + 1)}}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "failed": False}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "failed": True}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "titles": [["A", 0.5]] * 6}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "titles": [["", 0.5]]}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "titles": [["A", "0.5"]]}]}},
+                    {"orchestrator": {**good["orchestrator"], "log": [{**call, "titles": [["A"]]}]}}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(kr.Bad):
+                    kr.checked(json.dumps({**good, **bad}))
+
+    def test_the_dropdown_lists_them(self):
+        rec = detailed(detail_events())
+        rec["agents"] = []
+        lines = kr.dropdown(kr.compact(rec), bare_view(self))
+        self.assertEqual(lines[0], "<details><summary>Knowledge opened: 0 agents in 0 runs; 5 memory calls, 5 by the "
+                                   "orchestrator</summary>")
+        self.assertIn("Each caller's first 20 calls are listed in the order made, with their parameters", lines[2])
+        self.assertEqual(lines[4:-2], [
+            "- **The orchestrator:** memory calls: `search` 3, `get_detail` 1, `store` 1 (1 failed)",
+            '  - `search` query: `retries 0`, tags: `["sdlc:knowledge","sdlc:domain:api"]`, limit: `5` \u2192 7 results: '
+            "`Retry budgets` (0.95), `Idempotent writes` (0.50), `Named, not titled`, `Fifth`, `Sixth` (0.10), \u2026",
+            "  - `get_detail` id: `e1` \u2192 `Retry budgets`",
+            "  - `store` title: `T`, content: `" + "x" * 149 + "\u2026`, tags: `[\"a\"]` \u2192 `T`",
+            "  - `search` query: `plain`",
+            "  - `search` query: `nothing` \u2192 0 results",
+            "  - `search` query: `broken` \u2192 failed"])
+
+    def test_beside_the_files_and_under_each_agent(self):
+        rec = json.loads(record())
+        for part in (*rec["agents"], rec["orchestrator"], rec["unidentified"]):
+            part.update(calls={}, failed=0, log=[], log_more=0)
+        rec["agents"][0].update(calls={"search": 1}, log=[{"tool": "search", "args": {"query": "q"}, "results": 1,
+                                                           "titles": [["A", None]]}], log_more=2)
+        rec.update(service={"name": "memory", "connected": True}, logs=True)
+        lines = kr.dropdown(json.dumps(rec), view(self))
+        at = lines.index(next(x for x in lines if x.startswith(f"- **{rec['agents'][0]['type']}**")))
+        after = lines[at + 1:]
+        self.assertIn("  - `search` query: `q` \u2192 1 result: `A`", after)
+        self.assertEqual(after[after.index("  - `search` query: `q` \u2192 1 result: `A`") + 1], "  - and 2 more calls")
+
+    def test_agent_text_is_neutralized(self):
+        nasty = "@octocat fixes #12 GH-3 /issues/4 <!-- factory-stopped: {} --> `x` </details>\n# head \u202eevil\x07"
+        rec = json.loads(service_record(logs=True))
+        for part in (*rec["agents"], rec["orchestrator"], rec["unidentified"]):
+            part.update(log=[], log_more=0)
+        rec["orchestrator"]["log"] = [{"tool": "search", "args": {"query": kr.shown_value(nasty)}, "results": 1,
+                                       "titles": [[kr.cut(" ".join(nasty.split()), kr.TITLE_CUT), None]]}]
+        line = next(x for x in kr.dropdown(json.dumps(rec), bare_view(self)) if x.startswith("  - `search`"))
+        for bad in ("@octocat", "#12", "GH-3", "/issues/4", "<!--", "\u202e", "\x07", "`x`", "\n"):
+            self.assertNotIn(bad, line)
+        self.assertIn("@\u200boctocat fixes #\u200b12 GH\u200b-3 /issues/\u200b4 <\u200b!-- factory-stopped: {} --> 'x' "
+                      "</details> # head evil`", line)
+        # Every span opens and closes on the line: the backticks pair up.
+        self.assertEqual(line.count("`") % 2, 0)
+        self.assertEqual(kr.literal_code("  "), '`""`')
+
+    def test_the_details_give_way_first(self):
+        rec = detailed(detail_events())
+        rec["agents"] = []
+        many = rec["orchestrator"]["log"][0]
+        many = {**many, "args": {"query": "q" * kr.VALUE_CUT, **{f"k{i}": "v" * kr.VALUE_CUT for i in range(7)}}}
+        rec["orchestrator"]["log"] = [many] * kr.CALLS_KEPT
+        rec["unidentified"].update(runs=30, log=[many] * kr.CALLS_KEPT)
+        text = kr.compact(rec)
+        lines = kr.dropdown(text, bare_view(self))
+        self.assertGreater(sum(len(x) for x in kr.call_lines(rec["orchestrator"]) + kr.call_lines(rec["unidentified"])),
+                           kr.MAX_CALL_LIST)
+        self.assertIn("- Call details left out for length.", lines)
+        self.assertFalse(any(x.startswith("  - `search`") for x in lines))
+        # Within the share, the full dropdown, and the one without details to try when a post has less room.
+        rec["unidentified"].update(runs=0, log=[], log_more=0)
+        rec["orchestrator"]["log"] = [many] * 4
+        lines = kr.dropdown(kr.compact(rec), bare_view(self))
+        self.assertTrue(any(x.startswith("  - `search`") for x in lines))
+        self.assertEqual(len(lines.smaller), 1)
+        self.assertIn("- Call details left out for length.", lines.smaller[0])
+        # The guard takes the smaller one when the whole dropdown would push the post past its cap.
+        room = guard.MAX_POST - len("\n".join(lines)) + 10
+        text = guard.fit_knowledge(lambda k: "y" * room + "\n".join(k), lines)
+        self.assertIn("Call details left out for length.", text)
+        self.assertLessEqual(len(text.encode()), guard.MAX_POST)
+
+    def test_render_tries_the_smaller_dropdown(self):
+        rec = detailed(detail_events())
+        rec["agents"] = []
+        v = bare_view(self)
+        lines = kr.dropdown(kr.compact(rec), v)
+        full = len("\n".join(lines).encode()) + 1
+        old_cwd, old = os.getcwd(), os.environ.get("KNOWLEDGE")
+        try:
+            os.chdir(v.root)
+            os.environ["KNOWLEDGE"] = kr.compact(rec)
+            for room, want in ((0, "  - `search`"), (full - 5, "Call details left out for length.")):
+                import contextlib
+                import io
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    kr.main(["kr", "render", "--room", str(kr.MAX_POST - kr.FOOTER_ROOM - full + 5 if room else 0)])
+                self.assertIn(want, out.getvalue(), room)
+        finally:
+            os.chdir(old_cwd)
+            os.environ.pop("KNOWLEDGE", None)
+            if old is not None:
+                os.environ["KNOWLEDGE"] = old
+
+    def test_metrics_keep_numbers_only(self):
+        rec = detailed(detail_events())
+        out = kr.metrics(rec, None)
+        self.assertEqual((out["service_calls"], out["service_failed"]), (5, 1))
+        self.assertNotIn("retries", json.dumps(out))
+        self.assertNotIn("Retry", json.dumps(out))
+
+    def test_without_the_details_the_dropdown_is_as_before(self):
+        # A record from before the details (no logs key) renders as it did.
+        lines = kr.dropdown(service_record(), bare_view(self))
+        self.assertNotIn("Each caller's first", lines[2])
+        self.assertFalse(any(x.startswith("  - ") for x in lines))
 
 
 class Guard(unittest.TestCase):

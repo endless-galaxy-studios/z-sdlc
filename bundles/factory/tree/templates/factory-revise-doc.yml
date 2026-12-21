@@ -164,6 +164,7 @@ jobs:
       mcp: ${{ steps.mcp.outputs.why }}
       # An optional (required: false) MCP service the run went without: the guards print it in the PR or comment.
       mcp-soft: ${{ steps.mcp.outputs.soft }}
+      leftovers: ${{ steps.package.outputs.leftovers }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
       stats: ${{ steps.stats.outputs.stats }}
@@ -474,6 +475,19 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # What the agent left in the checkout without committing it (agent_job.sh bundle, leftovers.py): untracked files
+      # never stop a result from publishing, so they're kept here, size-capped, for CD to fetch one that was meant to be
+      # part of the work. The post names them (LEFTOVERS).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.package.outputs.leftovers != ''
+        continue-on-error: true
+        with:
+          name: revise-doc-leftovers
+          path: ${{ runner.temp }}/leftovers
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Record cost and models for the comment
         id: stats
         if: always() && steps.claude.outputs.execution_file != ''
@@ -602,6 +616,7 @@ jobs:
           STATS: ${{ needs.revise.outputs.stats }}
           KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
+          LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
           ISSUE: ${{ needs.gate.outputs.issue }}
           STAGE: ${{ needs.gate.outputs.stage }}
           DOCUMENT: ${{ needs.gate.outputs.document }}
@@ -685,6 +700,7 @@ jobs:
           REQUESTS: ${{ needs.gate.outputs.requests }}
           CUTOFF: ${{ needs.gate.outputs.cutoff }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
+          LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
         run: |
           set -euo pipefail
           if [ "${RESOLVE:-}" = true ] || [ "${STOPPED:-}" = yes ]; then

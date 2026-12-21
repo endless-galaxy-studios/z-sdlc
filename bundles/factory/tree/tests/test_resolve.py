@@ -116,8 +116,15 @@ class Fixture(unittest.TestCase):
         for f in files.values():
             f.write_text("")
         env = {**os.environ, "CHECKS": str(checks), "MERGED": self.merged, "GITHUB_OUTPUT": str(files["output"]),
-               "GITHUB_STEP_SUMMARY": str(files["summary"])}
-        r = subprocess.run(["bash", str(FACTORY / "agent_job.sh"), "bundle", self.base, str(out), "done", "done"],
+               "GITHUB_STEP_SUMMARY": str(files["summary"]), "RUNNER_TEMP": str(self.root / "temp")}
+        # bundle runs leftovers.py with the job image's interpreter by path: the copy under test names this one.
+        tree = self.root / "tree"
+        if not tree.is_dir():
+            tree.mkdir()
+            (tree / "agent_job.sh").write_text((FACTORY / "agent_job.sh").read_text()
+                                               .replace("/usr/local/bin/python3", sys.executable))
+            (tree / "leftovers.py").write_text((FACTORY / "leftovers.py").read_text())
+        r = subprocess.run(["bash", str(tree / "agent_job.sh"), "bundle", self.base, str(out), "done", "done"],
                            cwd=self.work, env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("bundle=yes", files["output"].read_text())

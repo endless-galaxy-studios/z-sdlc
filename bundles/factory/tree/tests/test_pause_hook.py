@@ -121,6 +121,87 @@ class Decisions(unittest.TestCase):
         self.assertIn("factory:pause", self.reason(bash("npm test"), **budget))
 
 
+class BeforeTheResult(unittest.TestCase):
+    """The check before the result (CD, 2026-12-21): the main agent's result call is turned back once while the checkout
+    holds what it didn't commit, so it can still act; the same leftovers a second time go through, since an untracked
+    file never stops the result and the agent may have no way to remove it (the pilot project's #92)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = pathlib.Path(self.tmp.name)
+        self.repo, self.state, self.excludes = root / "ws", root / "told", root / "excludes"
+        self.repo.mkdir()
+        self.excludes.write_text("/.bashrc\n")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@e"]
+        subprocess.run(g + ["init", "-q"], cwd=self.repo, check=True)
+        (self.repo / "a.txt").write_text("a\n")
+        subprocess.run(g + ["add", "-A"], cwd=self.repo, check=True)
+        subprocess.run(g + ["commit", "-q", "-m", "base"], cwd=self.repo, check=True)
+
+    def result(self, agent=None):
+        return pause_hook.before_result(call("StructuredOutput", agent, status="done"), self.state, str(self.repo),
+                                        str(self.excludes))
+
+    def test_a_clean_checkout_goes_through(self):
+        self.assertIsNone(self.result())
+        self.assertFalse(self.state.exists())
+
+    def test_a_leftover_is_told_once(self):
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts" / ".probe").write_text("")
+        out = self.result()
+        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertTrue(reason.startswith("Before you return: the checkout has untracked files you didn't commit: "
+                                          "scripts/.probe. Commit what is part of the work"), reason)
+        self.assertIn("An untracked file never stops the result", reason)
+        # The same leftovers again: through, so a file it can't remove never strands the run.
+        self.assertIsNone(self.result())
+        # Something new: told again.
+        (self.repo / "a.txt").write_text("changed\n")
+        reason = self.result()["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("changes to tracked files and untracked files you didn't commit: a.txt, scripts/.probe", reason)
+        self.assertIsNone(self.result())
+
+    def test_only_the_main_agents_result(self):
+        (self.repo / "x.txt").write_text("x")
+        self.assertIsNone(self.result(agent="a1"))
+        self.assertIsNone(pause_hook.before_result(bash("npm test"), self.state, str(self.repo), str(self.excludes)))
+
+    def test_the_jobs_excludes_are_read(self):
+        (self.repo / ".bashrc").write_text("")
+        self.assertIsNone(self.result())
+
+    def test_what_it_cant_read_goes_through(self):
+        self.assertIsNone(pause_hook.before_result(call("StructuredOutput", status="done"), self.state,
+                                                   str(self.repo / "missing"), str(self.excludes)))
+        (self.repo / "x.txt").write_text("x")
+        self.state.parent.chmod(0o500)
+        self.addCleanup(self.state.parent.chmod, 0o700)
+        self.assertIsNone(self.result(), "a state it can't write lets the result go, rather than refuse it for ever")
+
+    def test_as_installed_and_not_while_paused_or_past_the_budget(self):
+        (self.repo / "x.txt").write_text("x")
+        pause, start = pathlib.Path(self.tmp.name) / "pause", pathlib.Path(self.tmp.name) / "start"
+        args = [sys.executable, "-I", str(FACTORY / "pause_hook.py"), "check", "--pause", str(pause), "--start",
+                str(start), "--minutes", "240", "--margin", "20", "--leftovers", str(self.state), "--excludes",
+                str(self.excludes), "--workspace", str(self.repo)]
+        event = json.dumps(call("StructuredOutput", status="done"))
+        pause.touch()
+        r = subprocess.run(args, input=event, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        pause.unlink()
+        start.touch()
+        began = time.time() - 230 * 60
+        os.utime(start, (began, began))
+        r = subprocess.run(args, input=event, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        os.utime(start, None)
+        r = subprocess.run(args, input=event, capture_output=True, text=True, cwd=self.tmp.name)
+        self.assertIn("Before you return", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+
+
 class Command(unittest.TestCase):
     """The hook as Claude Code runs it: the event on stdin, a decision (or nothing) on stdout, always exit 0."""
 
@@ -205,6 +286,10 @@ class Wiring(unittest.TestCase):
                     watch = steps[names.index("Watch for factory:pause")]["run"]
                     self.assertIn('"$GITHUB_WORKSPACE/.factory/pause"', watch)
                     self.assertIn('--start "$RUNNER_TEMP/agent-start"', run)
+                    # The check before the result, on the job's checkout and frozen excludes, its state outside the
+                    # sandbox's reach.
+                    self.assertIn('--leftovers "$RUNNER_TEMP/leftovers-told" --excludes "$CHECKS/excludes" '
+                                  '--workspace "$GITHUB_WORKSPACE"', run)
                     mark = names.index("Mark the agent's start")
                     self.assertIn('touch "$RUNNER_TEMP/agent-start"', steps[mark]["run"])
                     self.assertLess(mark, agent)
@@ -266,10 +351,12 @@ class SmokeProbe(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def install(self):
+    def install(self, leftovers=True):
+        extra = ["--leftovers", str(self.root / "told"), "--excludes", "/dev/null", "--workspace", str(self.root / "w")] \
+            if leftovers else []
         subprocess.run([sys.executable, "-I", str(FACTORY / "pause_hook.py"), "install", str(self.settings),
-                        "--pause", str(self.pause), "--start", str(self.start), "--minutes", "240", "--margin", "20"],
-                       check=True)
+                        "--pause", str(self.pause), "--start", str(self.start), "--minutes", "240", "--margin", "20",
+                        *extra], check=True)
 
     def write(self, settings):
         self.settings.parent.mkdir(parents=True, exist_ok=True)
@@ -278,7 +365,8 @@ class SmokeProbe(unittest.TestCase):
     def stand_in(self, code, matcher="*", managed_only=True):
         """Managed settings whose hook runs `code` in Python, with the real hook's options."""
         command = shlex.join([sys.executable, "-c", code, "--pause", str(self.pause), "--start", str(self.start),
-                              "--minutes", "240", "--margin", "20"])
+                              "--minutes", "240", "--margin", "20", "--leftovers", str(self.root / "told"),
+                              "--excludes", "/dev/null", "--workspace", str(self.root / "w")])
         self.write({"allowManagedHooksOnly": managed_only, "hooks": {"PreToolUse": [
             {"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}})
 
@@ -298,6 +386,9 @@ class SmokeProbe(unittest.TestCase):
         for row in ("| no pause file: Bash | allowed | allowed |", "| paused: Bash | denied | denied: CD has paused",
                     "| paused: a subagent's Bash | denied | denied: CD has paused", "| paused: git commit | allowed |",
                     "| paused: the result | allowed |", "| pause lifted: Bash | allowed | allowed |",
+                    "| clean checkout: the result | allowed | allowed |",
+                    "| a leftover: the result | denied | denied: Before you return: the checkout has untracked files",
+                    "| the same leftover again: the result | allowed | allowed |",
                     "| budget not spent: Bash | allowed |", "| budget spent: Bash | denied | denied: This run's time"):
             self.assertIn(row, out)
         self.assertEqual(self.errors(out), [])
@@ -312,7 +403,8 @@ class SmokeProbe(unittest.TestCase):
         errors = self.errors(out)
         self.assertIn("::error::paused: Bash: expected denied, got allowed", errors)
         self.assertIn("::error::budget spent: Bash: expected denied, got allowed", errors)
-        self.assertEqual(len(errors), 4, errors)
+        self.assertIn("::error::a leftover: the result: expected denied, got allowed", errors)
+        self.assertEqual(len(errors), 5, errors)
 
     def test_a_hook_that_fails_lets_the_call_go_on_and_fails_the_probe(self):
         self.stand_in("import sys; sys.exit('broken')")

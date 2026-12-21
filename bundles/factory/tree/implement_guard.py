@@ -1115,9 +1115,10 @@ def with_notes(build, options):
 
 def note_options(stage, base, head, merged=""):
     """The workflow's own notes for a body or comment, fullest first (with_notes): the soft notice for an optional MCP
-    service the run went without (MCP_SOFT), and, for a code stage while the project keeps the user-data rule on, the
-    email note."""
-    soft = soft_notice(os.environ.get("MCP_SOFT", ""))
+    service the run went without (MCP_SOFT) and the files the agent left uncommitted (LEFTOVERS), which always stay,
+    and, for a code stage while the project keeps the user-data rule on, the email note."""
+    soft = "\n\n".join(n for n in (soft_notice(os.environ.get("MCP_SOFT", "")),
+                                    leftovers_notice(os.environ.get("LEFTOVERS", ""))) if n)
     email = email_notice(email_locations(base, head, merged)) \
         if stage in CODE_STAGES + ("revise",) and user_data_rule() else ""
     full = "\n\n".join(n for n in (soft, email) if n)
@@ -1750,14 +1751,18 @@ def stopped_marker(result, head, resolve=False):
 
 
 def fit_knowledge(render, knowledge):
-    """A body or comment with its knowledge dropdown, or with the one line that stands in for it when the dropdown
-    would take it past MAX_POST, or with neither when that line would too: the record never costs the post."""
+    """A body or comment with its knowledge dropdown, or a smaller one (its `smaller`) when it would take the post past
+    MAX_POST, or the one line that stands in for it when none fits, or neither when that line would take it past too:
+    the record never costs the post."""
     text = render(knowledge)
-    if knowledge and len(text.encode()) > MAX_POST:
-        text = render(knowledge_record.not_recorded("left out: this post is at its size cap"))
-        if len(text.encode()) > MAX_POST:
-            text = render([])
-    return text
+    if not knowledge or len(text.encode()) <= MAX_POST:
+        return text
+    # A smaller dropdown first (knowledge_record.Lines: the call details, then the file lists, left out), then the line.
+    for smaller in (*getattr(knowledge, "smaller", ()), knowledge_record.not_recorded("left out: this post is at its size cap")):
+        text = render(smaller)
+        if len(text.encode()) <= MAX_POST:
+            return text
+    return render([])
 
 
 # mcp_check.py's `soft` output, as soft_output() writes it: `name:not-connected` or `name:tool-missing=tool+tool`,
@@ -1825,6 +1830,38 @@ def soft_notice(raw):
                         "listed for it were available")
     return ("**Optional services missing from this run:** " + "; ".join(said) + ". The run went on without them, "
             "and nothing the agent says about what they hold was checked by the run.")
+
+
+# The files the agent left in the checkout without committing them (agent_job.sh bundle's `leftovers`): how many name.
+MAX_LEFTOVERS_SHOWN = 10
+LEFTOVERS_UNREADABLE = ("**Not published:** the agent left files in the checkout it never committed, and the factory "
+                        "couldn't read which. They're in this run's leftovers artifact for 7 days.")
+
+
+def leftovers_notice(raw):
+    """The paragraph a post carries when the agent left untracked files it never committed (LEFTOVERS, agent_job.sh
+    bundle's output: {n, paths, kept}). They aren't published, which loses nothing that was committed, and the run's
+    leftovers artifact keeps them, so CD can fetch one that was meant to be part of the work. "" when there were none;
+    a fixed line when the value can't be read."""
+    if not raw.strip():
+        return ""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return LEFTOVERS_UNREADABLE
+    n, paths, kept = (data.get(k) for k in ("n", "paths", "kept")) if isinstance(data, dict) else (None, None, None)
+    if not (isinstance(n, int) and not isinstance(n, bool) and n > 0 and isinstance(paths, list) and paths
+            and all(isinstance(x, str) and x for x in paths) and isinstance(kept, int) and not isinstance(kept, bool)
+            and 0 <= kept <= n):
+        return LEFTOVERS_UNREADABLE
+    shown = [path_text(x) for x in paths[:MAX_LEFTOVERS_SHOWN]]
+    more = n - len(shown)
+    where = ("They're in this run's leftovers artifact for 7 days." if kept == n
+             else f"This run's leftovers artifact keeps {kept} of them for 7 days: links, very large files and names "
+                  f"an upload can't take are left out.")
+    return (f"**Not published:** the agent left {n} file{'s' if n != 1 else ''} in the checkout it never committed: "
+            + ", ".join(shown) + (f", and {more} more" if more > 0 else "") + f". {where} If one was meant to be part "
+            "of the work, add it in a revision.")
 
 
 def run_stats(stats):

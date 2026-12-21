@@ -506,6 +506,46 @@ def without_writer_markers(body):
 
 
 
+class LeftoversNotice(unittest.TestCase):
+    """Files the agent left in the checkout without committing them (agent_job.sh bundle's leftovers): they never stop
+    a result (CD, 2026-12-21), and the post says what wasn't published and where it's kept."""
+
+    def test_none(self):
+        self.assertEqual(guard.leftovers_notice(""), "")
+        self.assertEqual(guard.leftovers_notice("  "), "")
+
+    def test_named_and_kept(self):
+        line = guard.leftovers_notice(json.dumps({"n": 1, "paths": ["scripts/.probe"], "kept": 1}))
+        self.assertEqual(line, "**Not published:** the agent left 1 file in the checkout it never committed: "
+                               "`scripts/.probe`. They're in this run's leftovers artifact for 7 days. If one was meant "
+                               "to be part of the work, add it in a revision.")
+
+    def test_many_some_not_kept(self):
+        paths = [f"out/f{i}.txt" for i in range(50)]
+        line = guard.leftovers_notice(json.dumps({"n": 75, "paths": paths, "kept": 60}))
+        self.assertIn("the agent left 75 files", line)
+        self.assertIn("`out/f9.txt`, and 65 more.", line)
+        self.assertNotIn("out/f10.txt", line)
+        self.assertIn("keeps 60 of them for 7 days", line)
+
+    def test_an_agent_chosen_name_is_neutralized(self):
+        line = guard.leftovers_notice(json.dumps({"n": 1, "paths": ["@octocat fixes #12 `x` <!--"], "kept": 0}))
+        for bad in ("@octocat", "#12", "`x`", "<!--"):
+            self.assertNotIn(bad, line)
+
+    def test_unreadable(self):
+        for raw in ("{nope", "[1]", json.dumps({"n": 0, "paths": [], "kept": 0}),
+                    json.dumps({"n": 1, "paths": [""], "kept": 0}), json.dumps({"n": 1, "paths": ["a"], "kept": 2}),
+                    json.dumps({"n": True, "paths": ["a"], "kept": 0})):
+            with self.subTest(raw=raw):
+                self.assertEqual(guard.leftovers_notice(raw), guard.LEFTOVERS_UNREADABLE)
+
+    def test_it_joins_the_notes_that_always_stay(self):
+        with mock.patch.dict(os.environ, {"MCP_SOFT": "", "LEFTOVERS": json.dumps({"n": 1, "paths": ["a"], "kept": 1})}):
+            options = guard.note_options("plan", "", "")
+        self.assertTrue(all(o.startswith("**Not published:**") for o in options), options)
+
+
 class SoftNotice(unittest.TestCase):
     """An optional MCP service the run went without: the guards print a line built from validated names and fixed
     phrases, in every PR body and comment, so the agent can't claim it checked what it never had."""
@@ -2018,6 +2058,14 @@ class FocusDiffs(unittest.TestCase):
         body, _ = self.publish(self.base, "implement", Result().ok(), env={"MCP_SOFT": "sentry:not-connected"})
         self.assertLess(body.index("Optional services missing"), body.index("Email-shaped text"))
         self.assertLess(body.index("Email-shaped text"), body.index("## The problem"))
+
+    def test_the_leftovers_notice_in_a_published_body(self):
+        self.agent_adds([("app/a.py", "a = 1\n")])
+        body, _ = self.publish(self.base, "implement", Result().ok(),
+                               env={"LEFTOVERS": json.dumps({"n": 1, "paths": ["scripts/.probe"], "kept": 1})})
+        self.assertIn("**Not published:** the agent left 1 file in the checkout it never committed: `scripts/.probe`.",
+                      body)
+        self.assertLess(body.index("Not published"), body.index("## The problem"))
 
     def test_the_note_never_pushes_the_body_over_the_cap(self):
         # The body's own optional parts (the brief's copy) give way first (markers.fit); with them gone, the note shrinks

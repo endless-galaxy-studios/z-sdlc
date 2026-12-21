@@ -198,6 +198,7 @@ jobs:
       mcp: ${{ steps.mcp.outputs.why }}
       # An optional (required: false) MCP service the run went without: the guards print it in the PR or comment.
       mcp-soft: ${{ steps.mcp.outputs.soft }}
+      leftovers: ${{ steps.package.outputs.leftovers }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
       # A revision that merged first and stopped at the merge: nothing to push, and the writer says why.
@@ -516,6 +517,19 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # What the agent left in the checkout without committing it (agent_job.sh bundle, leftovers.py): untracked files
+      # never stop a result from publishing, so they're kept here, size-capped, for CD to fetch one that was meant to be
+      # part of the work. The post names them (LEFTOVERS).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.package.outputs.leftovers != ''
+        continue-on-error: true
+        with:
+          name: revise-leftovers
+          path: ${{ runner.temp }}/leftovers
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+
       # The browser evidence the agent left in .factory/evidence/ (process/factory.md D6 rule 7), checked and packed by
       # frozen code after quiesce: screenshots, one video and one trace, as recorded and capped, and
       # a report that runs no script. Each goes up as its own unzipped artifact, which opens in the browser; the
@@ -708,6 +722,7 @@ jobs:
           STATS: ${{ needs.revise.outputs.stats }}
           KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
+          LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
           ISSUE: ${{ needs.gate.outputs.issue }}
           REVISION: ${{ needs.gate.outputs.revision }}
           PLAN: ${{ needs.gate.outputs.plan }}
@@ -827,6 +842,7 @@ jobs:
           STOPPED: ${{ needs.revise.outputs.stopped }}
           MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
+          LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
         run: |
           set -euo pipefail
           # An optional MCP service the run went without: the guard's comment says it; the two comments built here (a

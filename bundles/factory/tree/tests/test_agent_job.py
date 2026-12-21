@@ -450,6 +450,12 @@ class Repo(AgentJob):
         self.checks.mkdir(mode=0o700)
         self.base = git("rev-parse", "HEAD", cwd=self.repo).strip()
         self.bundle = self.temp / "implement" / "implement.bundle"
+        # bundle runs leftovers.py with the job image's interpreter by path: the copy under test names this one.
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "agent_job.sh").write_text(SCRIPT.read_text().replace("/usr/local/bin/python3", sys.executable))
+        shutil.copy(FACTORY / "leftovers.py", tree / "leftovers.py")
+        self.patched = tree / "agent_job.sh"
 
     def commit(self, name="b.txt"):
         (self.repo / name).write_text("b\n")
@@ -457,7 +463,8 @@ class Repo(AgentJob):
         git("commit", "-q", "-m", "work", cwd=self.repo)
 
     def bundle_run(self, status, *publishing):
-        return self.run_script("bundle", self.base, str(self.bundle), status, *publishing, cwd=self.repo)
+        return self.run_script("bundle", self.base, str(self.bundle), status, *publishing, script=self.patched,
+                               cwd=self.repo)
 
 
 class Bundle(Repo):
@@ -510,7 +517,7 @@ class Bundle(Repo):
         (self.repo / "a.txt").write_text("changed\n")
         r = self.bundle_run("done", *self.REVISE)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("::error::status done but the agent left uncommitted changes:", r.stdout)
+        self.assertIn("::error::status done but the agent left changes to tracked files uncommitted:", r.stdout)
         self.assertFalse(self.bundle.exists())
 
     def test_only_the_marked_status_may_come_back_empty(self):
@@ -560,11 +567,14 @@ class Bundle(Repo):
         (self.repo / "new.txt").write_text("new\n")
         r = self.bundle_run("split", "awaiting-approval", "escalated", "split")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("::error::status split but the agent left uncommitted changes:", r.stdout)
-        self.assertIn("a.txt", r.stdout)
+        self.assertIn("::error::status split but the agent left changes to tracked files uncommitted:\n  a.txt\n",
+                      r.stdout)
+        # The untracked file is named apart and kept: only the tracked change fails the result.
+        self.assertNotIn("new.txt", r.stdout.split("uncommitted:")[1])
         # The bundle stays, so the commits can be uploaded for CD; publish won't run.
         self.assertTrue(self.bundle.exists())
-        self.assertEqual(self.lines("output"), ["bundle=yes", "incomplete=yes"])
+        self.assertEqual(self.lines("output"), ['leftovers={"n":1,"paths":["new.txt"],"kept":1}', "bundle=yes",
+                                                "incomplete=yes"])
 
 
     def test_the_sandboxs_empty_placeholders_are_removed_before_the_check(self):
@@ -580,15 +590,16 @@ class Bundle(Repo):
         self.assertIn("removed the sandbox's empty placeholder .vscode\n", r.stdout)
         self.assertIn("removed the sandbox's empty placeholder .idea/", r.stdout)
         self.assertFalse((self.repo / ".bashrc").exists())
-        # One with content still fails the check, though the exclude hides it from git status.
+        # One with content is left in place and named as a leftover, though the exclude hides it from git status; it
+        # never stops the result.
         (self.repo / ".profile").write_text("export X=1\n")
         (self.repo / ".idea").mkdir()
         (self.repo / ".idea" / "workspace.xml").write_text("<x/>")
         (self.repo / ".zshrc").symlink_to("/dev/null")
         r = self.bundle_run("done", "done")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for name in (".profile", ".idea", ".zshrc"):
-            self.assertIn(f"?? {name}\n", r.stdout)
+            self.assertIn(f"\n  {name}\n", r.stdout)
         self.assertTrue((self.repo / ".zshrc").is_symlink())
 
     def test_one_the_project_ignores_isnt_the_checks(self):
@@ -651,15 +662,69 @@ class Excludes(Repo):
         r = self.bundle_run("done", "done")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("removed the sandbox's empty placeholder .bashrc", r.stdout)
-        # Still named: one with content at a mount point, and any other untracked file, each by its own path.
+        # Still named, as leftovers: one with content at a mount point, and any other untracked file, each by its own
+        # path. Neither stops the result.
         (self.repo / ".profile").write_text("export X=1\n")
         (self.repo / "src" / "Server" / "obj").mkdir()
         (self.repo / "src" / "Server" / "obj" / "out.txt").write_text("x")
+        self.files["output"].write_text("")
         r = self.bundle_run("done", "done")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("?? .profile\n", r.stdout)
-        self.assertIn("?? src/Server/obj/out.txt", r.stdout)
-        self.assertNotIn(".aspnet", r.stdout.split("uncommitted changes:")[1])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("\n  .profile\n", r.stdout)
+        self.assertIn("\n  src/Server/obj/out.txt\n", r.stdout)
+        self.assertNotIn(".aspnet", r.stdout.split("never committed")[1])
+        left = json.loads(self.lines("output")[0][len("leftovers="):])
+        self.assertEqual(sorted(left["paths"]), [".profile", "src/Server/obj/out.txt"])
+
+    def test_an_untracked_file_never_stops_a_result(self):
+        # The pilot project's #92: the agent's Write tool made scripts/.probe, which its sandboxed Bash couldn't
+        # remove, and the whole finished run was refused for it.
+        self.commit()
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts" / ".probe").write_text("")
+        r = self.bundle_run("done", "done", "escalated", "unfinished", "awaiting-approval")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::the agent left 1 untracked file(s) it never committed; they're not published, and "
+                      "the run's leftovers artifact keeps 1 of them:\n  scripts/.probe\n", r.stdout)
+        self.assertEqual(self.lines("output"), ['leftovers={"n":1,"paths":["scripts/.probe"],"kept":1}', "bundle=yes"])
+        self.assertTrue((self.temp / "leftovers" / "scripts" / ".probe").is_file())
+        # The commits are the agent's, and the leftover isn't among them.
+        self.assertNotIn("scripts/.probe", git("ls-tree", "-r", "--name-only", "HEAD", cwd=self.repo))
+        # An answer with no commit, and a leftover, still publishes its answer.
+        (self.temp / "leftovers").rename(self.temp / "first")
+        git("reset", "-q", "--hard", self.base, cwd=self.repo)
+        (self.repo / "scripts" / ".probe").write_text("")
+        r = self.bundle_run("done", *Bundle.REVISE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_what_the_leftovers_artifact_keeps(self):
+        self.commit()
+        (self.repo / "big.bin").write_bytes(b"x" * (5 * 1024 * 1024 + 1))
+        (self.repo / "link").symlink_to("a.txt")
+        (self.repo / "odd:name.txt").write_text("x")
+        (self.repo / "ok.txt").write_text("ok")
+        r = self.bundle_run("done", "done")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        left = json.loads(self.lines("output")[0][len("leftovers="):])
+        # Every one named; only the plain, small, uploadable file kept.
+        self.assertEqual((left["n"], sorted(left["paths"]), left["kept"]),
+                         (4, ["big.bin", "link", "odd:name.txt", "ok.txt"], 1))
+        kept = sorted(str(p.relative_to(self.temp / "leftovers")) for p in (self.temp / "leftovers").rglob("*"))
+        self.assertEqual(kept, ["ok.txt"])
+
+    def test_the_leftovers_reach_the_writer_and_the_artifact(self):
+        # Each workflow that bundles: the agent job's output, each writer's LEFTOVERS, and the upload, size-capped by
+        # leftovers.py, hidden files included (a probe file is often a dot file).
+        for wf in ("implement", "plan", "revise", "revise-doc"):
+            with self.subTest(wf=wf):
+                text = (FACTORY.parent / "workflows" / f"factory-{wf}.yml").read_text()
+                self.assertEqual(text.count("leftovers: ${{ steps.package.outputs.leftovers }}"), 1)
+                self.assertEqual(text.count("LEFTOVERS: ${{ needs."), 2)
+                step = text.split(f"name: {wf}-leftovers", 1)[1].split("\n\n", 1)[0]
+                self.assertIn("path: ${{ runner.temp }}/leftovers", step)
+                self.assertIn("include-hidden-files: true", step)
+                self.assertIn("if: always() && steps.package.outputs.leftovers != ''",
+                              text.split(f"name: {wf}-leftovers", 1)[0].rsplit("- uses:", 1)[1])
 
 
 class Quiesce(Repo):

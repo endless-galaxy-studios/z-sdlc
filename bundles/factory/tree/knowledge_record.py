@@ -25,11 +25,13 @@ Usage:
       when KNOWLEDGE isn't set. BYTES is how much of the post is written already: the dropdown gives way to one line,
       and that to nothing, rather than take the post past MAX_POST.
 
-The record holds what happened, never agent text: each subagent run's type, the knowledge files its dispatch prompt
-named and the ones it opened, the files the orchestrator opened, as types, paths and numbers; with a knowledge service,
-how many calls to each of its listed tools came back without an error, and how many failed, by the same callers (the
-tool's name and a count: never a query or an answer), and whether the run's init event saw the server connect. A file
-counts as opened
+The record holds what happened: each subagent run's type, the knowledge files its dispatch prompt named and the ones it
+opened, the files the orchestrator opened, as types, paths and numbers; with a knowledge service, how many calls to
+each of its listed tools came back without an error, and how many failed, by the same callers, and whether the run's
+init event saw the server connect. Its one agent text is the knowledge service's calls (CD, 2026-12-21): each caller's
+first CALLS_KEPT, in order, with each parameter cut to VALUE_CUT characters, and a short form of what came back (how
+many results and the first titles, never their text); the writer shows them only inside code spans, neutralized. The
+metrics record (metrics) keeps only numbers. A file counts as opened
 when a call whose result came back read it with Read (and the read didn't fail), grepped it with Grep, or ran a
 reading command on it in Bash (cat, head, tail, sed, awk, less, more, grep, rg, jq, yq, nl), a glob included. Glob,
 and a Grep or grep -r over a directory, don't count. In Bash it errs toward not counting: grep's pattern, an option's
@@ -86,9 +88,14 @@ BUILT_IN = {"general-purpose", "Explore", "Plan", "claude", "claude-code-guide",
 # A knowledge file's path, relative to ops/sdlc/knowledge/: plain enough to show in a code span.
 REL = re.compile(r"^[A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*$")
 MAX_RECORD = 16_000
+# The knowledge service's call details, on top of MAX_RECORD: the record travels as a job output into the writer step's
+# environment, where one variable can hold 128 KiB. Past it the details are left out and the counts stay.
+MAX_LOG = 48_000
 # The dropdown's share of a PR body or comment, and the whole post (implement_guard.MAX_POST, which a test holds this
 # to). The shell report steps pass how much of the post is written already (render --room).
 MAX_KNOWLEDGE = 6_000
+# The call details' own share, beside the dropdown's: past it, or past the post's room, they give way first.
+MAX_CALL_LIST = 24_000
 MAX_POST = 60_000
 FOOTER_ROOM = 400
 OPERATORS = set(";&|()")
@@ -101,6 +108,16 @@ SOURCES = ("execution", "sessions", "none", "no-snapshot")
 # A knowledge service's name and its tools' names, as services.py takes them.
 SERVICE_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 TOOL = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+# A knowledge service call's details (CD, 2026-12-21): each caller's first CALLS_KEPT calls; of each, its first
+# ARGS_KEPT parameters, each cut to VALUE_CUT characters, and of what came back the count and the first TITLES_KEPT
+# titles, each cut to TITLE_CUT, with their scores.
+CALLS_KEPT = 20
+ARGS_KEPT = 8
+VALUE_CUT = 150
+TITLES_KEPT = 5
+TITLE_CUT = 80
+ARG = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,39}$")
+CALL_KEYS = {"tool", "args", "failed", "results", "titles"}
 
 
 # ── Before the agent ────────────────────────────────────────────────────────────────────────────────────────────
@@ -242,6 +259,7 @@ class Run:
         self.uses = {}            # tool_use id -> (name, input), in order
         self.results = set()      # tool_use ids whose result came back
         self.errors = set()       # tool_use ids whose result was an error
+        self.outputs = {}         # tool_use id -> an MCP call's result content (what came back)
         self.cwd = None
         self.servers = None       # the orchestrator's: MCP server name -> the statuses its init events gave
 
@@ -257,6 +275,9 @@ class Run:
                 self.uses.setdefault(block["id"], (block.get("name"), block.get("input")))
             elif block.get("type") == "tool_result":
                 self.results.add(block.get("tool_use_id"))
+                used = self.uses.get(block.get("tool_use_id"))
+                if used and isinstance(used[0], str) and used[0].startswith("mcp__"):
+                    self.outputs[block.get("tool_use_id")] = block.get("content")
                 if block.get("is_error") is True:
                     self.errors.add(block.get("tool_use_id"))
 
@@ -731,6 +752,75 @@ def service_calls(run, service):
     return done, failed
 
 
+def cut(text, limit):
+    return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
+def shown_value(value):
+    """A parameter as the record keeps it: a string as it is, anything else as compact JSON, whitespace collapsed and
+    cut to VALUE_CUT."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return cut(" ".join(text.split()), VALUE_CUT)
+
+
+def score(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) < 1e9:
+        return round(float(value), 4)
+    return None
+
+
+def summary_of(content):
+    """What a call's result says, in short: (how many results, [(title, score)]), when its text is a JSON object with a
+    `results` list (its `count` when it gives one) or is that list, each result an object with a `title` (or `name`)
+    and maybe a `score`; or (None, [(title, None)]) for an object with a `title`, one entry read or saved. Anything
+    else: (None, None), and nothing is shown of it."""
+    text = text_of(content)
+    try:
+        data = json.loads(text) if text.lstrip().startswith(("{", "[")) else None
+    except (ValueError, RecursionError):
+        return None, None
+    items = data if isinstance(data, list) else data.get("results") if isinstance(data, dict) else None
+    if isinstance(items, list):
+        n = data.get("count") if isinstance(data, dict) else None
+        n = n if isinstance(n, int) and not isinstance(n, bool) and n >= len(items) else len(items)
+        titles = []
+        for item in items:
+            title = item.get("title", item.get("name")) if isinstance(item, dict) else None
+            if isinstance(title, str) and " ".join(title.split()):
+                titles.append([cut(" ".join(title.split()), TITLE_CUT), score(item.get("score"))])
+            if len(titles) == TITLES_KEPT:
+                break
+        return n, titles
+    if isinstance(data, dict) and isinstance(data.get("title"), str) and " ".join(data["title"].split()):
+        return None, [[cut(" ".join(data["title"].split()), TITLE_CUT), None]]
+    return None, None
+
+
+def service_log(run, service):
+    """One run's calls to the knowledge service's listed tools whose result came back, in order: each one's tool, its
+    parameters, whether it failed, and what its result says in short (summary_of)."""
+    name, tools = service
+    log = []
+    for uid, (tool, inp) in run.uses.items():
+        if tool not in tools or uid not in run.results:
+            continue
+        args = {}
+        for key, value in (inp.items() if isinstance(inp, dict) else ()):
+            if isinstance(key, str) and ARG.fullmatch(key) and len(args) < ARGS_KEPT:
+                args[key] = shown_value(value)
+        entry = {"tool": tool[len(f"mcp__{name}__"):], "args": args}
+        if uid in run.errors:
+            entry["failed"] = True
+        else:
+            n, titles = summary_of(run.outputs.get(uid))
+            if n is not None:
+                entry["results"] = n
+            if titles:
+                entry["titles"] = titles
+        log.append(entry)
+    return log
+
+
 def connected(runs, name):
     """Whether the run's init event saw the service connect: None when the record has no init event (the session
     files have none), and False when the server isn't among those it lists."""
@@ -748,6 +838,7 @@ def build(runs, knowledge, workspace, source, service=None):
     unidentified = {"runs": 0, "opened": collections.Counter()}
     # (kind, type) -> [calls by tool, failed]: the orchestrator's type is None, as an unidentified run's is.
     calls = collections.defaultdict(lambda: [collections.Counter(), 0])
+    logs = collections.defaultdict(list)
     for run in runs:
         files = opened(run, knowledge, workspace)
         if service:
@@ -755,6 +846,7 @@ def build(runs, knowledge, workspace, source, service=None):
             caller = (run.kind, None if run.kind == "orchestrator" else run.type)
             calls[caller][0].update(done)
             calls[caller][1] += failed
+            logs[caller] += service_log(run, service)
         if run.kind == "orchestrator":
             orchestrator.update(files)
             continue
@@ -795,6 +887,16 @@ def build(runs, knowledge, workspace, source, service=None):
                   "orchestrator": used("orchestrator", None),
                   "unidentified": {"runs": unidentified["runs"], **used("subagent", None)}, "truncated": True,
                   **({"service": record["service"]} if service else {})}
+        return record
+    if service:
+        # Each caller's calls in detail, in its own share: past it they're left out (logs false), the counts kept.
+        detailed = json.loads(compact(record))
+        for part, key in [*((a, ("subagent", a["type"])) for a in detailed["agents"]),
+                          (detailed["orchestrator"], ("orchestrator", None)), (detailed["unidentified"], ("subagent", None))]:
+            log = logs.get(key, [])
+            part.update(log=log[:CALLS_KEPT], log_more=max(0, len(log) - CALLS_KEPT))
+        detailed["logs"] = True
+        record = detailed if len(compact(detailed)) <= MAX_RECORD + MAX_LOG else {**record, "logs": False}
     return record
 
 
@@ -974,7 +1076,36 @@ def checked(text):
         for part in (*rec["agents"], rec["orchestrator"], rec["unidentified"]):
             tool_counts(part.get("calls"))
             count(part.get("failed"))
+            if rec.get("logs") is True:
+                call_log(part.get("log"))
+                count(part.get("log_more"))
+    if "logs" in rec and (not isinstance(rec["logs"], bool) or service is None or rec["truncated"]):
+        raise Bad()
     return rec
+
+
+def call_log(value):
+    """A caller's call details, checked: at most CALLS_KEPT, each in the shape service_log writes."""
+    if not isinstance(value, list) or len(value) > CALLS_KEPT:
+        raise Bad()
+    for e in value:
+        if not isinstance(e, dict) or not set(e) <= CALL_KEYS or not isinstance(e.get("tool"), str) \
+                or not TOOL.fullmatch(e["tool"]) or not isinstance(e.get("args"), dict) or len(e["args"]) > ARGS_KEPT:
+            raise Bad()
+        if not all(isinstance(k, str) and ARG.fullmatch(k) and isinstance(v, str) and len(v) <= VALUE_CUT
+                   for k, v in e["args"].items()):
+            raise Bad()
+        if "failed" in e and e["failed"] is not True:
+            raise Bad()
+        if "results" in e:
+            count(e["results"])
+        titles = e.get("titles", [])
+        if not isinstance(titles, list) or len(titles) > TITLES_KEPT or ("failed" in e and ("titles" in e or "results" in e)):
+            raise Bad()
+        for t in titles:
+            if not (isinstance(t, list) and len(t) == 2 and isinstance(t[0], str) and 0 < len(t[0]) <= TITLE_CUT
+                    and (t[1] is None or score(t[1]) == t[1])):
+                raise Bad()
 
 
 def code(files):
@@ -987,6 +1118,53 @@ def code_runs(opened):
 
 def plural(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+# Characters agent text never brings into a post: C0 and C1 controls, and bidi overrides and isolates.
+UNSEEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def literal_code(text):
+    """Agent text as one code span: its controls dropped, whitespace collapsed, a backtick made a quote, and (as
+    implement_guard.escape does) no marker, @mention or #ref, in case the span is ever read as text."""
+    text = " ".join(UNSEEN.sub(" ", text).split()).replace("`", "'")
+    text = text.replace("<!--", "<\u200b!--")
+    text = re.sub(r"@(?=[A-Za-z0-9])", "@\u200b", text)
+    text = re.sub(r"(?i)\bGH-(?=\d)", "GH\u200b-", text)
+    text = re.sub(r"/issues/(?=\d)", "/issues/\u200b", text)
+    text = re.sub(r"#(?=\d)", "#\u200b", text)
+    return f"`{text}`" if text.strip() else '`""`'
+
+
+def call_lines(part):
+    """A caller's calls in detail, one nested line each, in the order made: the tool, its parameters, and what came
+    back in short."""
+    out = []
+    for e in part.get("log") or []:
+        line = f"  - `{e['tool']}`"
+        if e["args"]:
+            line += " " + ", ".join(f"{k}: {literal_code(v)}" for k, v in e["args"].items())
+        if e.get("failed"):
+            line += " \u2192 failed"
+        elif "results" in e:
+            titles = e.get("titles") or []
+            shown = ", ".join(literal_code(t) + (f" ({s:.2f})" if s is not None else "") for t, s in titles)
+            line += f" \u2192 {plural(e['results'], 'result')}" + (f": {shown}" if shown else "") \
+                + (", \u2026" if titles and e["results"] > len(titles) else "")
+        elif e.get("titles"):
+            line += f" \u2192 {literal_code(e['titles'][0][0])}"
+        out.append(line)
+    if part.get("log_more"):
+        out.append(f"  - and {plural(part['log_more'], 'more call')}")
+    return out
+
+
+class Lines(list):
+    """A dropdown's lines, with the smaller dropdowns to try in turn when it doesn't fit a post (`smaller`)."""
+
+    def __init__(self, lines, smaller=()):
+        super().__init__(lines)
+        self.smaller = [list(x) for x in smaller]
 
 
 NOTE = ("\"Opened\" means the agent read the file, or ran a command that printed it. It doesn't show that the agent "
@@ -1005,10 +1183,14 @@ def service_text(name, part):
     return (f"{name} calls: {done}" if done else f"no {name} call") + (f" ({failed} failed)" if failed else "")
 
 
-def service_note(name, files):
+def service_note(name, files, details=False):
     """The note's sentences on the service's calls: after the file note, or alone when only the calls are shown."""
     calls = (f"A call to {name} counts when its result came back, and one that failed is counted apart. Neither shows "
              f"what the agent made of the answer.")
+    if details:
+        calls += (f" Each caller's first {CALLS_KEPT} calls are listed in the order made, with their parameters (each cut "
+                  f"at {VALUE_CUT} characters) and, when {name} answers in a form the record reads, how many results "
+                  f"came back and the first titles, never their text.")
     if files:
         return f"{NOTE} {calls}"
     return (f"{calls} Each agent was asked to search for what bears on its task, and the orchestrator may have "
@@ -1037,8 +1219,9 @@ def dropdown(text, view, label="Knowledge opened"):
     # A project whose knowledge is all in its service (no knowledge file on the default branch, and no map) is shown
     # the calls alone: its file counts would be zeros that say nothing.
     files = not ((service or absent) and view.map_state == "missing" and not view.files)
+    details = bool(service) and rec.get("logs") is True
     if service:
-        note = service_note(name, files)
+        note = service_note(name, files, details)
     elif absent and not files:
         note = (f"This run's record holds no calls to {absent}: its stage doesn't list it in services.json, or the run "
                 f"is older than the count. Each agent was asked to search for what bears on its task.")
@@ -1092,8 +1275,12 @@ def dropdown(text, view, label="Knowledge opened"):
     orchestrator = keep(rec["orchestrator"]["opened"])
     unidentified = keep(rec["unidentified"]["opened"])
 
-    def lines_for(full):
+    def lines_for(full, detail=False):
         out, hit, total = [], 0, 0
+
+        def calls_of(part):
+            return call_lines(part) if detail else []
+
         for a in agents:
             head = f"- **{a['type']}** ({plural(a['runs'], 'run')})"
             looked = f"; read the map in {plural(a['map'], 'run')}" if a["map"] else ""
@@ -1101,18 +1288,21 @@ def dropdown(text, view, label="Knowledge opened"):
             if not files:
                 out.append(f"{head}: {service_text(name, a)}{looked}" if service
                            else head + (f": {looked[2:]}" if looked else ""))
+                out += calls_of(a)
                 continue
             if mapped is None:
                 out.append(f"{head}: opened {plural(len(a['opened']), 'knowledge file')}; its dispatch named "
                            f"{len(a['named'])}{looked}{calls_in(a)}")
                 if full and a["opened"]:
                     out.append(f"  - Opened: {code_runs(a['opened'])}")
+                out += calls_of(a)
                 continue
             if entry is None:
                 out.append(f"{head}: no entry in the map" + (f"; opened {len(a['opened'])}" if a["opened"] else "")
                            + looked + calls_in(a))
                 if full and a["opened"]:
                     out.append(f"  - Opened: {code_runs(a['opened'])}")
+                out += calls_of(a)
                 continue
             mine = {f: n for f, n in a["opened"].items() if f in entry}
             hit, total = hit + len(mine), total + len(entry)
@@ -1127,6 +1317,7 @@ def dropdown(text, view, label="Knowledge opened"):
                 other = {f: n for f, n in a["opened"].items() if f not in entry}
                 if other:
                     out.append(f"  - Also opened, not mapped to it: {code_runs(other)}")
+            out += calls_of(a)
         if rec["unidentified"]["runs"]:
             head = f"- **Unidentified agents** ({plural(rec['unidentified']['runs'], 'run')}): "
             if not files:
@@ -1135,6 +1326,7 @@ def dropdown(text, view, label="Knowledge opened"):
                 out.append(head + (f"opened {code_runs(unidentified)}" if full and unidentified
                                    else f"opened {plural(len(unidentified), 'knowledge file')}")
                            + calls_in(rec["unidentified"]))
+            out += calls_of(rec["unidentified"])
         if not files:
             out.append(f"- **The orchestrator:** {service_text(name, rec['orchestrator'])}" if service
                        else f"- **The orchestrator:** no {absent} calls recorded")
@@ -1142,6 +1334,7 @@ def dropdown(text, view, label="Knowledge opened"):
             out.append("- **The orchestrator:** " + (f"opened {code(orchestrator)}" if full and orchestrator
                                                      else f"opened {plural(len(orchestrator), 'knowledge file')}")
                        + calls_in(rec["orchestrator"]))
+        out += calls_of(rec["orchestrator"])
         return out, hit, total
 
     lines, hit, total = lines_for(True)
@@ -1159,11 +1352,21 @@ def dropdown(text, view, label="Knowledge opened"):
     else:
         summary = (f"{label}: {hit} of {plural(total, 'mapped file')}, by {plural(len(agents), 'agent')} in "
                    f"{plural(runs, 'run')}{more}{about_service}")
-    out = wrap(summary, lines, dropped_runs, dropped_paths, note)
-    if len("\n".join(out)) > MAX_KNOWLEDGE:
-        lines, _, _ = lines_for(False)
-        out = wrap(summary, lines + ["- File lists left out for length."], dropped_runs, dropped_paths, note)
-    return out
+    # The dropdowns to try, largest first, each within its share: the call details give way first, then the file lists.
+    left = ["- Call details left out: the record was too long for the job's output."] \
+        if service and rec.get("logs") is False else []
+    tries = []
+    if details:
+        tries.append((wrap(summary, lines_for(True, True)[0] + left, dropped_runs, dropped_paths, note),
+                      MAX_KNOWLEDGE + MAX_CALL_LIST))
+        left = ["- Call details left out for length."]
+    tries.append((wrap(summary, lines + left, dropped_runs, dropped_paths, note), MAX_KNOWLEDGE))
+    if files:
+        tries.append((wrap(summary, lines_for(False)[0] + left + ["- File lists left out for length."], dropped_runs,
+                           dropped_paths, note), None))
+    fits = [i for i, (out, share) in enumerate(tries) if share is None or len("\n".join(out)) <= share]
+    first = fits[0] if fits else len(tries) - 1
+    return Lines(tries[first][0], [out for out, _ in tries[first + 1:]])
 
 
 def wrap(summary, lines, dropped_runs, dropped_paths, note=NOTE):
@@ -1224,9 +1427,10 @@ def main(argv):
             lines = dropdown(os.environ["KNOWLEDGE"], View("."), label)
         except Exception:  # noqa: BLE001 - the dropdown never stops a report
             lines = not_recorded("the record couldn't be rendered")
-        # After a blank line, to append to a post; the one-line notice when the dropdown doesn't fit, and nothing when
-        # that doesn't either.
-        for text in ("\n".join(lines), "\n".join(not_recorded("left out: this post is at its size cap"))):
+        # After a blank line, to append to a post; a smaller dropdown when it doesn't fit, the one-line notice when none
+        # does, and nothing when that doesn't either.
+        for text in ("\n".join(lines), *("\n".join(x) for x in getattr(lines, "smaller", ())),
+                     "\n".join(not_recorded("left out: this post is at its size cap"))):
             if len(text.encode()) + 1 <= room:
                 print("\n" + text)
                 break

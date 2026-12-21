@@ -25,6 +25,7 @@ import sys
 import time
 
 PAUSED = "CD has paused the factory on this issue"
+LEFTOVERS = "Before you return: the checkout has untracked files"
 BUDGET = "This run's time budget is spent"
 HANDBACK = "hand back to the agent that started you"
 
@@ -95,6 +96,46 @@ def run(hook, e):
     return "denied", str(out.get("permissionDecisionReason", ""))
 
 
+def leftover_cases(hook, expect, failures):
+    """The check before the result: the installed command, pointed at a scratch repository and state file of the
+    probe's own, turns the main agent's result back once while the checkout holds a leftover, and lets the same
+    leftovers through the second time, with git as the job image has it."""
+    argv = hook["argv"]
+    if "--leftovers" not in argv[:-1] or "--workspace" not in argv[:-1]:
+        failures.append("the hook's command names no check before the result (--leftovers, --workspace)")
+        return
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, state = pathlib.Path(tmp, "repo"), pathlib.Path(tmp, "told")
+        swapped = list(argv)
+        swapped[swapped.index("--leftovers") + 1] = str(state)
+        swapped[swapped.index("--workspace") + 1] = str(repo)
+        scratch = {**hook, "command": shlex.join(swapped)}
+        git = ["git", "-c", "user.name=probe", "-c", "user.email=probe@invalid", "-c", "core.hooksPath=/dev/null"]
+        try:
+            repo.mkdir()
+            subprocess.run(git + ["init", "-q"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "base"], cwd=repo, check=True,
+                           capture_output=True)
+        except (OSError, subprocess.CalledProcessError) as e:
+            failures.append(f"the probe couldn't make its scratch repository: {e}")
+            return
+
+        def scratch_expect(case, e, want, *words):
+            real, hook["command"] = hook["command"], scratch["command"]
+            try:
+                expect(case, e, want, *words)
+            finally:
+                hook["command"] = real
+
+        scratch_expect("clean checkout: the result", event("StructuredOutput", status="done"), "allowed")
+        (repo / ".probe").write_text("")
+        scratch_expect("a leftover: the result", event("StructuredOutput", status="done"), "denied", LEFTOVERS,
+                       ".probe")
+        scratch_expect("the same leftover again: the result", event("StructuredOutput", status="done"), "allowed")
+        scratch_expect("a leftover: a subagent's call", event("Bash", agent="a1", command="npm test"), "allowed")
+
+
 def judge(settings_file):
     """The report's rows (case, expected, got) and the failures, one line each."""
     hook, failures = read(settings_file)
@@ -138,6 +179,9 @@ def judge(settings_file):
             expect("budget spent: Bash", event("Bash", command="npm test"), "denied", BUDGET)
         else:
             failures.append("the hook's command names no time budget (--start, --minutes, --margin)")
+        if start is not None:
+            start.unlink(missing_ok=True)
+        leftover_cases(hook, expect, failures)
     finally:
         pause.unlink(missing_ok=True)
         if start is not None:
