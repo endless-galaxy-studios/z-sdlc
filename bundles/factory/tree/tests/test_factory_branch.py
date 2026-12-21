@@ -126,8 +126,10 @@ class Check(FactoryBranch):
         self.assertEqual(r.stdout, "")
 
     def test_what_the_publish_guard_refuses_is_refused(self):
+        # Not a lockfile: the guard refuses none for what it is (D2 rule 2, CD 2026-12-21); only a project's own
+        # production list can name one (D4 rule 13's fallback), which this test doesn't read.
         for path in (".claude/settings.json", "api/CLAUDE.md", ".github/workflows/x.yml", "ops/sdlc/process/factory.md",
-                     "web/.mcp.json", "web/package-lock.json"):
+                     "web/.mcp.json"):
             with self.subTest(path=path):
                 self.add_to_branch({path: "changed\n"})
                 r = self.run_script("check", self.BRANCH, self.head, "code")

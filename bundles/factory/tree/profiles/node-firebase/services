@@ -1,4 +1,5 @@
 # The test services test-services.sh starts and with-test-services forwards, "<label> <port>" a line.
-# factory-smoke's bash-sandbox job requires each to answer from sandboxed Bash (sandbox_check.py).
+# factory-smoke's planning-sandbox job requires each to answer from sandboxed Bash, through the sandbox's proxy
+# (sandbox_check.py).
 firestore 8180
 storage 9199

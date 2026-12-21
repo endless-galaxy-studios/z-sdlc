@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # dotnet-node profile: install the project's dependencies before the agent runs, outside the sandbox
-# (implement's sandbox has no network at all). Run by agent_job.sh workspace from the frozen copy, in
-# the workspace, after the test services start and after any secret is out of the environment: this
-# runs the project's dependency manifests.
+# (so a run starts with them; implement's sandbox reaches the package registries and no other host). Run by
+# agent_job.sh workspace from the frozen copy, in the workspace, after the test services start and after any
+# secret is out of the environment: this runs the project's dependency manifests.
 # Usage: install.sh <dotnet-dir> <node-dir>
 #   <dotnet-dir> (its solution or project, and its local tools) gets `dotnet restore`; <node-dir>
 #   gets `pnpm install --frozen-lockfile`.
@@ -14,8 +14,8 @@ dotnet_dir=$1 node_dir=$2
 # the data directory (NuGet writes there, and with no HOME into the working directory, where the
 # untracked file would stop the run's publish) live in the workspace's .factory/. No build or
 # compiler server may outlive a command, and nothing on first run writes outside the workspace
-# (telemetry, the HTTPS development certificate). NuGet's audit needs the network: it runs here,
-# and is off in the sandbox, where a restore can only work from these packages. ASP.NET Core keeps its
+# (telemetry, the HTTPS development certificate). In the sandbox a restore reaches NuGet's feed through the proxy
+# (implement's allowedDomains), its audit included, so the agent can restore a dependency change. ASP.NET Core keeps its
 # data protection keys under $LOCALAPPDATA/ASP.NET when it's set, before it tries HOME (its
 # DefaultKeyStorageDirectories): with a relative HOME in the sandbox it made .aspnet/ in the server's
 # working directory, which stopped the pilot project's first implement run's publish (reproduced with
@@ -42,4 +42,4 @@ if [ -f "$dotnet_dir/.config/dotnet-tools.json" ] || [ -f "$dotnet_dir/dotnet-to
 fi
 (cd "$node_dir" && pnpm install --frozen-lockfile --store-dir "$factory/pnpm-store" --reporter=append-only)
 
-printf '%s\n' "${settings[@]}" NuGetAudit=false >> "$GITHUB_ENV"
+printf '%s\n' "${settings[@]}" >> "$GITHUB_ENV"

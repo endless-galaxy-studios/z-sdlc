@@ -28,13 +28,19 @@ def run(*args, cwd):
 
 class PublishGuard(unittest.TestCase):
     def test_refused(self):
-        # The factory's and the agents' own files, at any depth and in any letter case, and the lockfiles a profile
-        # installs from. Add your other directories' lockfiles.
+        # The factory's and the agents' own files, at any depth and in any letter case.
         for path in [".github/workflows/ci.yml", ".github/CODEOWNERS", ".github/factory/implement_guard.py",
                      ".claude/settings.json", ".claude/skills/sdlc-implement/SKILL.md", "CLAUDE.md", "docs/CLAUDE.md",
                      "Claude.md", ".mcp.json", "ops/sdlc/process/factory.md",
-                     "ops/sdlc/knowledge/agent-context-map.yaml", "package-lock.json", "pnpm-lock.yaml", "uv.lock"]:
+                     "ops/sdlc/knowledge/agent-context-map.yaml"]:
             self.assertIsNotNone(guard.refused(path), path)
+
+    def test_a_lockfile_is_no_factory_file(self):
+        # The implement sandbox reaches the package registries (2026-12-21), so a run can install and test a
+        # dependency change: the guard refuses no lockfile for what it is. On D4 rule 13's fallback the production
+        # tier's list can still name one.
+        for path in ["package-lock.json", "pnpm-lock.yaml", "uv.lock"]:
+            self.assertIsNone(guard.refused(path), path)
 
     def test_what_production_runs_from_while_it_deploys_execution_prs(self):
         # D4 rule 13's fallback: with no release.branch, the production tier's deny_deploy_paths stay CD's. Add

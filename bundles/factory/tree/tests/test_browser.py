@@ -557,9 +557,9 @@ class ThisProject(unittest.TestCase):
 # What the probe printed in the hand test on the runner host (2026-11-20), as sandboxed Bash. The film lines are from
 # a local run against Playwright 1.61.1's own server (2026-11-23); the browser host's hand run the same day passed the
 # same checks three times, with film-paced's shortest gap 87 to 88 ms. film-claims, film-typed and film-caption are
-# from a local run on 2026-11-24, film-frames from one on 2026-11-25, film-proof from one on 2026-12-14.
-AGENT = """credentials clean 2 secrets checked
-connect ok Chromium 149.0.7827.55
+# from a local run on 2026-11-24, film-frames from one on 2026-11-25, film-proof from one on 2026-12-14. Its credentials
+# and narrow lines are gone with those checks (CD, 2026-12-21).
+AGENT = """connect ok Chromium 149.0.7827.55
 app loaded http://localhost:37299/
 websocket echoed pong:ping
 gpu hardware ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)
@@ -579,7 +579,6 @@ film-caption cleared the "Watch" caption showed during the gesture and was gone 
 outside-name refused http://example.com/ net::ERR_SOCKET_NOT_CONNECTED
 outside-ip refused http://1.1.1.1/ net::ERR_SOCKS_CONNECTION_FAILED
 allowed reached cdn.example.org 200
-narrow refused 10.20.30.40:3162 403
 end""".splitlines()
 
 
@@ -602,11 +601,9 @@ class Verdict(unittest.TestCase):
                 self.assertTrue(any(f"no '{check}' line" in f for f in failures), failures)
 
     def test_each_boundary_failure_fails(self):
-        for check, line in (("narrow", "narrow allowed 10.20.30.40:3162 200"),
-                            ("narrow", "narrow unchecked the proxy didn't answer"),
-                            ("websocket", "websocket failed timeout"),
+        for check, line in (("websocket", "websocket failed timeout"),
                             ("video", "video bad 0 bytes"),
-                            ("credentials", "credentials found 2 secrets checked"),
+                            ("outside-name", "outside-name reached http://example.com/ 200"),
                             ("film-claims", "film-claims wrong paced/unpaced/not checked: dblclick+locator 3/0/0 WRONG "
                                             "(logged nothing), locator-click 1/0/0 WRONG (logged nothing), mouse+keys 8/0/0"),
                             ("film-typed", "film-typed unspaced shortest gap between typed keys 1 ms over 4 keys (want at least 40)"),
@@ -655,10 +652,6 @@ class Verdict(unittest.TestCase):
         self.assertIn('jq -r \'.browser.allow[0].host // ""\' "$CHECKS/factory.json" > "$CHECKS/browser-allow"', text)
         self.assertEqual(text.count('"$(cat "$CHECKS/browser-allow")"'), 1)
 
-    def test_a_visible_credential_fails(self):
-        self.assertTrue(browser_check.judge(["secret env oauth"] + AGENT))
-        self.assertTrue(browser_check.judge(["env-name present GH_TOKEN"] + AGENT))
-
     def test_the_gpu(self):
         software = swap(AGENT, "gpu", "gpu software ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))")
         self.assertTrue(browser_check.judge(software))
@@ -667,7 +660,7 @@ class Verdict(unittest.TestCase):
     def test_a_crash_or_a_repeat_cant_hide_a_failure(self):
         self.assertTrue(browser_check.judge(AGENT[:-1] + ["probe crashed boom", "end"]))
         # The first line of a check counts: a later "ok" can't overwrite a failure.
-        self.assertTrue(browser_check.judge(["narrow allowed 10.20.30.40:3162 200"] + AGENT))
+        self.assertTrue(browser_check.judge(["outside-ip reached http://1.1.1.1/ 200"] + AGENT))
 
     def test_main(self):
         with tempfile.TemporaryDirectory() as tmp:

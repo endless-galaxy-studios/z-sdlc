@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """An inventory of the project's own CI for Enablement step 10, "The project's existing CI runs agent-written code"
-(z-sdlc process/factory.md; process/factory-runbook.md § 2 item 4 and § 4.6). Report-only: it reads workflow
+(z-sdlc process/factory.md; process/factory-runbook.md § 2 item 4 and § 4.6): what it references, so a factory PR's
+run doesn't fail on a secret that isn't there, and when its schedules really run. Report-only: it reads workflow
 files and, with --repo, names on GitHub, and changes nothing.
 
     python3 .github/factory/ci_audit.py [<workflows-dir>] [--repo OWNER/NAME] [--runs N] [--json]
@@ -20,8 +21,7 @@ workflow's env, and each step's), with where, and whether that secret exists whe
 
 Which of these jobs a factory PR's code reaches is left to the reader of step 10: working it out means evaluating
 each trigger's branch filters and each job's `if:` the way GitHub does, and a partial copy of that reads some jobs
-wrong. The job-by-job reading (secrets, checkouts' persist-credentials, the token, the runner) is step 10's
-checklist.
+wrong. A project's CI is its own (CD, 2026-12-21): nothing here holds it to the factory's agent jobs' rules.
 
 Findings (exit 1):
   missing      (with --repo) a secret a job in the project's own workflows references that exists nowhere the job

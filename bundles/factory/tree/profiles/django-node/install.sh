@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # django-node profile: install the project's dependencies before the agent runs, outside the sandbox
-# (implement's sandbox has no network at all). Run by agent_job.sh workspace from the frozen copy, in
-# the workspace, after the test services start and after any secret is out of the environment: this
-# runs the project's dependency manifests. Filesystem and package managers only: it never imports the project's
-# settings or runs manage.py, whose code an earlier run could have changed.
+# (so a run starts with them; implement's sandbox reaches the package registries and no other host). Run by
+# agent_job.sh workspace from the frozen copy, in the workspace, after the test services start and after any
+# secret is out of the environment: this runs the project's dependency manifests. Filesystem and package managers
+# only: it never imports the project's settings or runs manage.py, whose code an earlier run could have changed.
 # Usage: install.sh <python-dir> <node-dir>
 #   <python-dir>/requirements.txt is pip-installed into the image's Python. Every top-level directory with a
 #   pnpm-lock.yaml beside its package.json is a Node root, and gets
@@ -14,8 +14,8 @@ set -euo pipefail
 python_dir=${1%/} node_dir=${2%/}
 [ -f "$python_dir/requirements.txt" ] || { echo "install.sh: no requirements.txt in $python_dir (stack.python)" >&2; exit 1; }
 [ -f "$python_dir/manage.py" ] || { echo "install.sh: no manage.py in $python_dir (stack.python): this profile runs Django's" >&2; exit 1; }
-# A factory commit can't add a root or change its installer: the publish guard refuses a pnpm-lock.yaml at any depth
-# (implement_guard.LOCKFILES).
+# A factory commit may add a root (a pnpm-lock.yaml reaches a draft like any other file, CD 2026-12-21): a run installs
+# what its checkout holds, and `record` still refuses a root with another installer's lockfile.
 roots=()
 for lock in */pnpm-lock.yaml; do
   [ -f "$lock" ] && [ -f "${lock%/pnpm-lock.yaml}/package.json" ] && roots+=("${lock%/pnpm-lock.yaml}")

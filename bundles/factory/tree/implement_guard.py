@@ -18,9 +18,9 @@ the agent touched runs here: a bundle carries objects and refs only, never confi
   merges), or with no commits or too many;
 - any commit touching the factory's own control files or the agents' configuration (refused(): the
   workflows, CODEOWNERS, the factory's settings and scripts, .claude/, CLAUDE.md, .mcp.json, the factory's
-  process docs and the knowledge that governs agents), a lockfile the run couldn't install from, or, while
-  production deploys execution PRs, what the production tier lists as infrastructure. Every other path
-  reaches a draft, where CI and GitHub's required code-owner review decide;
+  process docs and the knowledge that governs agents) or, while production deploys execution PRs, what the
+  production tier lists as infrastructure. Every other path, a lockfile included, reaches a draft, where CI and
+  GitHub's required code-owner review decide;
 - symlinks and submodules; a file version over the size cap, in any commit (unless the file was
   already over it on the base: the SDLC changelog); patches over the size cap; token-shaped strings
   in any file version's bytes, any path, or any commit's message or author; a file name that isn't UTF-8;
@@ -133,10 +133,6 @@ GOVERNING_KNOWLEDGE = tuple("ops/sdlc/knowledge/" + name for name in (
     "architecture/token-economics.yaml",
     "architecture/security-review-taxonomy.yaml",
 ))
-# The lockfiles the profiles install from (npm, pnpm, uv, NuGet). The job installs them before the agent starts and
-# no stage's sandbox reaches a package registry, so a run that changes one never installed or tested it.
-LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "uv.lock", "packages.lock.json"}
-NUGET_LOCK = re.compile(r"^packages\..+\.lock\.json$")
 # D4 rule 13's fallback: with no release branch, a deploy gate deploys the execution PR's head, and on a Compose host a
 # restart doesn't rebuild. What the host builds or runs production from stays CD's: the production tier lists it
 # (production/config.json, deny_deploy_paths, which the deploy operation refuses too), and the guard refuses it in a
@@ -169,8 +165,6 @@ def refused(path, infrastructure=()):
     if any(part in CONTROL_DIRS for part in parts) or parts[-1] in CONTROL_FILES or folded.startswith(CONTROL_PREFIXES) \
             or folded in GOVERNING_KNOWLEDGE:
         return "the factory's or the agents' own configuration"
-    if parts[-1] in LOCKFILES or NUGET_LOCK.match(parts[-1]):
-        return "a lockfile, which no stage can install from (its sandbox reaches no package registry)"
     match = next((p for p in infrastructure if fnmatch.fnmatchcase(path, p)), None)
     if match:
         return f"what production runs from ({match}): with execution-PR deploys it stays CD's (D4 rule 13)"

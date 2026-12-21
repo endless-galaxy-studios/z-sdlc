@@ -196,7 +196,7 @@ class Runners(unittest.TestCase):
     def test_not_yet_not_an_agent_not_queued(self):
         registry = wn.stages.load()
         self.assertEqual(wn.runner_waits([self.IMPLEMENT], self.jobs(5).get, registry, NOW), [])
-        self.assertEqual(wn.runner_waits([self.IMPLEMENT], self.jobs(20, name="fixtures").get, registry, NOW), [])
+        self.assertEqual(wn.runner_waits([self.IMPLEMENT], self.jobs(20, name="writer").get, registry, NOW), [])
         self.assertEqual(wn.runner_waits([self.IMPLEMENT], self.jobs(20, status="in_progress").get, registry, NOW), [])
         # The reply handler's classifier has its own notice (reply_sweep.py).
         reply = run(600, "factory-reply.yml", "factory-reply: 7", "in_progress", 40)

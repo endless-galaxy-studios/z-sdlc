@@ -11,15 +11,14 @@ the agent step's flags), not how a run step spells a command: a shell line can b
 ways for a pattern to recognize, so such a rule refuses a harmless rewording and passes a real
 change. A workflow is a program (expressions, $GITHUB_ENV writes, other actions), so
 no static check is complete against someone editing workflows on purpose. The boundary is
-CODEOWNERS review of .github/ (enforced by the main ruleset), the Claude App having no `workflows`
-permission, and the runtime sandbox probe (factory-smoke). The factory's design rules say what
-this leaves open (z-sdlc process/factory.md, D2).
+CODEOWNERS review of .github/ (enforced by the main ruleset) and the Claude App having no `workflows`
+permission. The factory's design rules say what this leaves open (z-sdlc process/factory.md, D2).
 
 Allowlists, not blocklists:
 - Runners: only exact GitHub-hosted labels count as hosted, plus the organization's own hosted
   (larger) runner labels factory.json's policy.hosted_labels lists (never a label every self-hosted
   runner carries, nor a factory runner's). A listed label counts as hosted wherever the policy asks:
-  the container rule, the App key's job and the fixtures job. Any other job needs a container
+  the container rule and the App key's job. Any other job needs a container
   whose only options are the factory seccomp profile and systempaths=unconfined, with no volumes, no
   service containers and no docker:// steps, unless policy.self_hosted_exemptions
   names it: one of the project's own CI jobs (never in a factory workflow, on the factory's runners
@@ -57,15 +56,15 @@ Allowlists, not blocklists:
   check on that list unless the run was cancelled; and the package step needs it to have passed. Smoke's probes,
   which check their own runs, are exempt.
 - The OAuth secret appears only as an agent step's claude_code_oauth_token, or in the step env of
-  a run step in an agent job (the probes and scans that compare against it).
+  a run step in an agent job (the transcript scans that compare against it).
 - The factory App's key appears only as the private-key input of actions/create-github-app-token,
   in a job on a GitHub-hosted runner that uses the writer environment and runs no agent.
 - Agent jobs set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" (headless runs dispatch in the foreground).
 - Runner tiers (design rule D3): only the planning workflows (PLANNING_WORKFLOWS) run on the
   planning runners, and their agent jobs must; only jobs there may use the planning
   environment, which holds the read-only database password. The one exception is the planning
-  stages' sandbox probe (PLANNING_PROBES: factory-smoke.yml's planning-sandbox job, D2 rule 5),
-  which runs in their tier and job setup, service credential slots included.
+  stages' smoke job (PLANNING_PROBES: factory-smoke.yml's planning-sandbox job, D2 rule 5),
+  which runs their job setup in their tier, service credential slots included.
 - Production tier (design rule D4): only factory-gate.yml's `execute` job runs on the production
   runner. It runs on the host with no container (it only talks to the root broker's socket), so the
   container rule doesn't apply; instead it has the production environment (CD's approval), exactly
@@ -80,13 +79,6 @@ Allowlists, not blocklists:
   factory-*.yml), runs no agent, has explicit read-only permissions (packages: read pulls a ghcr.io
   image: the runner logs in with the job's token itself), checks out without persisted credentials,
   and holds no secret and no job token.
-- Fixtures (design rule D2 rule 7): a factory workflow's job named `fixtures` is in the implement or
-  revise workflow and runs on a GitHub-hosted runner with no agent, container, environment or
-  outputs, permissions exactly contents: read, one checkout of the default branch without persisted
-  credentials, and only the checkout, cache and upload-artifact actions. Its one secret is
-  ${{ secrets['NAME'] }} in a run step's FIXTURE_SECRET, and no other job or workflow env references
-  that secret. factory.json's fixtures values, which render into the workflow text, hold no
-  expression and no character that would break it.
 - Uploads from an agent job (D2 rule 4, D6 rule 7): an actions/upload-artifact step uploads one path, from the runner's
   temp directory (`${{ runner.temp }}/...` or /__w/_temp/...) or an agent step's execution file, never the workspace
   the agent writes. Only the browser evidence evidence.py packed (`${{ runner.temp }}/evidence/evidence-report.html`,
@@ -94,8 +86,8 @@ Allowlists, not blocklists:
 - Job conditions: in a factory workflow, a job after one whose `if` has a status function (always(),
   !cancelled(): it runs past a skipped or failed job) has one in its own `if` too. Without one GitHub adds
   success(), which reads every job before it, not just those it needs, so it is skipped whenever an earlier
-  job carried on (factory-revise.yml's stop-at-gate after a skipped fixtures job, 2026-10-20). Not a boundary:
-  a job skipped this way leaves a stage stopped. A project's own workflows are its own.
+  job carried on (factory-revise.yml's stop-at-gate after the fixtures job, since retired, was skipped, 2026-10-20).
+  Not a boundary: a job skipped this way leaves a stage stopped. A project's own workflows are its own.
 """
 
 import json
@@ -127,7 +119,6 @@ APP_KEY = "${{ secrets.FACTORY_APP_PRIVATE_KEY }}"
 APP_KEY_REF = re.compile(r"secrets\.FACTORY_APP_PRIVATE_KEY")
 APP_TOKEN_ACTION = "actions/create-github-app-token@"
 JOB_TOKENS = {"${{ github.token }}", "${{ secrets.GITHUB_TOKEN }}"}
-DEFAULT_BRANCH_REFS = {"${{ github.event.repository.default_branch }}", "main"}
 AGENT_INPUTS = {"claude_code_oauth_token", "github_token", "prompt", "claude_args", "settings", "allowed_bots",
                 "classify_inline_comments", "bot_name", "bot_id"}
 SETTINGS_INPUT = re.compile(r"^\$\{\{ env\.CHECKS \}\}/[\w.-]+\.settings\.json$")
@@ -153,7 +144,7 @@ EXEC_SERVICE_SLOTS = set(services.EXEC_SLOTS)
 EXECUTION_WORKFLOWS = {"factory-implement.yml", "factory-revise.yml"}
 SERVICES_RUN = re.compile(r"python3 -I \.github/factory/services\.py \.github/factory/services\.json ")
 PLANNING_WORKFLOWS = {"factory-plan.yml", "factory-spec.yml", "factory-revise-doc.yml"}
-# The planning stages' sandbox probe (D2 rule 5): proven in their tier and job setup, so it runs where they run.
+# The planning stages' smoke job (D2 rule 5): their job setup, proven where they run.
 PLANNING_PROBES = {("factory-smoke.yml", "planning-sandbox")}
 # The MCP check's step, exactly: the frozen script on the frozen list, against the agent step's execution file.
 MCP_EXPECTED = '"$CHECKS/mcp-expected.json"'
@@ -164,20 +155,7 @@ PRODUCTION_WORKFLOW = "factory-gate.yml"
 PRODUCTION_JOB = "execute"
 PRODUCTION_PERMISSIONS = {"actions": "read", "contents": "read", "issues": "read", "pull-requests": "read"}
 SECRET_REF = re.compile(r"secrets\.|secrets\[|toJSON\(\s*secrets", re.I)
-FIXTURES_JOB = "fixtures"
-FIXTURES_WORKFLOWS = {"factory-implement.yml", "factory-revise.yml"}
-FIXTURES_ACTIONS = ("actions/checkout@", "actions/cache@", "actions/upload-artifact@")
-FIXTURE_SECRET = re.compile(r"^\$\{\{ secrets\['([A-Za-z_][A-Za-z0-9_]*)?'\] \}\}$")
 STATUS_FUNCTION = re.compile(r"\b(?:always|success|failure|cancelled)\(\)")
-# factory.json's fixtures values render into workflow text: an expression or a quote would change it.
-FIXTURE_VALUES = {
-    "path": re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]*$"),
-    "secret": re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*)?$"),
-    "apt": re.compile(r"^[a-z0-9.+ -]*$"),
-    "cache_key": re.compile(r"^[A-Za-z0-9._-]*$"),
-    "key_files": re.compile(r"^[A-Za-z0-9._/*-]*$"),
-    "run": re.compile(r"^(?!.*\$\{\{)[\x20-\x7e]*$"),
-}
 
 LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Labels GitHub gives every self-hosted runner (matched without regard to case): never a hosted label. The same set is
@@ -685,9 +663,9 @@ def ci_container_failures(name, job):
 
 def ci_tier_failures(workflow_name, name, job, is_agent_job):
     """The CI tier: a project's own CI jobs, pull requests' code included, on registered runners, each job in a fresh
-    container of its own with its caps (ci_container_failures), no services or Docker, and nothing for a pull
-    request's code to take: no secret, no job token, read-only permissions, checkouts that keep no credentials.
-    (job: its steps expanded.)"""
+    container of its own with its caps (ci_container_failures), and no services or Docker, which would reach the
+    runner's host. A project's CI is otherwise its own: its secrets, token and permissions are what any CI job of its
+    has (CD, 2026-12-21: not held to the agent jobs' rules). (job: its steps expanded.)"""
     if not on_ci_tier(job):
         return []
     failures = []
@@ -698,19 +676,12 @@ def ci_tier_failures(workflow_name, name, job, is_agent_job):
     failures += ci_container_failures(name, job)
     if job.get("services"):
         failures.append(f"{name}: a CI-tier job runs no service containers")
-    perms = job.get("permissions")
-    if not isinstance(perms, dict) or any(v not in ("read", "none") for v in perms.values()):
-        failures.append(f"{name}: a CI-tier job needs explicit read-only permissions")
     for step in job.get("steps") or []:
         uses = str(step.get("uses", ""))
-        if uses.startswith("actions/checkout@") and (step.get("with") or {}).get("persist-credentials") is not False:
-            failures.append(f"{name}: a CI-tier job's checkout sets persist-credentials: false")
         if uses.startswith("docker://"):
             failures.append(f"{name}: a CI-tier job runs no docker:// step")
         if re.search(r"(^|[\s;&|(])docker\s", str(step.get("run", "")), re.M):
             failures.append(f"{name}: a CI-tier job runs no docker CLI")
-    if SECRET_REF.search(str(job)) or JOB_TOKEN_REF.search(str(job)):
-        failures.append(f"{name}: a CI-tier job runs pull requests' code, so it holds no secret and no job token")
     return failures
 
 
@@ -718,77 +689,6 @@ def on_ci_tier(job):
     runs_on = job.get("runs-on", [])
     labels = [runs_on] if isinstance(runs_on, str) else runs_on if isinstance(runs_on, list) else []
     return bool(CI_LABEL) and CI_LABEL in labels
-
-
-def fixture_secrets(job):
-    """The secret names a fixtures job's FIXTURE_SECRET steps name ('' for none)."""
-    names = set()
-    for step in job.get("steps") or []:
-        for key, value in (step.get("env") or {}).items():
-            match = FIXTURE_SECRET.match(str(value).strip())
-            if key == "FIXTURE_SECRET" and match:
-                names.add(match.group(1) or "")
-    return names
-
-
-def fixtures_failures(workflow_name, name, job, is_agent_job):
-    """Fixtures from a secret-holding source (D2 rule 7): made on a hosted runner from the default branch,
-    handed over as an artifact; the secret reaches only this job's own steps. A project's own workflows
-    (ci.yml) may have a job of that name: only the factory's are checked."""
-    if name != FIXTURES_JOB or not workflow_name.startswith("factory-"):
-        return []
-    failures = []
-    if workflow_name not in FIXTURES_WORKFLOWS:
-        failures.append(f"{name}: a fixtures job belongs to {', '.join(sorted(FIXTURES_WORKFLOWS))} only")
-    if not hosted(job.get("runs-on", [])):
-        failures.append(f"{name}: the fixtures job runs on a GitHub-hosted runner")
-    if is_agent_job:
-        failures.append(f"{name}: the fixtures job runs no agent")
-    for key in ("container", "services", "environment", "outputs"):
-        if job.get(key):
-            failures.append(f"{name}: the fixtures job has no {key}")
-    if job.get("permissions") != {"contents": "read"}:
-        failures.append(f"{name}: the fixtures job's permissions must be exactly contents: read")
-    steps = job.get("steps") or []
-    checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
-    with_ = (checkouts[0].get("with") or {}) if len(checkouts) == 1 else {}
-    if len(checkouts) != 1 or with_.get("ref") not in DEFAULT_BRANCH_REFS or with_.get("persist-credentials") is not False:
-        failures.append(f"{name}: the fixtures job checks out the default branch once, without persisted credentials")
-    for step in steps:
-        uses = str(step.get("uses", ""))
-        if uses and not uses.startswith(FIXTURES_ACTIONS):
-            failures.append(f"{name}: action not allowed in the fixtures job: {uses}")
-        if SECRET_REF.search(str({k: v for k, v in step.items() if k != "env"})):
-            failures.append(f"{name} / {step.get('name', uses or 'step')}: secret outside a step's env")
-        for key, value in (step.get("env") or {}).items():
-            if SECRET_REF.search(str(value)) and not (key == "FIXTURE_SECRET" and "run" in step
-                                                       and FIXTURE_SECRET.match(str(value).strip())):
-                failures.append(f"{name} / {step.get('name', 'step')}: env {key}: a fixtures job's secret is "
-                                "${{ secrets['NAME'] }} in a run step's FIXTURE_SECRET")
-    if SECRET_REF.search(str({k: v for k, v in job.items() if k != "steps"})):
-        failures.append(f"{name}: secret in the fixtures job's own settings")
-    if len(fixture_secrets(job) - {""}) > 1:
-        failures.append(f"{name}: the fixtures job uses one secret")
-    return failures
-
-
-def fixture_secret_failures(path, workflow):
-    """A fixtures job's secret reaches no other job, nor the workflow env; factory.json's fixtures values
-    can't change the workflow text they render into."""
-    failures = []
-    if not path.name.startswith("factory-"):
-        return failures
-    jobs = workflow.get("jobs") or {}
-    names = fixture_secrets(jobs.get(FIXTURES_JOB) or {}) - {""}
-    for secret in sorted(names):
-        ref = re.compile(rf"secrets(?:\.{secret}\b|\[\s*['\"]{secret}['\"]\s*\])", re.I)
-        if ref.search(str(workflow.get("env") or {})):
-            failures.append(f"{path}: the fixtures secret {secret} is in the workflow env")
-        for name, job in jobs.items():
-            steps, _ = expand_steps(name, job.get("steps") or [])
-            if name != FIXTURES_JOB and ref.search(str({**job, "steps": steps})):
-                failures.append(f"{path}: {name}: references the fixtures secret {secret}")
-    return failures
 
 
 def condition_failures(path, workflow):
@@ -819,19 +719,6 @@ def condition_failures(path, workflow):
         if past:
             failures.append(f"{path}: {name}: runs after {', '.join(past)}, which carry on past a skipped or "
                             "failed job, so its `if` needs a status function too (!cancelled() or always())")
-    return failures
-
-
-def fixture_value_failures(factory_dir):
-    config = factory_settings.load(pathlib.Path(factory_dir) / "factory.json")
-    fixtures = config.get("fixtures") or {}
-    failures = []
-    for key, pattern in FIXTURE_VALUES.items():
-        value = fixtures.get(key, "")
-        if not isinstance(value, str) or not pattern.match(value):
-            failures.append(f"factory.json fixtures.{key}: {value!r} would change the workflow text it renders into")
-    if fixtures.get("path") and not all(fixtures.get(k) for k in ("run", "cache_key", "key_files")):
-        failures.append("factory.json fixtures: a path needs run, cache_key and key_files")
     return failures
 
 
@@ -892,7 +779,6 @@ def job_failures(name, job, workflow_env, factory_dir, workflow_name="", used_ex
             failures.append(f"{name}: Claude action other than {ACTION}: {uses}")
     failures += tier_failures(workflow_name, name, job, is_agent_job)
     failures += production_failures(workflow_name, name, job, is_agent_job)
-    failures += fixtures_failures(workflow_name, name, job, is_agent_job)
     failures += ci_tier_failures(workflow_name, name, job, is_agent_job)
     failures += upload_failures(name, steps, is_agent_job)
     if is_agent_job and str({**workflow_env, **(job.get("env") or {})}.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")) != "1":
@@ -920,9 +806,7 @@ def main():
         workflow_env = workflow.get("env") or {}
         for name, job in (workflow.get("jobs") or {}).items():
             failures += [f"{path}: {f}" for f in job_failures(name, job, workflow_env, factory_dir, path.name, used)]
-        failures += fixture_secret_failures(path, workflow)
         failures += condition_failures(path, workflow)
-    failures += fixture_value_failures(factory_dir)
     # An exemption names a job that exists: the list stays exactly what it lets through.
     for workflow, job in sorted(set(EXEMPTIONS) - used):
         failures.append(f"factory.json policy.self_hosted_exemptions: {workflow} has no job {job}")

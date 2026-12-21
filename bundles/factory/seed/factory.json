@@ -19,9 +19,8 @@
     "command_minutes": 10
   },
   "smoke": {
-    "_doc": "factory-smoke's stand-in service: a host that echoes each request's headers back as indented JSON (httpbin's /headers), so the services probes can see what the sandbox proxy injected. echo/ holds its source: a Cloudflare Worker, or a small server for any container host behind HTTPS. host_probes: the runner host's own addresses (LAN, VPN, compose network gateways), space-separated, which smoke's isolation probe must find unreachable from a job; the default Docker bridge and rootless gateways are always probed.",
-    "echo_host": "echo.example.invalid",
-    "host_probes": ""
+    "_doc": "factory-smoke's stand-in service: a host that echoes each request's headers back as indented JSON (httpbin's /headers), so the services probes can see what the sandbox proxy injected. echo/ holds its source: a Cloudflare Worker, or a small server for any container host behind HTTPS.",
+    "echo_host": "echo.example.invalid"
   },
   "stack": {
     "_doc": "The stack profile (profiles/<profile>/: the job image, install.sh, test-services.sh, with-test-services, verify) and where this project keeps what it works on. agent_job.sh reads these at run time. Two optional keys, for a profile that reads them (django-node): test_settings, the settings module its manage.py commands run under, and suite_minutes, the full suite's serial time on the runner host plus a margin (process/factory-runbook.md § 3.5), without which only labelled test runs start. And gates, for every profile: the project's own CI checks that no verify area runs (process/factory.md \u00a7 Stack Profiles, Project gates), a list of plain command lines, each a direct call of a file CODEOWNERS owns, which verify runs last in its default set; leave it out for none.",
@@ -31,15 +30,6 @@
     "env_file": "api/.env",
     "database": "app",
     "env": {}
-  },
-  "fixtures": {
-    "_doc": "Test fixtures the offline agent job can't fetch itself (process/factory.md, D2 rule 7): data from a source that needs a secret, or a tool's release binary that needs none. When path is set, the implement and revise workflows run a fixtures job on a GitHub-hosted runner: it checks out the default branch, restores path from the Actions cache (key: cache_key-<hash of key_files>), and on a miss installs the apt packages and runs run, with the repository secret named by secret in its environment under that name when secret is set (leave it empty for a source that needs none). It refuses fixtures that hold the secret, packs path with tar so file modes survive (an executable stays executable), and hands it to the agent job as an artifact, which unpacks it in the workspace before the agent starts. The agent job never holds the secret. path must be gitignored. Leave path empty for none.",
-    "path": "",
-    "run": "",
-    "secret": "",
-    "apt": "",
-    "cache_key": "",
-    "key_files": ""
   },
   "browser": {
     "_doc": "The browser route (process/factory.md, D6): a stage's sandboxed Bash drives a real browser on the browser host through /opt/factory/with-browser, which reaches the host's front end for the project's own Playwright version (port_base + its minor) and nothing else. host: the browser host's one IPv4 address, the same as the runner host's host.conf STRICT_BROWSER_HOST; empty, the default, turns the route off. client: the directory holding the project's Playwright (default stack.node). gpu: factory-smoke's browser-host job requires WebGL on a GPU (false for a host with none). stages: the stages given the route (reproduce, implement, execute, revise), none until factory-smoke's browser-host job has passed. An implement run asks for it as execute when it's given a plan and as implement when it isn't, so list both (bootstrap.py reports one without the other). allow: the outside hosts CD approved for the route (D6 rule 6), each {host, why, decided}, recorded in the verify skill's Recorded Exceptions too; none to start. An entry may add probe, a path on the host that answers 2xx to a GET (a file the specs fetch): factory-smoke fetches the first entry's, and without one only proves the path through the proxy.",
@@ -54,7 +44,7 @@
     "archive": ""
   },
   "policy": {
-    "_doc": "Read by workflow_policy.py, which CI runs over every workflow, the project's own included (process/factory.md, Enablement step 10); no template uses these. hosted_labels: the organization's own GitHub-hosted (larger) runner labels, addressed by label, not by runner group; a listed label counts as hosted wherever the policy asks (the container rule, the App key's job, the fixtures job), so never list one a self-hosted runner can carry (self-hosted, linux, x64 and the like are refused) or a factory runner label. self_hosted_exemptions: the project's own CI jobs that may run on a self-hosted runner without the factory container, each {\"workflow\": \"ci.yml\", \"job\": \"<job id>\", \"reason\": \"<how that runner is isolated, and why the job can't run hosted>\"}; never a factory workflow, a job on the factory's runners or an agent job; the factory's secret rules still hold in it; an entry for a job that no longer exists or now runs hosted is a violation. Both empty by default.",
+    "_doc": "Read by workflow_policy.py, which CI runs over every workflow, the project's own included (process/factory.md, Enablement step 10); no template uses these. hosted_labels: the organization's own GitHub-hosted (larger) runner labels, addressed by label, not by runner group; a listed label counts as hosted wherever the policy asks (the container rule, the App key's job), so never list one a self-hosted runner can carry (self-hosted, linux, x64 and the like are refused) or a factory runner label. self_hosted_exemptions: the project's own CI jobs that may run on a self-hosted runner without the factory container, each {\"workflow\": \"ci.yml\", \"job\": \"<job id>\", \"reason\": \"<how that runner is isolated, and why the job can't run hosted>\"}; never a factory workflow, a job on the factory's runners or an agent job; the factory's secret rules still hold in it; an entry for a job that no longer exists or now runs hosted is a violation. Both empty by default.",
     "hosted_labels": [],
     "self_hosted_exemptions": []
   },

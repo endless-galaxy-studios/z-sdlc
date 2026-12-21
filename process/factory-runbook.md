@@ -90,7 +90,7 @@ what the next project starts from, not what earlier projects did.
 | C2 | Must plans be able to deploy partway through? | Yes: release gates (the broker must take them); no: only at the end, through a Release section | Ask once, write it down, don't revisit | **High** | CD | Project |
 | C3 | Production tier? | None (rule 16: no gates, CD merges releases); checks only (the host deploys the release branch; the broker backs up and checks); deploying (the fallback host) | Follows C1 and the host (§ 2) | **High** | CD | Project |
 | C4 | Built with the install, or after? | With; after (the factory runs without gates meanwhile) | After, unless the first plans need gates | Low | CD | Project |
-| C5 | Which hosts serve production, and do all of them follow the release branch? | Each host listed (§ 2) | All of them, previews of `factory/**` off | Medium | CD | Organization: every host follows the release branch. Project: its hosts |
+| C5 | Which hosts serve production, and do all of them follow the release branch? | Each host listed (§ 2) | All of them | Medium | CD | Organization: every host follows the release branch. Project: its hosts |
 | C6 | Is the production host's configuration set in its dashboard or in config-as-code files, and does the production tier's first `baseline` wait for a move between them? | Dashboard; config-as-code; a move first | Settle it before the broker's design: a move changes the code owners, the broker's settings check and the baseline, and a platform may have a cutoff date for one form | **High** | CD | Project |
 | C7 | If services deploy concurrently from one merge and a contract check is built (§ 4.3), how is a background job retired? | Never through the check; a reviewed exception path | Decide with the check: an add-only check alone makes a dead job undeletable | Medium | CD | Organization: how a job is retired. Project: whether it applies |
 | D1 | How does planning read data (D3)? | None; a database through the planning tier's firewall exception; a read-only MCP service; an env service | The route the host allows; § 4.2 | **High** (a role, a service, a host setting) | CD | Project |
@@ -119,8 +119,8 @@ One research agent, about 30 minutes. It answers § 1's B, C and D rows and find
 3. **The project's own guard tests,** for anything they'd refuse in factory files: the toolchain's name,
    another stack's Dockerfile.
 4. **A CI audit** (`python3 -I .github/factory/ci_audit.py --repo <owner>/<repo> --runs 20`):
-   every secret each workflow references and whether that secret exists (by name, at each level). Read
-   each job that runs agent-written code against an agent job's rules yourself (step 10). For each
+   every secret each workflow references and whether that secret exists (by name, at each level), so a
+   factory PR's run doesn't fail on a missing one; a project's CI is its own (step 10). For each
    scheduled workflow, how often it actually ran (`gh run list --workflow <file> --event schedule`,
    the gaps against its cron): GitHub starts scheduled runs late or not at all, and an alarm designed
    on the nominal period won't hold.
@@ -139,14 +139,14 @@ One research agent, about 30 minutes. It answers § 1's B, C and D rows and find
 9. **An architecture map:** one picture of this project against the factory's reference project,
    before asking CD anything.
 10. **Do the checks pass on the default branch?** Run the profile's checks as its `verify` will (the same commands,
-    offline, against test services like the jobs') on the default branch. Every implement and revise run first runs
-    the checks its issue touches and stops as `failed` when they fail on the base (`sdlc-implement`'s green
-    baseline), so a red base fails every run. List each failure with its cause: broken code, a test that needs the
-    network or a secret no job has, a lint rule the code never met. Fixing them on the default branch, through
-    ordinary PRs, is part of the install, before § 3.5's first real issue. Leaving a part out instead (a category of
-    tests the profile skips, as `dotnet-node` skips `Nightly` and `External`) is CD's decision, recorded in the
-    profile's row. A list of known failures, an `xfail` or a lint suppressions file is never the answer: each hides
-    a run's new failures among the old ones.
+    with no network but the package registries, against test services like the jobs') on the default branch. Every
+    implement and revise run first runs the checks its issue touches and stops as `failed` when they fail on the base
+    (`sdlc-implement`'s green baseline), so a red base fails every run. List each failure with its cause: broken
+    code, a test that needs a host beyond the package registries or a secret no job has, a lint rule the code never
+    met. Fixing them on the default branch, through ordinary PRs, is part of the install, before § 3.5's first real
+    issue. Leaving a part out instead (a category of tests the profile skips, as `dotnet-node` skips `Nightly` and
+    `External`) is CD's decision, recorded in the profile's row. A list of known failures, an `xfail` or a lint
+    suppressions file is never the answer: each hides a run's new failures among the old ones.
 
 The result is one table per area: what the project has, the profile or route it maps to, and the
 "New" items § 4 will build. Then ask § 1.
@@ -179,8 +179,6 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
   - `image.repository`: one package per profile (`factory-image` pushes `:latest`, so two profiles
     sharing a package overwrite each other);
   - `smoke.echo_host`;
-  - `smoke.host_probes`: the runner host's own addresses only, never another project's database
-    exception;
   - `release.branch` (§ 1 C1);
   - `review.focus` rules for this stack (§ Where to look).
 - **`.gitignore`:** the env file, `.factory/`, `.github/factory/host/reg-token`.
@@ -224,7 +222,8 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
    rule, the aggregate check, bypass mode `pull_request`: every factory project's the same, CD
    2026-11-12), the release branch's (merge
    commits only, which provenance reads), and the pinned branches' (`factory/release/**`, no bypass
-   actor at all). Of the project's branches, restricted updates belong
+   actor but organization or repository admins, so CD deletes an old pin through the bypass). Of the
+   project's branches, restricted updates belong
    on the release branch and the pinned branches only. On its default branch they let only bypass
    actors merge, so every merge there, approved and green, needs the bypass. The runner host's
    repository takes the same default-branch ruleset, without the aggregate check, since it runs no
@@ -260,8 +259,9 @@ role, through the real route; an MCP token bound to the reader's connection fail
 
 1. **Step 11:** `factory-smoke`. Every job passes; `mcp-services` runs when `services.json` lists an
    MCP service, and `browser-host` when `factory.json` names a browser host (Enablement step 14). Smoke
-   checks out the default branch, so the browser route takes two PRs: its settings, smoked once they
-   merge, then `browser.stages`.
+   proves the plumbing each stage relies on, not isolation: each tier's setup run (Enablement step 8, § 3.6)
+   tests its firewall from a container (factory.md D2 rule 5). Smoke checks out the default
+   branch, so the browser route takes two PRs: its settings, smoked once they merge, then `browser.stages`.
 2. **The suite's time, for a profile that needs it** (`django-node`'s `stack.suite_minutes`), on CD's go-ahead to
    use the runner host. `verify` won't start the full suite before the value exists, so time the run `verify django`
    makes, by hand, once, in the published job image, as root, in a fresh clone of the default branch. Where `docker`
@@ -339,7 +339,6 @@ Batch every dashboard-only change into one sitting:
 - every host that serves production follows the release branch (a platform service's trigger, a
   static-site project's production branch, a side service's source branch), with auto-deploy off where
   a service is deployed by hand;
-- previews of `factory/**` off: a preview builds agent code with the preview's variables;
 - failure notifications on;
 - a staged change found on the way is reported, never deployed unasked.
 
@@ -376,10 +375,9 @@ only the default branch.
    test role's `search_path` including it.
 5. **Prove it on the project's real setup and teardown sequence,** not only a probe. Note the
    production database's major version beside the profile's.
-6. Its tests, and each lockfile it installs from in `implement_guard.LOCKFILES`, which the publish guard
-   refuses (factory.md § The stages' sandbox): no stage's sandbox reaches a package registry, so a run can't
-   install or test a lockfile it changed. Its `verify` runs the tools as the project's CI does, each finding
-   its own config.
+6. Its tests, and each registry it installs from in `implement-sandbox.settings.json`'s `allowedDomains`
+   (factory.md D2 rule 2), so a run can install and test a dependency change. Its `verify` runs the tools as the
+   project's CI does, each finding its own config.
 7. Release, migrate, publish its image to a package of its own, pin the digest, render, run smoke.
 
 ### 4.2 A new planning data route
@@ -430,8 +428,7 @@ only the default branch.
 
 ### 4.4 A new host that serves production
 
-It follows the release branch by its own branch setting; nothing else deploys it to production. Its
-previews of `factory/**` are off. List it in the Enablement record, and in the release branch's
+It follows the release branch by its own branch setting; nothing else deploys it to production. List it in the Enablement record, and in the release branch's
 "every host" check (§ 3.7).
 
 ### 4.5 The first project in an organization
@@ -490,7 +487,6 @@ organization's record (a page in its own docs; never a secret).
 | A public database without TLS | TLS, or another route | § 4.2; `planning-services.sh` |
 | Credentials in git history, reachable by planning | Scan and decide | § 2 item 7; § 1 E1 |
 | A host still deploying the default branch | Every host on the release branch | § 3.7 |
-| Previews building agent code with real variables | Previews of `factory/**` off | factory.md step 10 |
 | A host's health that can't say which deployment serves | A deployment id on health | § 4.3; D4 rule 15 |
 | Services deployed concurrently meeting an older schema | A startup wait; add-only contracts | § 4.3 |
 | A dashboard change that redeploys, or re-enables auto-deploy | Report, read back, never deploy unasked | § 3.7 |

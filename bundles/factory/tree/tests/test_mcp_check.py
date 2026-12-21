@@ -1032,8 +1032,8 @@ class FailureComments(unittest.TestCase):
 
     # workflow, job that ran the agent, the env that says the job failed after preparing and before the agent
     CASES = (
-        ("factory-implement.yml", "implement", {"IMPLEMENT": "failure", "FIXTURES": "success"}),
-        ("factory-revise.yml", "revise", {"GATE": "success", "FIXTURES": "success"}),
+        ("factory-implement.yml", "implement", {"IMPLEMENT": "failure"}),
+        ("factory-revise.yml", "revise", {"GATE": "success"}),
         ("factory-plan.yml", "plan", {"CLAIM": "success", "PLAN": "failure"}),
         ("factory-revise-doc.yml", "revise", {"GATE": "success"}),
     )

@@ -1,5 +1,5 @@
---tools Read,Grep,Glob,Edit,Write,Bash,Agent,TodoWrite,WebSearch
---allowedTools Read Grep Glob Edit Write Bash Agent TodoWrite WebSearch mcp__context7
+--tools Read,Grep,Glob,Edit,Write,Bash,Agent,TodoWrite,WebSearch,WebFetch
+--allowedTools Read Grep Glob Edit Write Bash Agent TodoWrite WebSearch WebFetch mcp__context7
 --disallowedTools 'Read(//proc/**)' 'Read(//dev/**)' 'Read(//sys/**)' 'Read(**/.git/**)'
 --disallowedTools 'Read(//__w/_temp/**)' 'Read(//__w/_actions/**)' 'Read(//__e/**)' 'Read(//github/**)'
 --disallowedTools 'Edit(//usr/**)' 'Edit(//bin/**)' 'Edit(//sbin/**)' 'Edit(//lib/**)' 'Edit(//lib64/**)' 'Edit(//etc/**)' 'Edit(//opt/**)' 'Edit(//root/**)' 'Edit(//var/**)' 'Edit(//home/**)'

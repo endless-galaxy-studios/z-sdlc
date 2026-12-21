@@ -42,7 +42,7 @@ OTHER = {
     },
     "limits": {"agent_minutes": 100, "code_revisions": 2, "doc_revisions": 4},
     "improve": {"cron": "5 4 * * 1"},
-    "smoke": {"echo_host": "echo.other.example", "host_probes": "10.9.9.9 10.9.9.10"},
+    "smoke": {"echo_host": "echo.other.example"},
     "stack": {"profile": "python-node", "python": "server", "node": "client", "env_file": "server/.env",
               "database": "otherdb", "env": {}},
 }
@@ -78,8 +78,9 @@ def this_projects_values():
 
 
 class GeneralTierSmoke(unittest.TestCase):
-    """The general tier's two smoke jobs run the strict smoke job's isolation probes, tool-policy probe and credential
-    scan, unchanged, on their own runners: a change to the smoke job's steps reaches them too."""
+    """The general tier's two smoke jobs run the strict smoke job's internet check and tool-policy probe (an agent that
+    reads a file and calls Context7), unchanged, on their own runners: a change to the smoke job's steps reaches them
+    too."""
 
     def jobs(self):
         import yaml
@@ -102,8 +103,8 @@ class GeneralTierSmoke(unittest.TestCase):
                 for key in ("permissions", "container", "env", "timeout-minutes"):
                     self.assertEqual(jobs[job][key], jobs["smoke"][key])
                 names = [s.get("name") for s in jobs[job]["steps"]]
-                for step in ("Isolation probes (host services and Docker socket must be unreachable)",
-                             "Probe tool policy", "Assert tool policy held", "Scan for credentials on disk"):
+                for step in ("The job reaches the internet", "Probe the tool policy", "Assert the probe's calls went through",
+                             "Check the probe's transcript for the job's secrets"):
                     self.assertIn(step, names)
 
 
@@ -150,13 +151,11 @@ class AnotherProject(unittest.TestCase):
         smoke = self.rendered["factory-smoke.yml"]
         self.assertIn('domains: ["echo.other.example"]', smoke)
         self.assertIn("bash /opt/factory-probe/services_probe.sh echo.other.example", smoke)
-        self.assertIn('FACTORY_HOST_PROBES: "10.9.9.9 10.9.9.10 172.17.0.1 10.0.2.2"', smoke)
         self.assertIn("runs-on: [self-hosted, prod-pool]", self.rendered["factory-gate.yml"])
-        # No fixtures block (a project from before it): the fixtures jobs render, and are skipped.
+        # The fixtures job is retired (CD, 2026-12-21): no workflow has it, nor its artifact.
         for name in ("factory-implement.yml", "factory-revise.yml"):
-            # Implement's waits on its start job too: !cancelled() comes first there.
-            self.assertRegex(self.rendered[name], r"\n      (!cancelled\(\) && )?'' != '' &&\s")
-            self.assertIn("secrets[''] }}", self.rendered[name])
+            self.assertNotIn("\n  fixtures:\n", self.rendered[name])
+            self.assertNotIn("factory-fixtures", self.rendered[name])
 
     @unittest.skipUnless(HAS_YAML, "needs PyYAML")
     def test_the_policy_holds_with_its_labels_and_environments(self):
@@ -191,148 +190,49 @@ class AnotherProject(unittest.TestCase):
         self.assertIn(f"a planning agent job must run on {THIS['runners']['planning']} runners", r.stdout)
 
 
+# A fixtures block a project set before the job was retired (D2 rule 7, CD 2026-12-21).
 FIXTURES = {"path": "tools/art/cache", "run": "IDS=A,B tools/art/sync.sh", "secret": "ART_API_KEY", "apt": "webp",
             "cache_key": "art-v1", "key_files": "tools/art/sync.sh"}
 
 
 @unittest.skipUnless(HAS_YAML, "needs PyYAML")
-class Fixtures(unittest.TestCase):
-    """A project with fixtures (D2 rule 7): the fixtures job renders with its settings and passes the
-    policy; the policy refuses each way the job or its secret could reach further."""
+class RetiredFixtures(unittest.TestCase):
+    """A project whose factory.json still sets the retired fixtures block: it renders, with a note to remove it, no
+    workflow has the job or its secret, and the policy holds."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = pathlib.Path(self.tmp.name)
         self.factory = root / "factory"
         shutil.copytree(FACTORY, self.factory, ignore=shutil.ignore_patterns("tests", "templates", "__pycache__"))
-        self.settings = {**OTHER, "fixtures": dict(FIXTURES)}
-        self.write_settings()
+        (self.factory / "factory.json").write_text(json.dumps({**OTHER, "fixtures": dict(FIXTURES)}))
         (self.factory / "planning.json").write_text(json.dumps(OTHER_PLANNING))
         self.out = root / "workflows"
         self.out.mkdir()
-        self.rendered = render.render_all(self.factory, FACTORY / "templates")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.rendered = render.render_all(self.factory, FACTORY / "templates")
+        self.note = err.getvalue()
         for name, text in self.rendered.items():
             (self.out / name).write_text(text)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def write_settings(self):
-        (self.factory / "factory.json").write_text(json.dumps(self.settings))
-
     def policy(self):
         r = subprocess.run([sys.executable, str(FACTORY / "workflow_policy.py"), str(self.out), str(self.factory)],
                            capture_output=True, text=True)
         return r.returncode, r.stdout
 
-    def edit(self, name, old, new):
-        text = (self.out / name).read_text()
-        self.assertIn(old, text)
-        (self.out / name).write_text(text.replace(old, new, 1))
-
-    def test_the_job_renders_and_holds(self):
-        for name in ("factory-implement.yml", "factory-revise.yml"):
-            text = self.rendered[name]
+    def test_it_renders_with_a_note_and_no_job(self):
+        self.assertIn("no longer reads (remove them): fixtures.apt, fixtures.cache_key", self.note)
+        for name, text in self.rendered.items():
             with self.subTest(workflow=name):
-                self.assertRegex(text, r"\n      (!cancelled\(\) && )?'tools/art/cache' != '' &&\s")
-                self.assertIn("key: art-v1-${{ hashFiles('tools/art/sync.sh') }}", text)
-                self.assertIn("FIXTURE_SECRET: ${{ secrets['ART_API_KEY'] }}", text)
-                self.assertIn("          IDS=A,B tools/art/sync.sh\n", text)
-                self.assertIn("if: needs.fixtures.result == 'success'", text)
-                # The secret is named only in the fixtures job.
-                jobs = text.split("\n  fixtures:\n", 1)[1].split("\n  implement:\n" if "implement" in name
-                                                                   else "\n  revise:\n", 1)
-                self.assertIn("ART_API_KEY", jobs[0])
-                self.assertNotIn("ART_API_KEY", jobs[1])
+                self.assertNotIn("\n  fixtures:\n", text)
+                self.assertNotIn("ART_API_KEY", text)
+                self.assertNotIn("tools/art", text)
         code, output = self.policy()
         self.assertEqual(code, 0, output)
-
-    @unittest.skipUnless(HAS_YAML, "needs PyYAML")
-    def test_the_fixtures_travel_as_a_tar(self):
-        import yaml
-        # An artifact is a zip, which drops file modes: the fixtures job packs a tar before its upload, and every
-        # agent job that downloads the artifact unpacks it, under the same condition, before anything else runs.
-        for name, downloads in (("factory-implement.yml", 2), ("factory-revise.yml", 1)):
-            jobs = yaml.safe_load(self.rendered[name])["jobs"]
-            with self.subTest(workflow=name):
-                steps = jobs["fixtures"]["steps"]
-                upload = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
-                self.assertEqual(steps[upload]["with"]["path"], "${{ runner.temp }}/factory-fixtures.tar")
-                self.assertIn("tar -cf \"$RUNNER_TEMP/factory-fixtures.tar\"", steps[upload - 1]["run"])
-                seen = 0
-                for job_id, job in jobs.items():
-                    steps = job.get("steps") or []
-                    for i, step in enumerate(steps):
-                        if (str(step.get("uses", "")).startswith("actions/download-artifact@")
-                                and (step.get("with") or {}).get("name") == "factory-fixtures"):
-                            seen += 1
-                            unpack = steps[i + 1]
-                            self.assertEqual(unpack.get("name"), "Unpack the fixtures", job_id)
-                            self.assertEqual(unpack.get("if"), step.get("if"), job_id)
-                            self.assertIn("tar -xf", unpack["run"])
-                self.assertEqual(seen, downloads)
-
-    def test_a_projects_own_fixtures_job_is_its_own(self):
-        # The policy reads every workflow; a project's ci.yml may have a job of that name.
-        (self.out / "ci.yml").write_text("on: push\njobs:\n  fixtures:\n    runs-on: ubuntu-latest\n    steps:\n"
-                                          "      - run: make fixtures\n        env:\n          K: ${{ secrets.OTHER_KEY }}\n")
-        self.assertEqual(self.policy(), (0, f"workflow policy: {len(self.rendered) + 1} workflows, 0 violations\n"))
-
-    def test_the_secret_in_an_agent_job(self):
-        self.edit("factory-implement.yml", "          ADVISOR: ${{ inputs.advisor || 'none' }}\n",
-                  "          ADVISOR: ${{ inputs.advisor || 'none' }}\n          ART: ${{ secrets.ART_API_KEY }}\n")
-        code, out = self.policy()
-        self.assertEqual(code, 1)
-        self.assertIn("implement: references the fixtures secret ART_API_KEY", out)
-
-    def test_a_factory_branch_checkout(self):
-        self.edit("factory-revise.yml", "          ref: ${{ github.event.repository.default_branch }}\n          persist-credentials: false\n\n"
-                  "      # The project's CI", "          ref: ${{ needs.gate.outputs.branch }}\n          persist-credentials: false\n\n"
-                  "      # The project's CI")
-        code, out = self.policy()
-        self.assertEqual(code, 1)
-        self.assertIn("fixtures: the fixtures job checks out the default branch once", out)
-
-    def test_a_self_hosted_runner_outputs_or_another_action(self):
-        self.edit("factory-implement.yml", "    runs-on: ubuntu-latest\n    timeout-minutes: 15\n",
-                  "    runs-on: [self-hosted, strict-pool]\n    timeout-minutes: 15\n    outputs:\n      x: y\n")
-        self.edit("factory-implement.yml", "      - uses: actions/cache@", "      - uses: someone/cache@")
-        code, out = self.policy()
-        self.assertEqual(code, 1)
-        self.assertIn("fixtures: the fixtures job runs on a GitHub-hosted runner", out)
-        self.assertIn("fixtures: the fixtures job has no outputs", out)
-        self.assertIn("action not allowed in the fixtures job: someone/cache@", out)
-
-    def test_a_secret_any_other_way(self):
-        self.edit("factory-implement.yml", "          FIXTURE_PATH: tools/art/cache\n",
-                  "          FIXTURE_PATH: tools/art/cache\n          OTHER: ${{ secrets.OTHER_KEY }}\n")
-        code, out = self.policy()
-        self.assertEqual(code, 1)
-        self.assertIn("env OTHER: a fixtures job's secret is", out)
-
-    def test_settings_that_would_change_the_workflow(self):
-        for key, value in (("run", "x ${{ secrets.OTHER_KEY }}"), ("path", "a'b"), ("path", "../up"),
-                           ("secret", "A-B"), ("apt", "webp; curl x"), ("key_files", "a') || ('b")):
-            with self.subTest(key=key, value=value):
-                self.settings["fixtures"] = {**FIXTURES, key: value}
-                self.write_settings()
-                code, out = self.policy()
-                self.assertEqual(code, 1)
-                self.assertIn(f"factory.json fixtures.{key}:", out)
-        self.settings["fixtures"] = {**FIXTURES, "run": ""}
-        self.write_settings()
-        self.assertIn("a path needs run, cache_key and key_files", self.policy()[1])
-
-    def test_a_schema_may_hold_an_apostrophe_but_must_be_json(self):
-        # agent_job.sh's `schema` writes an apostrophe as \u0027 inside claude_args' single quotes.
-        schema = self.factory / "triage.schema.json"
-        schema.write_text(schema.read_text().replace('"type"', '"description": "CD\'s own", "type"', 1))
-        code, output = self.policy()
-        self.assertEqual(code, 0, output)
-        schema.write_text("{")
-        code, out = self.policy()
-        self.assertEqual(code, 1)
-        self.assertIn("triage.schema.json: isn't JSON", out)
 
 
 COMPOSITE = "runs:\n  using: composite\n  steps:\n{steps}"
@@ -383,6 +283,17 @@ class ProjectWorkflows(unittest.TestCase):
                            capture_output=True, text=True)
         return r.returncode, r.stdout
 
+    def test_a_schema_may_hold_an_apostrophe_but_must_be_json(self):
+        # agent_job.sh's `schema` writes an apostrophe as \u0027 inside claude_args' single quotes.
+        schema = self.factory / "triage.schema.json"
+        schema.write_text(schema.read_text().replace('"type"', '"description": "CD\'s own", "type"', 1))
+        code, output = self.policy()
+        self.assertEqual(code, 0, output)
+        schema.write_text("{")
+        code, out = self.policy()
+        self.assertEqual(code, 1)
+        self.assertIn("triage.schema.json: isn't JSON", out)
+
     def test_a_composite_action_is_scanned_as_the_jobs_own_steps(self):
         self.action(".github/actions/setup", COMPOSITE.format(steps=RUN.format(run="echo setup")
                                                              + "    - uses: ./.github/actions/inner\n"))
@@ -421,7 +332,7 @@ class ProjectWorkflows(unittest.TestCase):
         self.assertIn("OAuth token in env outside an agent job's run step", out)
 
     def test_a_job_after_one_that_carries_on_needs_a_status_function_too(self):
-        # factory-revise.yml's stop-at-gate as #78 merged it: skipped whenever the fixtures job was.
+        # factory-revise.yml's stop-at-gate as #78 merged it: skipped whenever the fixtures job (since retired) was.
         path = self.workflows / "factory-revise.yml"
         text = path.read_text()
         old = "      !cancelled() && needs.writer.result == 'success'"
@@ -496,15 +407,21 @@ class ProjectWorkflows(unittest.TestCase):
         code, output = self.policy()
         self.assertEqual(code, 0, output)
 
+    def test_a_ci_tier_job_is_the_projects_own_ci(self):
+        # Its secrets, token, permissions and checkout are the project's, as for any CI job of its (CD, 2026-12-21:
+        # not held to the agent jobs' rules); only what reaches the runner's host is refused.
+        for old, new in [("persist-credentials: false", "fetch-depth: 0"), ("contents: read", "contents: write"),
+                         ("      - run: make e2e\n", "      - run: make e2e\n        env:\n          K: ${{ secrets.ART_KEY }}\n"),
+                         ("      - run: make e2e\n", "      - run: make e2e\n        env:\n          GH_TOKEN: ${{ github.token }}\n"),
+                         ("      packages: read\n", "      packages: write\n")]:
+            with self.subTest(new=new):
+                self.assertIn(old, self.CI_JOB)
+                self.ci_tier(self.CI_JOB.replace(old, new, 1))
+                code, out = self.policy()
+                self.assertEqual(code, 0, out)
+
     def test_what_a_ci_tier_job_may_not_do(self):
         cases = [
-            (("persist-credentials: false", "fetch-depth: 0"), "checkout sets persist-credentials: false"),
-            (("contents: read", "contents: write"), "needs explicit read-only permissions"),
-            (("      - run: make e2e\n", "      - run: make e2e\n        env:\n          K: ${{ secrets.ART_KEY }}\n"),
-             "holds no secret and no job token"),
-            (("      - run: make e2e\n", "      - run: make e2e\n        env:\n          GH_TOKEN: ${{ github.token }}\n"),
-             "holds no secret and no job token"),
-            (("      packages: read\n", "      packages: write\n"), "needs explicit read-only permissions"),
             (("    container:\n      image: ghcr.io/acme/app-e2e:latest\n", "    container:\n"),
              "runs in a container of its own, with an image"),
             (("--cpus 12 --memory 16g --memory-swap 16g --pids-limit 8192 ", ""),
@@ -571,7 +488,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(render.render("%{a.s}:%{a.n}:%{a.n+4}:[%{a.l}]", self.VALUES), "x:3:7:[p, q]")
 
     def test_an_optional_setting_renders_empty_when_missing(self):
-        # A project installed before a setting existed keeps rendering (the fixtures block).
+        # A project installed before a setting existed keeps rendering (release.branch, say).
         self.assertEqual(render.render("[%{a.s?}][%{a.z?}][%{z.y?}]", self.VALUES), "[x][][]")
         with self.assertRaises(render.Invalid):
             render.render("%{a?}", self.VALUES)
@@ -586,6 +503,20 @@ class Refusals(unittest.TestCase):
         with self.assertRaises(render.Invalid) as e:
             render.render("ok\n%{A}\n", self.VALUES)
         self.assertIn("line 2", str(e.exception))
+
+    def test_retired_settings_are_said_never_refused(self):
+        # A setting a release retired, left in a project's file, renders with a note to remove it (CD, 2026-12-21).
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp)
+            (d / "templates").mkdir()
+            (d / "templates" / "factory-x.yml").write_text("a: %{a.used}\n")
+            (d / "factory.json").write_text(json.dumps({"a": {"used": 1}, "fixtures": {"path": "x"},
+                                                        "smoke": {"host_probes": "203.0.113.1"}}))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                out = render.render_all(d, d / "templates")
+            self.assertIn("factory-x.yml", out)
+            self.assertIn("no longer reads (remove them): fixtures.path, smoke.host_probes", err.getvalue())
 
     def test_unused_settings_are_refused(self):
         with tempfile.TemporaryDirectory() as d:

@@ -815,3 +815,29 @@ changes:
       never ran; CD marks the PR ready and CI runs. factory.json's
       stack.gates (optional) lists a project's own CI checks, which
       every profile's verify runs last in its default set.
+
+  - id: "0039"
+    date: "2026-12-21"
+    title: "The code-writing stages reach the package registries, lockfiles publish, the fixtures job and smoke's isolation probes are retired"
+    type: other
+    changelog_ref: "2026-12-21: The code-writing stages reach the package registries and have WebFetch, smoke keeps its plumbing probes, and the browser host keeps what keeps it offline (the factory imported from the incubator, c183258..1b9d86e) [contract-change]"
+    notes: >
+      For a project with the factory bundle. Three things the migration
+      lists for CD, since each is in a file the project owns (seeds are
+      never overwritten). (1) The publish guard no longer refuses
+      lockfiles: a project whose .github/factory/tests/test_codeowners.py
+      lists a lockfile among the paths it refuses (the seed listed
+      package-lock.json, pnpm-lock.yaml and uv.lock) fails in CI until
+      that line moves to the paths that reach a draft, or, where the
+      production tier's deny_deploy_paths names it, to the fallback's
+      list, as the seed does now. (2) Two settings are retired:
+      factory.json's fixtures block (the fixtures job, D2 rule 7) and
+      smoke.host_probes. render.py names either one and still renders;
+      CD deletes them in the migration's PR, and the repository secret
+      fixtures.secret named once nothing else uses it. A fixture that came
+      from a source needing that secret is committed to the repository or
+      served by the project's test services. (3) Run factory-smoke once
+      the migration's PR merges: its jobs changed, and implement's
+      sandbox settings and tool policy did. A project with the browser
+      route needs its browser host's install of the matching change (D6
+      rule 3) before smoke's browser-host job passes.

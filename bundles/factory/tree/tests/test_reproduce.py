@@ -302,9 +302,8 @@ class Routing(unittest.TestCase):
 
     def test_the_implement_jobs_step_aside_for_reproduce(self):
         t = self.text("factory-implement.yml")
-        self.assertIn("needs.fixtures.result != 'failure' && !inputs.reproduce &&\n"
-                      "      needs.start.outputs.go == 'true'", t)
-        self.assertIn("needs.start.outputs.go == 'true' && needs.fixtures.result != 'failure' && inputs.reproduce", t)
+        self.assertIn("!cancelled() && !inputs.reproduce && needs.start.outputs.go == 'true'", t)
+        self.assertIn("!cancelled() && needs.start.outputs.go == 'true' && inputs.reproduce", t)
         self.assertIn('"$CHECKS/agent_job.sh" browser reproduce', t)
         self.assertIn("--json-schema '${{ env.FACTORY_REPRODUCE_SCHEMA }}'", t)
 

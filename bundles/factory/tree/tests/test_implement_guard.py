@@ -69,7 +69,7 @@ class SchemaKeywords(unittest.TestCase):
 
 
 class Refusals(unittest.TestCase):
-    """refused(): the factory's control files, the agents' configuration, lockfiles, and the fallback's list."""
+    """refused(): the factory's control files, the agents' configuration, and the fallback's list."""
 
     def test_the_factory_s_control_files_and_the_agents_configuration_at_any_depth(self):
         for path in [".github/workflows/ci.yml", ".github/CODEOWNERS", ".github/factory/implement_guard.py",
@@ -93,17 +93,19 @@ class Refusals(unittest.TestCase):
             self.assertIsNone(guard.refused(path), path)
         self.assertEqual(len(guard.GOVERNING_KNOWLEDGE), 8)
 
-    def test_the_lockfiles_the_profiles_install_from(self):
-        for path in ["web/package-lock.json", "npm-shrinkwrap.json", "web/pnpm-lock.yaml", "api/uv.lock",
-                     "src/App/packages.lock.json", "src/App/packages.App.lock.json"]:
-            self.assertIn("lockfile", guard.refused(path), path)
-
     def test_build_and_dependency_changes_reach_a_draft(self):
         for path in ["src/app.py", "docs/_index.md", "web/package.json", "api/requirements.txt", "api/pytest.ini",
                      "conftest.py", "web/eslint.config.js", "web/tsconfig.json", "web/vite.config.ts", "Makefile",
                      "docker-compose.yml", "api/Dockerfile", "AGENTS.md", ".vscode/tasks.json", "docs/claude-notes.md",
                      "ops/sdlc/process/review-fix-loop.md", "ops/sdlc/process/sdlc_changelog.md",
                      "ops/sdlc/disciplines/testing.md", "web/yarn.lock"]:
+            self.assertIsNone(guard.refused(path), path)
+
+    def test_lockfiles_reach_a_draft(self):
+        # The implement sandbox reaches the package registries (CD, 2026-12-21): a run can install and test a
+        # dependency change, so its lockfile goes to CI and CD's review like any other file.
+        for path in ["web/package-lock.json", "npm-shrinkwrap.json", "web/pnpm-lock.yaml", "api/uv.lock",
+                     "src/App/packages.lock.json", "src/App/packages.App.lock.json"]:
             self.assertIsNone(guard.refused(path), path)
 
     def test_the_fallback_s_infrastructure_when_given(self):
@@ -138,14 +140,25 @@ class Refusals(unittest.TestCase):
 
 
 class SandboxSettings(unittest.TestCase):
-    def test_implement_settings_are_the_probed_ones_without_network(self):
+    # The registries the profiles install from (CD, 2026-12-21), and the test services on the job container's loopback.
+    REGISTRIES = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com", "api.nuget.org",
+                  "www.nuget.org", "globalcdn.nuget.org", "localhost"]
+
+    def test_implement_settings_are_the_generic_ones_with_the_registries(self):
         probed = json.loads((FACTORY / "bash-sandbox.settings.json").read_text())
         implement = json.loads((FACTORY / "implement-sandbox.settings.json").read_text())
-        # Only the test services (the job container's loopback), no registry.
-        self.assertEqual(implement["sandbox"]["network"]["allowedDomains"], ["localhost"])
-        self.assertIn("localhost", probed["sandbox"]["network"]["allowedDomains"])
-        probed["sandbox"]["network"]["allowedDomains"] = ["localhost"]
+        self.assertEqual(implement["sandbox"]["network"]["allowedDomains"], self.REGISTRIES)
+        # Every host the generic Bash sandbox (smoke's lost-session, services and mcp-services) allows, implement does.
+        self.assertLessEqual(set(probed["sandbox"]["network"]["allowedDomains"]), set(self.REGISTRIES))
+        probed["sandbox"]["network"]["allowedDomains"] = list(self.REGISTRIES)
         self.assertEqual(implement, probed)
+
+    def test_no_permission_rule_opens_implement_s_proxy(self):
+        # A WebFetch(domain:...) allow rule adds its host to the Bash sandbox's proxy, as planning's WebFetch(domain:*)
+        # opens planning's to every host (D3 rule 5). Implement's proxy stays the registries alone: D6 rule 6's
+        # offline default rests on it. The WebFetch tool itself (implement-tools.args) runs outside the sandbox.
+        implement = json.loads((FACTORY / "implement-sandbox.settings.json").read_text())
+        self.assertNotIn("permissions", implement)
 
 
 def run(*args, cwd):
@@ -224,11 +237,12 @@ class Commits(unittest.TestCase):
         _, paths = self.check()
         self.assertEqual(paths, ["api/pytest.ini", "web/package.json"])
 
-    def test_refuses_a_lockfile(self):
+    def test_accepts_a_lockfile(self):
         self.write("web/package-lock.json", "{}\n")
+        self.write("api/uv.lock", "version = 1\n")
         self.commit("lock")
-        with self.assertRaisesRegex(guard.Refused, "lockfile"):
-            self.check()
+        _, paths = self.check()
+        self.assertEqual(paths, ["api/uv.lock", "web/package-lock.json"])
 
     def test_refuses_the_fallback_s_infrastructure(self):
         self.write("Makefile", "all:\n")

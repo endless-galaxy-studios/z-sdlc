@@ -142,7 +142,7 @@ class Defaults(unittest.TestCase):
                     render.render_all(self.factory_dir(tmp, own), FACTORY / "templates")
 
     def test_only_what_any_project_can_share_has_a_default(self):
-        self.assertFalse(set(DEFAULTS) & {"app", "image", "stack", "review", "release", "fixtures", "browser",
+        self.assertFalse(set(DEFAULTS) & {"app", "image", "stack", "review", "release", "browser",
                                           "evidence", "ci", "policy"})
         self.assertNotIn("echo_host", DEFAULTS.get("smoke", {}))
         self.assertNotIn("ci", DEFAULTS["runners"], "the CI tier is optional: without runners.ci a project has none")

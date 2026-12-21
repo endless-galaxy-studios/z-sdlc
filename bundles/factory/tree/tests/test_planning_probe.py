@@ -1,7 +1,7 @@
-"""The planning stages' sandbox probe (factory-smoke's planning-sandbox job, D2 rule 5, D3): it runs on the
-planning tier in the planning stages' job setup, and the workflow policy lets that one job, and no other smoke
-job, use the planning runners, environment and service slots. The planning tool policy is implement's, which
-smoke probes, plus WebFetch (D3 rule 5)."""
+"""The planning stages' smoke job (factory-smoke's planning-sandbox job, D2 rule 5, D3): it runs on the planning tier
+in the planning stages' job setup, and the workflow policy lets that one job, and no other smoke job, use the
+planning runners, environment and service slots. The planning tool policy is implement's, which smoke runs
+(WebFetch included, CD 2026-12-21); planning's sandbox settings add WebFetch(domain:*) (D3 rule 5)."""
 
 import pathlib
 import shlex
@@ -48,14 +48,18 @@ class PlanningProbe(unittest.TestCase):
         self.assertTrue(any("only the planning workflows may run on" in f for f in failures), failures)
         self.assertTrue(any("FACTORY_SVC_1 reaches the agent" in f for f in failures), failures)
 
-    def test_only_the_planning_probe_is_judged_by_the_open_internet(self):
-        verdict = lambda job: next(str(s.get("run")) for s in job["steps"]  # noqa: E731
-                                   if 'sandbox_check.py" "$CHECKS/agent.txt"' in str(s.get("run", "")))
-        self.assertRegex(verdict(self.probe), r"planning-probe\.services\" open \|\|")
-        self.assertNotRegex(verdict(self.jobs["bash-sandbox"]), r"\sopen\b")
+    def test_the_probe_reads_the_services_it_must_reach_and_the_verdict_its_own_copy(self):
+        # The probe's copy is read-only to it; the verdict's is out of its reach (D2 rule 4).
+        agent = next(s for s in self.probe["steps"] if str(s.get("uses", "")).startswith(policy.ACTION))
+        self.assertIn("sandbox_probe.py /opt/factory-probe/services\n", agent["with"]["prompt"])
+        run = "\n".join(str(s.get("run", "")) for s in self.probe["steps"])
+        self.assertIn('expected = "/usr/local/bin/python3 -I /opt/factory-probe/sandbox_probe.py /opt/factory-probe/services"', run)
+        self.assertIn('"$CHECKS/sandbox_check.py" "$CHECKS/agent.txt" "$CHECKS/planning-probe.services" ||', run)
+        # The planning database through pgbouncer is one of them, when planning.json names one.
+        self.assertRegex(run, r'echo "planning-db [0-9]+" >> "\$services"')
 
     def test_the_probe_must_run_on_the_planning_tier(self):
-        moved = {**self.probe, "runs-on": ["self-hosted", self.jobs["bash-sandbox"]["runs-on"][1]]}
+        moved = {**self.probe, "runs-on": ["self-hosted", self.jobs["smoke"]["runs-on"][1]]}
         failures = self.failures("planning-sandbox", moved)
         self.assertTrue(any("sandbox probe must run on" in f for f in failures), failures)
 
@@ -64,16 +68,17 @@ class PlanningToolPolicy(unittest.TestCase):
     def words(self, name):
         return shlex.split((FACTORY / name).read_text())
 
-    def test_plan_is_implement_plus_webfetch(self):
-        """plan-tools.args has no probe of its own in factory-smoke: implement's (probed by implement-tools)
-        plus WebFetch, D3 rule 5's open internet, which runs outside the Bash sandbox, and the same denies."""
+    def test_plan_is_implement(self):
+        """plan-tools.args has no probe of its own in factory-smoke: it is implement's (probed by implement-tools),
+        WebFetch included (CD, 2026-12-21: implement has it too), with the same denies. WebFetch runs outside the Bash
+        sandbox; what opens planning's Bash proxy to every host is its settings' WebFetch(domain:*) (D3 rule 5)."""
         plan, implement = self.words("plan-tools.args"), self.words("implement-tools.args")
         tools = lambda w: set(w[w.index("--tools") + 1].split(","))  # noqa: E731
         allowed = lambda w: set(w[w.index("--allowedTools") + 1:w.index("--disallowedTools")])  # noqa: E731
         denies = lambda w: w[w.index("--disallowedTools"):]  # noqa: E731 - every deny rule, in order
-        self.assertEqual(tools(plan) - tools(implement), {"WebFetch"})
-        self.assertLessEqual(tools(implement), tools(plan))
-        self.assertEqual(allowed(plan) - allowed(implement), {"WebFetch"})
+        self.assertIn("WebFetch", tools(plan))
+        self.assertEqual(tools(plan), tools(implement))
+        self.assertEqual(allowed(plan), allowed(implement))
         self.assertEqual(denies(plan), denies(implement))
 
 

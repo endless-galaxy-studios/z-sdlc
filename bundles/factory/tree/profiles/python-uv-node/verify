@@ -97,7 +97,7 @@ for area in "${areas[@]}"; do
 done
 
 failed=()
-[ "$print" = no ] || echo "note: the sandbox has no network. Run each uv project's tools from its .venv/bin (uv run would try to sync; uv is offline here), and reach the test services through $wrap, which also exports TEST_DATABASE_URL and TEST_REDIS_URL."
+[ "$print" = no ] || echo "note: the sandbox reaches the package registries and no other host. Run each uv project's tools from its .venv/bin (uv run would sync first), and reach the test services through $wrap, which also exports TEST_DATABASE_URL and TEST_REDIS_URL. A dependency change installs in its own directory: uv lock, then uv sync --locked, in the uv project; pnpm with --store-dir \$GITHUB_WORKSPACE/.factory/pnpm-store, the store the job installed from, unless the Node app is at the repository's root, whose package.json and lockfile the sandbox write-protects."
 for area in "${areas[@]}"; do
   while IFS=$'\t' read -r label cmd; do
     if [ "$print" = yes ]; then echo "$label: $cmd"; continue; fi

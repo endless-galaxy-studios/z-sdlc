@@ -9,7 +9,7 @@
 #   no area      dotnet and node
 #   dotnet       build and test, Release, through with-test-services (it reaches the test database);
 #                tests in the categories Nightly (long suites with their own schedule) and External
-#                (they need the network or a secret, which a job doesn't have) are left out
+#                (they need hosts beyond the package registries, or a secret, which a job doesn't have) are left out
 #   node         lint, type check, unit tests (vitest) and production build (vite), each loading its own
 #                config as it does in CI
 #   probe        what an agent job needs works here: the test database through the sandbox's proxy,

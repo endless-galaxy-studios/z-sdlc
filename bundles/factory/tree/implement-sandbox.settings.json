@@ -10,6 +10,13 @@
     "network": {
       "strictAllowlist": true,
       "allowedDomains": [
+        "pypi.org",
+        "files.pythonhosted.org",
+        "registry.npmjs.org",
+        "registry.yarnpkg.com",
+        "api.nuget.org",
+        "www.nuget.org",
+        "globalcdn.nuget.org",
         "localhost"
       ]
     },

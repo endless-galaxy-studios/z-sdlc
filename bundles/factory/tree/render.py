@@ -18,12 +18,13 @@ and nothing is written. After it, --check passes. Run factory-smoke once the upd
 A placeholder is %{key}, a dotted path into the settings (factory.json over the bundle's defaults.json, as
 settings.py merges them), or into planning.json under `planning.` (the planning tier's database). %{key+N} adds N
 to a number; a list renders as `a, b`. %{key?} is an optional setting: it renders empty when neither factory.json
-nor defaults.json has it (the fixtures block). A setting the bundle adds takes a default in defaults.json, so a
-project installed before it existed keeps rendering. Plain text substitution, so a template is the workflow byte
-for byte outside its placeholders. Refused: an unknown key, a %{ left unresolved, and a setting in the project's
-own factory.json that no template uses (keys starting with _ are notes; the stack block is read at run
-time, by agent_job.sh, the policy block by workflow_policy.py, the review block by implement_guard.py, the browser
-block by browser.py, the evidence block by implement_guard.py, and the ci block, runners.ci and runners.groups by host/setup.sh and bootstrap.py).
+nor defaults.json has it (release.branch, say). A setting the bundle adds takes a default in defaults.json, so a
+project installed before it existed keeps rendering, and a setting a release retired (RETIRED) is said, never refused.
+Plain text substitution, so a template is the workflow byte for byte outside its placeholders. Refused: an unknown
+key, a %{ left unresolved, and a setting in the project's own factory.json that no template uses (keys starting
+with _ are notes; the stack block is read at run time, by agent_job.sh, the policy block by workflow_policy.py, the
+review block by implement_guard.py, the browser block by browser.py, the evidence block by implement_guard.py, and
+the ci block, runners.ci and runners.groups by host/setup.sh and bootstrap.py).
 """
 
 import json
@@ -34,6 +35,9 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import settings as factory_settings  # noqa: E402
 
+# Settings a release retired (CD, 2026-12-21): the fixtures job (D2 rule 7) and smoke's host probes. A project's
+# factory.json that still sets one renders, with a note to remove it.
+RETIRED = ("fixtures.", "smoke.host_probes")
 HEADER = ("# Rendered from .github/factory/templates/{name} and factory.json by render.py:"
           " edit those and re-render, not this file.\n")
 PLACEHOLDER = re.compile(r"%\{([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)(?:\+(\d+)|(\?))?\}")
@@ -129,7 +133,14 @@ def render_all(factory_dir, templates_dir):
     planning = pathlib.Path(factory_dir) / "planning.json"
     if planning.exists():
         own["planning"] = json.loads(planning.read_text())
-    unused = sorted(k for k in leaves(own) if not k.startswith(run_time) and k != "runners.ci" and k not in used)
+    retired = sorted(k for k in leaves(own) if k.startswith(RETIRED))
+    if retired:
+        # A setting a release retired, left in a project's file: said, never refused, so the migration that retires
+        # it doesn't stop the project rendering. The project removes it.
+        print(f"render: factory.json settings the factory no longer reads (remove them): {', '.join(retired)}",
+              file=sys.stderr)
+    unused = sorted(k for k in leaves(own) if not k.startswith(run_time) and not k.startswith(RETIRED)
+                    and k != "runners.ci" and k not in used)
     if unused:
         raise Invalid(f"factory.json settings no template uses: {', '.join(unused)}")
     return out

@@ -7,10 +7,9 @@
 # the server runs as its own user. Prints the settings, for the project's env file (agent_job.sh
 # services). ASP.NET Core reads no env file: a project whose default connection string names
 # <database> as its database and user (password ignored: trust) reaches this one unchanged.
-# The server runs outside the sandbox with open network access, so the agent must not be able to
-# make it run code: the only login is the project's (<database>, also its role), which can create
-# databases but isn't a superuser (a superuser can run shell commands with COPY ... TO PROGRAM). It
-# starts with an empty environment, so it never holds the step's tokens. Before it returns, the script
+# The server is a disposable test server, and the only login is the project's (<database>, also its role), a
+# superuser, so a test or migration that needs an extension or a server setting runs as it does on a developer's
+# machine (CD, 2026-12-21). It starts with an empty environment, so it never holds the step's tokens. Before it returns, the script
 # connects once to what it started. The data is disposable: no fsync, gone with the container.
 # Usage: test-services.sh <socket-dir> <database>
 set -euo pipefail
@@ -29,9 +28,9 @@ chmod 700 "$data"
 as postgres "$pgbin/initdb" -D "$data" -U postgres --auth-local=peer --auth-host=reject > /dev/null
 as postgres "$pgbin/pg_ctl" -D "$data" -l "$data/server.log" -w start \
   -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories='$dir/pg' -c fsync=off -c full_page_writes=off" > /dev/null
-# A test harness may create its own databases, so the role gets CREATEDB; no migration needs a superuser.
+# A test harness may create its own databases, so the role gets CREATEDB.
 as postgres psql -q -h "$dir/pg" -U postgres -d postgres \
-  -c "CREATE ROLE $db LOGIN CREATEDB" -c "CREATE DATABASE $db OWNER $db"
+  -c "CREATE ROLE $db LOGIN CREATEDB SUPERUSER" -c "CREATE DATABASE $db OWNER $db"
 # From here on only the project's role can log in (trust: the socket is the boundary); postgres is refused.
 printf 'local all %s trust\nhost all %s 127.0.0.1/32 trust\nlocal all all reject\nhost all all all reject\n' "$db" "$db" \
   > "$data/pg_hba.conf"

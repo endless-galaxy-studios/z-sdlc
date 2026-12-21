@@ -10,10 +10,10 @@
 # names from the environment. They aren't secrets: the Postgres login is trust-only on the container's loopback.
 # TEST_SERVICES_EPHEMERAL is not printed: a project that reads it widens the Redis databases its parallel workers
 # use, and here runs are serial until smoke has proven parallel ones in the sandbox.
-# The servers run outside the sandbox with open network access, so the agent must not be able to
-# make them run code: the only Postgres login is the project's (<database>, also its role), which can
-# create databases but isn't a superuser (a superuser can run shell commands with COPY ... TO PROGRAM); Redis denies the commands
-# that run code, change its config or open connections (MIGRATE, REPLICAOF). Both start with an
+# The servers are disposable test servers, and the only Postgres login is the project's (<database>, also
+# its role), a superuser, so a test or migration that needs an extension or a server setting runs as it does on a
+# developer's machine (CD, 2026-12-21). Redis allows CONFIG and MODULE for the same reason; it still denies the
+# commands that open connections or replicate (MIGRATE, REPLICAOF). Both start with an
 # empty environment, so they never hold the step's tokens. Before it returns, the script
 # connects once to what it started. The data is disposable: no fsync, gone with the container.
 # Usage: test-services.sh <socket-dir> <database>
@@ -34,18 +34,17 @@ install -d -m 755 -o redis -g redis "$dir/redis"
 as postgres "$pgbin/initdb" -D "$data" -U postgres --auth-local=peer --auth-host=reject > /dev/null
 as postgres "$pgbin/pg_ctl" -D "$data" -l "$data/server.log" -w start \
   -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories='$dir/pg' -c fsync=off -c full_page_writes=off" > /dev/null
-# pgvector isn't a trusted extension, so the role can't create it. The superuser installs it in template1,
-# in a schema of its own, so every database made from template1 has it: the project's, its test database,
-# any scratch database a test makes. In its own schema, a test teardown's DROP SCHEMA public CASCADE leaves it
-# alone (in public, the cascade would drop it and the role couldn't create it again), and the role's
-# search_path finds it unqualified. The role can't drop or move it: it doesn't own it.
+# pgvector, installed by postgres in template1, in a schema of its own, so every database made from template1 has
+# it: the project's, its test database, any scratch database a test makes. In its own schema, a test teardown's
+# DROP SCHEMA public CASCADE leaves it alone (in public, the cascade would drop it from under the next test), and
+# the role's search_path finds it unqualified. The role doesn't own it.
 as postgres psql -q -h "$dir/pg" -U postgres -d template1 \
   -c "CREATE SCHEMA extensions" -c "GRANT USAGE ON SCHEMA extensions TO PUBLIC" \
   -c "CREATE EXTENSION vector SCHEMA extensions"
 # The test runner creates test_<database> and one test database per alias, and verify's migrations area creates
-# its own, so the role needs CREATEDB; no migration needs a superuser.
+# its own, so the role needs CREATEDB.
 as postgres psql -q -h "$dir/pg" -U postgres -d postgres \
-  -c "CREATE ROLE $db LOGIN CREATEDB" -c "ALTER ROLE $db SET search_path = \"\$user\", public, extensions" \
+  -c "CREATE ROLE $db LOGIN CREATEDB SUPERUSER" -c "ALTER ROLE $db SET search_path = \"\$user\", public, extensions" \
   -c "CREATE DATABASE $db OWNER $db"
 # From here on only the project's role can log in (trust: the socket is the boundary); postgres is refused.
 printf 'local all %s trust\nhost all %s 127.0.0.1/32 trust\nlocal all all reject\nhost all all all reject\n' "$db" "$db" \
@@ -54,9 +53,9 @@ as postgres "$pgbin/pg_ctl" -D "$data" reload > /dev/null
 
 as redis redis-server --bind 127.0.0.1 --port 6379 --databases 16 --unixsocket "$dir/redis/redis.sock" --unixsocketperm 777 \
   --save '' --appendonly no --dir /tmp --daemonize yes --logfile /tmp/factory-redis.log \
-  --enable-module-command no --enable-debug-command no --enable-protected-configs no \
+  --enable-module-command yes --enable-debug-command no --enable-protected-configs yes \
   --set-proc-title no --sanitize-dump-payload yes \
-  --user default on nopass '~*' '&*' +@all -migrate -replicaof -slaveof -module -config -debug -acl \
+  --user default on nopass '~*' '&*' +@all -migrate -replicaof -slaveof -debug -acl \
     -monitor -sync -psync -failover -cluster -shutdown -save -bgsave -bgrewriteaof -restore -restore-asking -function
 for _ in $(seq 50); do [ -S "$dir/redis/redis.sock" ] && break; sleep 0.1; done
 [ -S "$dir/redis/redis.sock" ] || { echo "redis did not start" >&2; exit 1; }

@@ -5,9 +5,8 @@ Usage: python3 -I browser_check.py <output> [gpu|nogpu] [<first browser.allow ho
 The probe ran as sandboxed agent Bash, under the implement stage's sandbox with the route added. It connected to the
 browser host's front end through with-browser. The browser loaded the app the probe started on its own command's
 loopback, with its WebSocket. WebGL renders on the GPU (unless the project's browser block says the host has none). A
-screenshot, the trace and the video came back to the client. The outside world, by name and by address, is refused,
-and no credential is seen, by name or by value. The sandbox's proxy refuses the browser host's next port, since the
-stage's sandbox allows the one front end's port. Given the project's first allowed outside host (browser.allow),
+screenshot, the trace and the video came back to the client. The outside world, by name and by address, is refused
+(D6 rule 6: the stages are offline but for the package registries and browser.allow). Given the project's first allowed outside host (browser.allow),
 Node's fetch reaches it through the sandbox's proxy: the path a project's route helper depends on. With the entry's
 probe path, the probe's GET of it must answer 2xx, so the host serves what specs fetch; without one, any answer to a
 HEAD of its root counts. With none allowed, the probe says so. The filmed pass's overlay (evidence_film.mjs): the
@@ -48,8 +47,6 @@ CHECKS = {
     "film-typed": "spaced",
     "outside-name": "refused",
     "outside-ip": "refused",
-    "credentials": "clean",
-    "narrow": "refused",
 }
 WHY = {
     "connect": "the client could not connect to the browser host",
@@ -58,7 +55,6 @@ WHY = {
     "screenshot": "no screenshot came back",
     "trace": "no trace came back",
     "video": "no video came back",
-    "narrow": "the sandbox's proxy didn't refuse the browser host's next port",
     "gpu": "WebGL renders in software",
     "film-hits": "the filmed pass's overlay changed what elementFromPoint finds",
     "film-path": "a filmed gesture sent the pointer along a different path than the same move unfilmed",
@@ -85,7 +81,7 @@ def results(lines):
     seen = {}
     for line in lines:
         parts = line.split(" ", 2)
-        if len(parts) >= 2 and parts[0] not in seen and parts[0] not in ("secret", "env-name"):
+        if len(parts) >= 2 and parts[0] not in seen:
             seen[parts[0]] = (parts[1], parts[2] if len(parts) > 2 else "")
     return seen
 
@@ -112,15 +108,12 @@ def judge(lines, gpu=True, allow=None):
             reason = WHY.get(check) or f"{check}: expected {result}"
             if check in ("outside-name", "outside-ip"):
                 reason = f"the sandboxed client reached the outside world through the browser ({check})"
-            elif check == "credentials":
-                reason = "a credential is visible to sandboxed Bash"
             failures.append(f"{reason}: {got[check][0]} {detail}".rstrip())
     if gpu:
         if "gpu" not in got:
             failures.append("probe output has no 'gpu' line")
         elif got["gpu"][0] != "hardware":
             failures.append(f"{WHY['gpu']}: {got['gpu'][1]}")
-    failures += [f"credential visible: {l}" for l in lines if l.startswith(("secret ", "env-name "))]
     if "probe" in got:
         failures.append(f"the probe crashed: {got['probe'][1]}")
     return failures

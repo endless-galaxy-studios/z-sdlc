@@ -254,7 +254,7 @@ run() { # <label> <command>
   # No stdin: a check that reads it must not swallow the lines of the loop that called this.
   bash -c "$2" < /dev/null || failed+=("$1")
 }
-[ "$print" = no ] || echo "note: the sandbox has no network. Run each package's tools from its node_modules/.bin (a package script is not what verify runs), reach the emulators through $wrap, which also exports their settings (the Firestore and Storage hosts and GCLOUD_PROJECT), and use 'changed' while you work and the default once before you finish. GCLOUD_PROJECT is set to <database>-<package>, whose Firestore data is cleared first; Storage is reset as a whole; a suite on fixed project ids clears its own."
+[ "$print" = no ] || echo "note: the sandbox reaches the package registries and no other host (a dependency change installs with pnpm and --store-dir \$GITHUB_WORKSPACE/.factory/pnpm-store, the store the job installed from, unless the workspace's lockfile is at the repository's root, which the sandbox write-protects). Run each package's tools from its node_modules/.bin (a package script is not what verify runs), reach the emulators through $wrap, which also exports their settings (the Firestore and Storage hosts and GCLOUD_PROJECT), and use 'changed' while you work and the default once before you finish. GCLOUD_PROJECT is set to <database>-<package>, whose Firestore data is cleared first; Storage is reset as a whole; a suite on fixed project ids clears its own."
 # The build-first packages, unless only probe is asked.
 if [ "${areas[*]}" != probe ]; then
   for d in ${builds[@]+"${builds[@]}"}; do

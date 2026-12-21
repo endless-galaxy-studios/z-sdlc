@@ -37,6 +37,116 @@ Each entry contains:
 
 ---
 
+## 2026-12-21: The code-writing stages reach the package registries and have WebFetch, smoke keeps its plumbing probes, and the browser host keeps what keeps it offline (the factory imported from the incubator, c183258..1b9d86e) [contract-change]
+
+**Origin:** CD (2026-12-21) decided three more rules go, each for its own cost, below:
+implement's closed network and the fixtures job (D2 rules 2 and 7), smoke's isolation and credential probes (D2 rule 5),
+and the browser host's hardening beyond what keeps the browser offline and off the local network (D6 rule 3).
+
+**What changed:**
+1. **The code-writing stages reach the package registries and have WebFetch** (`process/factory.md` D2 rule 2, Forbids
+   1, § The stages' sandbox and its three skill copies, § Stack Profiles). A sandbox that reached no registry cost every
+   dependency change: a run couldn't install or test one, so the publish guard refused lockfiles and a person made each
+   such change. `implement-sandbox.settings.json` lists PyPI, npm's, Yarn's and NuGet's registries beside `localhost`;
+   `implement-tools.args` adds the WebFetch tool, with no `WebFetch(domain:*)` rule, so sandboxed Bash's proxy still
+   refuses every other host (D6 rule 6's offline default rests on it). The publish guard allows lockfiles; the profiles'
+   offline settings go (`UV_OFFLINE`, `NuGetAudit=false`). What still holds: sandboxed Bash holds no credential, the
+   runner host's firewall keeps the job off the host and the local network, and every change reaches CI and CD's
+   review as a draft. A dependency change is made in a stage when the work is allowed one; a new dependency still goes
+   back where the stage's skill says so.
+2. **The fixtures job is retired** (D2 rule 7): a stage's fixtures come from the repository or the project's test
+   services. D6 rule 6's static files come from a committed copy or `routeFromHAR`. `render.py`'s `RETIRED` keeps a
+   project's leftover `fixtures` block, or `smoke.host_probes`, from failing: it names them and still renders.
+3. **Smoke keeps its plumbing probes and drops its isolation and credential probes** (D2 rule 5, Enablement steps 4, 8
+   and 14). Smoke re-runs after every action, image, tool-policy and Dependabot change, and its isolation half cost on
+   every run. What still covers each concern: the runner host's setup tests its firewall at each setup run, the sandbox
+   settings themselves, the transcript scan before an upload, and CD's review. The `bash-sandbox` job goes; `smoke`,
+   `general` and `general-replies` keep an internet check and an agent call; `implement-tools`, `planning-sandbox`,
+   `services` and `mcp-services` keep what proves a stage's setup works; `browser-host` keeps its `outside-name` and
+   `outside-ip` checks and now runs under implement's tool policy, WebFetch included, so they show that grant adds no
+   host to Bash's proxy. `smoke.host_probes` is retired.
+4. **The browser host keeps what keeps it offline and off the local network** (D6 rule 3, rule 4's host check, Forbids
+   2 and 4). It keeps the front end (chromium, new headless, `exposeNetwork: "*"`, a 404 for a plain request),
+   `run-server` on loopback, the outbound block, the session cap and its reviewed setup. It no longer holds Chrome's
+   resolver and WebRTC flags, a secret `run-server` path, or the rule that no launch option of the client's takes
+   effect: each cost a canary test for every change to the browser's flags or kept a test from setting its own launch
+   options. The browser host's own repository changed to match.
+5. **Seeds:** `bundles/factory/seed/tests/test_codeowners.py` no longer lists lockfiles among the refused paths, and
+   tests that the guard refuses none; `bundles/factory/seed/factory.json` drops `smoke.host_probes`, the `fixtures`
+   block and the policy note's mention of the fixtures job.
+6. **Contract change 0039:** what a migration lists for CD: the project's seed test's lockfile line, the retired
+   settings and their secret, and a smoke run after the migration's PR merges.
+
+**Checked:** the full factory suite at the PR's head (2172 OK), and an independent review of the merged change, whose
+findings were fixed before the merge: smoke had no check that the WebFetch grant leaves Bash's proxy closed (now
+`browser-host`'s), and z-sdlc's seed would have failed fresh installs. The import's proof, in an empty project, caught
+`test_factory_branch.py` still expecting a lockfile refused, which held in the incubator only because its production
+tier lists one (fixed in the incubator, PR 432).
+
+**Live runs,** in the incubator (main at f5eb0a3):
+- **Smoke:** `factory-smoke` run 50773584270, dispatched with `mcp_probe`, passed every job: `smoke`, `general`,
+  `general-replies`, `implement-tools`, `planning-sandbox`, `services`, `mcp-services`, `resume-first`,
+  `resume-second`, `lost-session` and `knowledge-record`.
+- **The browser host:** its D6 rule 3 change installed on 2026-12-21; `factory-smoke` in a project with the browser route
+  (its bundle from before this change) passed its `browser-host` job against the new front end, outside hosts
+  refused.
+- **Implement's network:** scratch issue 430, triaged and implemented (50773945098, PR 431, closed after): from
+  sandboxed Bash, `pypi.org` answered 200 and `example.com` was refused by the sandbox's proxy ("host is not on the
+  allow list"), so the bare WebFetch grant left the proxy closed; WebFetch read `example.com`'s page.
+- **Not run live:**
+  - `browser-host` under the new bundle (implement's tool policy), which runs in a project with the browser route once
+    it migrates;
+  - a dependency and lockfile change published end to end (the incubator's production tier lists its lockfiles in
+    `deny_deploy_paths`), and each package manager's install inside the sandbox (uv, npm, pnpm with the job's store,
+    `dotnet restore`);
+  - a project that still sets `fixtures` or `smoke.host_probes` rendering with the note (covered by `test_render.py`).
+
+**Upgrading:** contract change 0039. After migrating, run `factory-smoke`; delete `fixtures` and `smoke.host_probes`
+from `factory.json`; move the seed test's lockfile line.
+
+---
+
+## 2026-12-21: A project's CI is its own, an admin may move a pinned release branch, and test services' Postgres role is a superuser (the factory imported from the incubator, e8b8e1b..c183258)
+
+**Origin:** CD (2026-12-21) decided three rules go, each for its own cost, below:
+holding a project's CI and preview deploys to the agent jobs' rules (Enablement step 10), the pinned release
+branches' ban on any bypass actor (D4 rule 13), and the test services' least-privilege logins (D2 rule 2).
+
+**What changed:**
+1. **A project's CI is its own** (`process/factory.md` step 10 and the CI tier; the runbook's CI audit, C5, the
+   dashboards sitting and § 4.4). A factory PR's CI runs as a person's PR's does, with the project's secrets, token and
+   permissions, and previews of `factory/**` stay on, so CD can try a factory PR before merging it. Holding every CI
+   job that builds a PR's code to the agent jobs' rules meant reworking each project's CI at install and losing those
+   previews. The rules that guard the CI tier's runner itself stay: each job's own container with its caps, no
+   services, no Docker, no agent, no factory workflow, and the runner user's firewall and rootless Docker.
+   `workflow_policy.py` `ci_tier_failures` no longer requires read-only permissions, `persist-credentials: false`, or
+   no secret and job token; `ci_audit.py` is an inventory, so a factory PR's run doesn't fail on a missing secret.
+2. **An admin may move a pinned release branch** (D4 rule 13, step 9, runbook § 3.3 step 6). The ruleset on
+   `factory/release/**` may let organization or repository admins bypass it, in any mode, so CD deletes an old pin
+   without turning the ruleset off (deleting a branch isn't a pull request, so pull-request mode can't). Never the
+   App, a team or a deploy key. `bootstrap.py` `check_pinned_branches` accepts admin bypass actors and refuses any
+   other; a creation rule an admin bypasses still stops the App pinning.
+3. **Test services' Postgres role is a superuser, and Redis allows `CONFIG` and `MODULE`** (D2 rule 2, § Stack
+   Profiles). The profiles' `test-services.sh` (`django-node`, `python-node`, `python-uv-node`, `dotnet-node`) create the
+   project's role `SUPERUSER` and start Redis with `MODULE` and protected `CONFIG` on (`MIGRATE`, `REPLICAOF` and the
+   rest still denied), so a test or migration that needs an extension or a server setting runs as on a developer's
+   machine. The one thing a superuser test role can hide is said in D2 rule 2: a migration that needs a superuser
+   passes here, and production's own role refuses it. The pgvector `template1` install stays, for teardown's sake.
+4. Tests: `test_render.py`, `test_bootstrap.py`, `test_django_node.py`.
+
+**Live runs,** in the incubator (main at c183258):
+- **The test services:** scratch issue 427, triaged and implemented (50762052118) and revised (50763270857, PR 428,
+  closed after): three tests in the stage's sandbox passed against the test services: the role is a superuser and
+  creates the untrusted `pg_stat_statements`, a trusted one too, and Redis answers `CONFIG GET maxmemory`, which the old
+  ACL refused.
+- **Not run live:** a CI-tier job with a secret (the incubator has no CI tier) and a pinned branch's admin bypass (the
+  incubator has no release branch). Each is covered by the policy's and `bootstrap.py`'s tests, and shows live in the
+  projects that have them, after they migrate.
+
+**Upgrading:** none required. A project that wants the admin bypass on `factory/release/**` adds it to that ruleset.
+
+---
+
 ## 2026-12-21: The runner host's repository takes step 9's default-branch ruleset, without restricted updates
 
 **Origin:** CD (2026-12-21): the runner host's repository now takes the same `main` ruleset as every factory project

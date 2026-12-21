@@ -20,7 +20,7 @@ REPO, OTHER = "acme/widget", "acme/gadget"
 # The settings Enablement fills, as a project that has done so has them.
 FIXTURE_SETTINGS = {"app": {"user_id": 424242, "login": "acme-factory[bot]"},
                     "image": {"repository": "ghcr.io/acme/factory-job", "digest": "sha256:" + "a" * 64},
-                    "smoke": {"echo_host": "echo.acme.example", "host_probes": ""}}
+                    "smoke": {"echo_host": "echo.acme.example"}}
 OTHER_WF = f"{OTHER}/.github/workflows/factory-triage.yml@refs/heads/main"
 
 
@@ -440,7 +440,24 @@ class Bootstrap(unittest.TestCase):
         self.gh.rulesets.append(self.pinned_ruleset(bypass_actors=[{"actor_id": 9, "actor_type": "Integration",
                                                                      "bypass_mode": "always"}]))
         code, out = self.run_it()
-        self.assertIn("lets Integration 9 bypass it: nothing may move a pinned branch", out)
+        self.assertIn("lets Integration 9 bypass it: only an organization or repository admin may move a pinned "
+                      "branch", out)
+        # An admin may, in any mode: CD deletes an old pin without turning the ruleset off (CD, 2026-12-21).
+        for mode in ("always", "pull_request"):
+            for actor in ({"actor_id": None, "actor_type": "OrganizationAdmin", "bypass_mode": mode},
+                          {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": mode}):
+                with self.subTest(actor=actor):
+                    self.gh.rulesets[-1] = self.pinned_ruleset(bypass_actors=[actor])
+                    code, out = self.run_it()
+                    self.assertIn("factory/release/** branches can't move once created", out)
+                    self.assertNotIn("factory/release/**'s ruleset", out)
+        # A creation rule an admin bypasses still stops the App pinning.
+        self.gh.rulesets[-1] = self.pinned_ruleset(rules=[{"type": "creation"}, {"type": "update"},
+                                                          {"type": "non_fast_forward"}, {"type": "deletion"}],
+                                                   bypass_actors=[{"actor_id": None, "actor_type": "OrganizationAdmin",
+                                                                   "bypass_mode": "always"}])
+        code, out = self.run_it()
+        self.assertIn("restricts creation: the factory App couldn't pin", out)
         self.gh.rulesets[-1] = self.pinned_ruleset(rules=[{"type": "creation"}, {"type": "update"},
                                                           {"type": "non_fast_forward"}, {"type": "deletion"}])
         code, out = self.run_it()
@@ -771,7 +788,7 @@ class Bootstrap(unittest.TestCase):
         cfg = json.loads(filled)
         cfg.update({"app": {"user_id": 0, "login": "your-factory-app[bot]"},
                     "image": {"repository": "ghcr.io/your-org/factory-job", "digest": "sha256:" + "0" * 64},
-                    "smoke": {"echo_host": "echo.example.invalid", "host_probes": ""}})
+                    "smoke": {"echo_host": "echo.example.invalid"}})
         cfg_file.write_text(json.dumps(cfg))
         code, out = self.run_it("--apply")
         self.assertEqual(code, 1)

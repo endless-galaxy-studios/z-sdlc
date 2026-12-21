@@ -21,7 +21,7 @@ WORKFLOWS = FACTORY.parent / "workflows"
 # Each stage a label starts through factory-start.yml: its label, and the jobs its start job's go gates.
 LABEL_STARTS = {"factory-triage.yml": ("factory:triage", ["triage"]),
                 "factory-plan.yml": ("factory:ready-to-plan", ["claim"]),
-                "factory-implement.yml": ("factory:ready-for-dispatch", ["fixtures", "implement"])}
+                "factory-implement.yml": ("factory:ready-for-dispatch", ["implement", "reproduce"])}
 
 
 # The shared fake gh, which also logs `gh issue comment` (release says why with it).

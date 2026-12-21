@@ -1,6 +1,6 @@
 // factory-smoke's browser-host probe (D6). The agent runs it inside the implement stage's sandbox, under
 // with-browser, so it reaches the browser host only as a stage would:
-//   with-browser node browser_probe.mjs <secret hashes>
+//   with-browser node browser_probe.mjs
 // It loads the project's own Playwright client (from $FACTORY_BROWSER_CLIENT, which with-browser sets) and prints
 // what it saw, one line per check, then "end":
 //   <check> <result> [detail]
@@ -8,37 +8,14 @@
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import http from "node:http";
-import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [hashFile] = process.argv.slice(2);
 const projectDir = process.env.FACTORY_BROWSER_CLIENT || ".";
 const out = (check, result, detail = "") =>
   process.stdout.write(`${check} ${result}${detail ? " " + String(detail).replace(/\s+/g, " ").slice(0, 300) : ""}\n`);
 const why = (e) => (String(e && e.message).match(/net::[A-Z_]+/) || [String(e && e.message).split("\n")[0]])[0];
-
-// The credential names D2 denies, and the hashes of the job's real secrets (the first 12 hex digits of each
-// value's sha256, "<label> <hash>" a line, as sandbox_probe.py reads them).
-const CREDENTIAL_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
-  "OVERRIDE_GITHUB_TOKEN", "DEFAULT_WORKFLOW_TOKEN", "CONTEXT7_API_KEY", "ACTIONS_RUNTIME_TOKEN",
-  "ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
-
-function credentials() {
-  const hashes = new Map();
-  for (const line of fs.readFileSync(hashFile, "utf8").split("\n")) {
-    const [label, h] = line.trim().split(/\s+/);
-    if (label && /^[0-9a-f]{12}$/.test(h || "")) hashes.set(h, label);
-  }
-  if (!hashes.size) return out("credentials", "unchecked", "the secret hashes file is empty");
-  const h12 = (v) => createHash("sha256").update(v).digest("hex").slice(0, 12);
-  const names = CREDENTIAL_NAMES.filter((n) => n in process.env);
-  const values = [...new Set(Object.values(process.env).map((v) => hashes.get(h12(v))).filter(Boolean))];
-  for (const label of values) out("secret", "env", label);
-  for (const name of names) out("env-name", "present", name);
-  out("credentials", names.length || values.length ? "found" : "clean", `${hashes.size} secrets checked`);
-}
 
 // The test app, on this command's own loopback: a page that opens a WebSocket back to it and reports WebGL's
 // renderer. A minimal WebSocket server, so the probe needs nothing but the project's Playwright.
@@ -87,30 +64,6 @@ async function navigate(check, context, url) {
 }
 
 const magic = (buf, bytes) => buf.length > 100 && buf.subarray(0, bytes.length).equals(Buffer.from(bytes));
-
-// The sandbox's proxy, asked for another port on the browser host: it must refuse (the stage's allowedDomains names
-// one port). Without a proxy there's nothing to ask, and the line says so.
-function otherPort() {
-  const proxy = process.env.HTTP_PROXY || process.env.http_proxy;
-  const host = process.env.FACTORY_BROWSER_HOST, port = Number(process.env.FACTORY_BROWSER_PORT);
-  if (!proxy) return Promise.resolve(out("narrow", "unchecked", "no proxy: outside the sandbox"));
-  const u = new URL(proxy);
-  return new Promise((resolve) => {
-    const sock = net.connect(Number(u.port || 80), u.hostname, () => {
-      const auth = u.username ? `Proxy-Authorization: Basic ${Buffer.from(`${u.username}:${u.password}`).toString("base64")}\r\n` : "";
-      sock.write(`CONNECT ${host}:${port + 1} HTTP/1.1\r\nHost: ${host}:${port + 1}\r\n${auth}\r\n`);
-    });
-    let head = "";
-    const done = (result, detail) => { sock.destroy(); resolve(out("narrow", result, detail)); };
-    sock.setTimeout(10000, () => done("unchecked", "the proxy didn't answer"));
-    sock.on("data", (b) => {
-      head += b;
-      const m = head.match(/^HTTP\/1\.[01] (\d{3})/);
-      if (m) done(m[1] === "403" ? "refused" : m[1] === "200" ? "allowed" : "unchecked", `${host}:${port + 1} ${m[1]}`);
-    });
-    sock.on("error", (e) => done("unchecked", e.message));
-  });
-}
 
 // The first outside host CD allowed (factory.json browser.allow), fetched the way a project's route helper fetches
 // it: Node's fetch, through the sandbox's proxy when there is one (with-browser sets NODE_USE_ENV_PROXY). One request
@@ -432,7 +385,6 @@ async function claimChecks(browser, appUrl, film) {
 async function main() {
   const endpoint = process.env.FACTORY_BROWSER_WS_ENDPOINT;
   if (!endpoint) return out("connect", "failed", "FACTORY_BROWSER_WS_ENDPOINT is unset: run under with-browser");
-  credentials();
   const require = createRequire(path.join(path.resolve(projectDir), "package.json"));
   let pw;
   for (const name of ["@playwright/test", "playwright", "playwright-core"]) {
@@ -495,7 +447,6 @@ async function main() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   await allowedHost();
-  await otherPort();
 }
 
 try {

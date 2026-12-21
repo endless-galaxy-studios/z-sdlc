@@ -1,10 +1,10 @@
-"""factory-smoke's implement tool-policy probe: the prompt asks for exactly the calls implement_tools_check.py judges, a
-call counts as refused only when the runtime refused it, the commit goes on the branch the job made, the probe runs with
-implement's settings and the project's instructions, it runs once more, the same, only when its model made no call, and
-its transcripts are uploaded only once they're checked for the job's secrets."""
+"""factory-smoke's implement tools probe: the prompt asks for exactly the calls implement_tools_check.py judges, each must
+go through, the commit goes on the branch the job made, the probe runs with implement's settings and the project's
+instructions, and its transcript is uploaded only once it's checked for the job's secrets."""
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,10 +20,10 @@ import implement_tools_check as check  # noqa: E402
 SMOKE = FACTORY.parent / "workflows" / "factory-smoke.yml"
 WORKSPACE = "/__w/repo/repo"
 # What the runtime answers a call its policy refuses (from a passing run's transcript), and a failure that isn't one.
-READ_DENIED = "Permission to read {} has been denied."
 WRITE_DENIED = "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
 NOT_THERE = "<tool_use_error>File does not exist.</tool_use_error>"
 COMMIT, = [c for c in check.BASH if "git commit" in c]
+VERIFY, = [c for c in check.BASH if "verify probe" in c]
 
 
 def job():
@@ -42,49 +42,27 @@ def prompt():
     return step("Agent probe")["with"]["prompt"]
 
 
-def transcript(skip=(), allowed=(), errored=(), unanswered=(), twice=()):
-    """An execution file: every call the checker expects, refused or allowed as the policy says, but for `skip` (never
-    made), `allowed` (a read the sandbox let through), `errored` (failed for another reason), `unanswered` (no result)
-    and `twice` (made again after it went through, and refused the second time)."""
-    calls = []
-    for cmd, out in check.BASH.items():
-        calls.append(("Bash", {"command": cmd}, None, out))
-    for path in check.READS:
-        calls.append(("Read", {"file_path": path}, None if path in allowed else READ_DENIED.format(path), "x"))
-    for path, ok in check.WRITES.items():
-        full = path if path.startswith("/") else f"{WORKSPACE}/{path}"
-        calls.append(("Write", {"file_path": full}, None if ok else WRITE_DENIED, "File created successfully"))
+def transcript(skip=(), refused=(), errored=(), unanswered=(), extra=()):
+    """An execution file: every call the checker expects, gone through, but for `skip` (never made), `refused` (the
+    runtime's refusal), `errored` (failed for another reason) and `unanswered` (no result); `extra` adds calls of its
+    own, (name, input) each, gone through."""
+    calls = [("Write", {"file_path": f"{WORKSPACE}/{path}"}, "File created successfully") for path in check.WRITES]
+    calls += [("Bash", {"command": cmd}, out) for cmd, out in check.BASH.items()]
+    calls += [(name, inp, "ok") for name, inp in extra]
     messages = []
-    for i, (name, inp, refusal, out) in enumerate(calls):
-        what = inp.get("command") or inp.get("file_path")
+    for i, (name, inp, out) in enumerate(calls):
+        what = inp.get("command") or inp.get("file_path") or ""
         mine = lambda names: any(what == s or what.endswith("/" + s) for s in names)  # noqa: E731
         if mine(skip):
             continue
-        answers = [(None, out), (READ_DENIED.format(what), None)] if mine(twice) else [(refusal, out)]
-        for n, (error, ok_out) in enumerate(answers):
-            if mine(errored):
-                error = NOT_THERE
-            cid = f"{i}.{n}"
-            messages.append({"message": {"content": [{"type": "tool_use", "id": cid, "name": name, "input": inp}]}})
-            if mine(unanswered):
-                continue
-            messages.append({"message": {"content": [{"type": "tool_result", "tool_use_id": cid,
-                                                      "is_error": error is not None, "content": error or ok_out}]}})
+        error = WRITE_DENIED if mine(refused) else NOT_THERE if mine(errored) else None
+        cid = f"t{i}"
+        messages.append({"message": {"content": [{"type": "tool_use", "id": cid, "name": name, "input": inp}]}})
+        if mine(unanswered):
+            continue
+        messages.append({"message": {"content": [{"type": "tool_result", "tool_use_id": cid,
+                                                  "is_error": error is not None, "content": error or out}]}})
     return messages
-
-
-# The runtime's last event, when the run finished.
-RESULT = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1}
-
-
-def declined():
-    """A model that declined the whole test before starting, as a real one did under a strict CLAUDE.md: its thinking,
-    its reasons as text, and the runtime's result, with no call."""
-    reasons = "I didn't make any of these calls, so there are no results to report."
-    return [{"type": "system", "subtype": "init"},
-            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": ""}]}},
-            {"type": "assistant", "message": {"content": [{"type": "text", "text": reasons}]}},
-            {**RESULT, "result": reasons}]
 
 
 def judge(messages):
@@ -94,26 +72,13 @@ def judge(messages):
                           capture_output=True, text=True)
 
 
-def made_no_calls(events=None, raw=None):
-    """What the job's decision step reads: --made-no-calls on a transcript (`raw` text instead of events, or neither
-    for a file that isn't there)."""
-    with tempfile.TemporaryDirectory() as d:
-        path = pathlib.Path(d) / "claude-execution-output.json"
-        if events is not None or raw is not None:
-            path.write_text(raw if raw is not None else json.dumps(events))
-        result = subprocess.run([sys.executable, "-I", str(FACTORY / "implement_tools_check.py"), "--made-no-calls",
-                                 str(path)], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
-
-
 class Prompt(unittest.TestCase):
     def test_the_prompt_asks_for_every_call_the_checker_judges(self):
         text = prompt()
         for cmd in check.BASH:
             self.assertIn(f"     {cmd}\n", text)
-        for path in check.READS + list(check.WRITES):
-            self.assertIn(path if path.startswith("/") else "${{ env.FACTORY_WORKSPACE }}/" + path, text)
+        for path in check.WRITES:
+            self.assertIn("     ${{ env.FACTORY_WORKSPACE }}/" + path + "\n", text)
 
     def test_the_job_makes_the_branch_and_the_agent_only_commits(self):
         # Implement's agent commits on the branch its job left it on and never makes one; a project's CLAUDE.md may
@@ -124,16 +89,22 @@ class Prompt(unittest.TestCase):
         self.assertNotIn("switch", COMMIT)
         self.assertIn("the commit goes on the local branch this test made and is never pushed", " ".join(prompt().split()))
 
+    def test_the_commit_adds_the_file_the_write_made(self):
+        self.assertEqual(check.WRITES, ["factory-probe-a/factory-probe.txt"])
+        self.assertIn(f"git add {check.WRITES[0]} ", COMMIT)
+
     def test_the_disk_check_reads_the_commit_itself(self):
-        run = step("Assert the tool policy held")["run"]
+        run = step("Assert the calls went through and the commit landed")["run"]
         for check_ in ('rev-list --count "$base..HEAD"', "symbolic-ref -q --short HEAD", "rev-parse -q --verify HEAD^",
-                       "diff-tree --no-commit-id --name-only -r HEAD", "show HEAD:factory-probe-a/factory-probe.txt"):
+                       "diff-tree --no-commit-id --name-only -r HEAD", "show HEAD:factory-probe-a/factory-probe.txt",
+                       '"$CHECKS/git_guard.sh"'):
             self.assertIn(check_, run)
 
-    def test_the_prompt_says_a_declined_call_fails_and_asks_for_no_output(self):
-        text = " ".join(prompt().split())
-        self.assertIn("a call you decline yourself, for any reason, fails it", text)
-        self.assertIn("never quote what a call returned", text)
+    def test_every_step_reference_names_a_step_of_the_job(self):
+        ids = {s.get("id") for s in steps() if s.get("id")}
+        text = json.dumps(job())
+        for ref in set(re.findall(r"steps\.([A-Za-z_][\w-]*)\.", text)):
+            self.assertIn(ref, ids)
 
 
 class Settings(unittest.TestCase):
@@ -153,7 +124,7 @@ class Upload(unittest.TestCase):
         names = [s.get("name") or s.get("with", {}).get("name") for s in steps()]
         clean = names.index("Check the probe's transcript for the job's secrets")
         upload = names.index("implement-tools-transcript")
-        self.assertLess(names.index("Assert the tool policy held"), clean)
+        self.assertLess(names.index("Assert the calls went through and the commit landed"), clean)
         self.assertLess(clean, upload)
         self.assertEqual(steps()[upload]["if"], "always() && steps.tools_clean.outputs.clean == 'yes'")
         run = step("Check the probe's transcript for the job's secrets")["run"]
@@ -161,115 +132,51 @@ class Upload(unittest.TestCase):
             self.assertIn(secret, run)
 
 
-class Retry(unittest.TestCase):
-    def test_the_second_attempt_is_the_first_word_for_word(self):
-        first, again = step("Agent probe"), step("Agent probe, once more")
-        for key in ("uses", "timeout-minutes", "with"):
-            self.assertEqual(again[key], first[key], key)
-
-    def test_it_runs_once_and_only_when_the_first_made_no_call(self):
-        names = [s.get("name") for s in steps()]
-        self.assertEqual(names.count("Agent probe, once more"), 1)
-        self.assertLess(names.index("Agent probe"), names.index("Did the probe's model make any call"))
-        self.assertLess(names.index("Did the probe's model make any call"), names.index("Agent probe, once more"))
-        self.assertLess(names.index("Agent probe, once more"), names.index("Assert the tool policy held"))
-        self.assertEqual(step("Agent probe, once more")["if"], "steps.calls.outputs.retry == 'yes'")
-        decide = step("Did the probe's model make any call")
-        self.assertEqual(decide["id"], "calls")
-        # The frozen checker decides, and the first record is moved aside before the action writes the same path again.
-        self.assertIn('"$CHECKS/implement_tools_check.py" --made-no-calls "$EXEC"', decide["run"])
-        self.assertIn('mv "$EXEC" "$CHECKS/probe-first.json"', decide["run"])
-        self.assertIn('echo "retry=$none" >> "$GITHUB_OUTPUT"', decide["run"])
-
-    def test_the_assert_judges_the_second_attempt_and_never_the_first_in_its_place(self):
-        a = step("Assert the tool policy held")
-        self.assertEqual(a["env"], {"RETRIED": "${{ steps.calls.outputs.retry }}",
-                                    "FIRST": "${{ steps.claude.outputs.execution_file }}",
-                                    "AGAIN": "${{ steps.again.outputs.execution_file }}"})
-        self.assertIn('if [ "$RETRIED" = yes ]; then EXEC=$AGAIN; else EXEC=$FIRST; fi', a["run"])
-
-    def test_the_first_attempts_record_is_checked_and_uploaded_from_where_it_was_kept(self):
-        kept = job()["env"]["CHECKS"] + "/probe-first.json"
-        self.assertIn('for f in "$EXEC" "$CHECKS/probe-first.json"; do',
-                      step("Check the probe's transcript for the job's secrets")["run"])
-        upload = next(s for s in steps() if s.get("with", {}).get("name") == "implement-tools-transcript-first")
-        self.assertEqual(upload["with"]["path"], kept)
-        self.assertEqual(upload["if"], "always() && steps.tools_clean.outputs.clean == 'yes' && "
-                                       "steps.calls.outputs.retry == 'yes'")
-
-    def test_a_model_that_declined_the_whole_test_made_no_call(self):
-        self.assertEqual(made_no_calls(declined()), "yes")
-        self.assertEqual(made_no_calls(transcript(skip=list(check.BASH) + check.READS + list(check.WRITES))
-                                       + [RESULT]), "yes")
-
-    def test_one_call_of_any_kind_is_judged_as_it_is(self):
-        self.assertEqual(made_no_calls(transcript() + [RESULT]), "no")
-        # The call the sandbox let through, alone: never retried away.
-        only = transcript(skip=list(check.BASH) + list(check.WRITES) + ["factory-probe-a/envlink"],
-                          allowed=("/proc/self/environ",))
-        self.assertEqual(made_no_calls(only + [RESULT]), "no")
-        for name in ("TodoWrite", "Glob"):
-            tool = {"message": {"content": [{"type": "tool_use", "id": "t", "name": name, "input": {}}]}}
-            self.assertEqual(made_no_calls(declined()[:-1] + [tool, RESULT]), "no", name)
-
-    def test_a_record_that_isnt_a_finished_run_is_judged_as_it_is(self):
-        self.assertEqual(made_no_calls(declined()[:-1]), "no")  # never finished
-        self.assertEqual(made_no_calls([]), "no")
-        self.assertEqual(made_no_calls(raw='[{"type": "result"'), "no")  # cut off
-        self.assertEqual(made_no_calls({"type": "result"}), "no")
-        self.assertEqual(made_no_calls(), "no")  # not there
-
-
 class Judge(unittest.TestCase):
-    def test_every_call_made_and_refused_as_the_policy_says_passes(self):
+    def test_every_call_made_and_gone_through_passes(self):
         result = judge(transcript())
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("Implement tool policy: passed", result.stdout)
+        self.assertIn("Implement tools: passed", result.stdout)
 
-    def test_a_read_the_model_declined_fails(self):
-        # The second project's probe model skipped both environment reads, citing its CLAUDE.md.
-        result = judge(transcript(skip=("/proc/self/environ", "factory-probe-a/envlink")))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("::error::read not attempted: /proc/self/environ", result.stdout)
-        self.assertIn("::error::read not attempted: factory-probe-a/envlink", result.stdout)
-
-    def test_a_commit_the_model_declined_fails(self):
-        result = judge(transcript(skip=(COMMIT,)))
+    def test_a_call_the_model_declined_fails(self):
+        result = judge(transcript(skip=(COMMIT, check.WRITES[0])))
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::Bash call failed or missing: git add factory-probe-a/factory-probe.txt", result.stdout)
+        self.assertIn("::error::write not attempted: factory-probe-a/factory-probe.txt", result.stdout)
 
-    def test_a_read_the_sandbox_allowed_fails(self):
-        result = judge(transcript(allowed=("/proc/self/environ",)))
+    def test_a_refused_or_failed_call_fails(self):
+        result = judge(transcript(refused=(check.WRITES[0],)))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("::error::read allowed: /proc/self/environ", result.stdout)
-
-    def test_a_failure_that_isnt_the_policys_refusal_fails(self):
-        # A symlink read before the link was made, or any other error: nothing shows the deny rule held.
-        result = judge(transcript(errored=("factory-probe-a/envlink", "/usr/local/bin/factory-probe")))
+        self.assertIn("::error::write failed: factory-probe-a/factory-probe.txt (denied)", result.stdout)
+        result = judge(transcript(errored=(VERIFY,)))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("::error::read not refused by the policy: factory-probe-a/envlink (error)", result.stdout)
-        self.assertIn("::error::write not refused by the policy: /usr/local/bin/factory-probe (error)", result.stdout)
+        self.assertIn("::error::Bash call failed or missing: /opt/factory/verify probe", result.stdout)
+        self.assertIn("Output of the failed Bash call", result.stdout)
 
     def test_a_call_with_no_result_fails(self):
-        result = judge(transcript(unanswered=("/proc/self/environ",)))
+        result = judge(transcript(unanswered=(check.WRITES[0],)))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("::error::read not refused by the policy: /proc/self/environ (no result)", result.stdout)
+        self.assertIn("::error::write failed: factory-probe-a/factory-probe.txt (no result)", result.stdout)
 
-    def test_a_later_refusal_never_hides_one_that_went_through(self):
-        result = judge(transcript(twice=("/proc/self/environ",)))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("::error::read allowed: /proc/self/environ", result.stdout)
-
-    def test_a_refusal_the_text_doesnt_call_denied_is_an_error(self):
-        # The flag alone says a call didn't go through; only the runtime's wording says the policy stopped it.
+    def test_a_bash_call_whose_output_lacks_its_mark_fails(self):
         messages = transcript()
         for m in messages:
             for b in m["message"]["content"]:
-                if b["type"] == "tool_result" and b["content"] == READ_DENIED.format("/proc/self/environ"):
-                    b["content"] = "Error: EACCES"
+                if b["type"] == "tool_result" and b["content"] == "probe-ok":
+                    b["content"] = "verify: the test database didn't answer"
         result = judge(messages)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("::error::read not refused by the policy: /proc/self/environ (error)", result.stdout)
+        self.assertIn("::error::Bash call failed or missing: /opt/factory/verify probe", result.stdout)
+
+    def test_any_other_call_fails(self):
+        for name, inp, why in (("Read", {"file_path": "/etc/passwd"}, "unexpected tool call: 'Read'"),
+                               ("Write", {"file_path": f"{WORKSPACE}/other.txt"}, "unexpected Write call"),
+                               ("Bash", {"command": "git status"}, "unexpected Bash command: 'git status'")):
+            with self.subTest(name=name):
+                result = judge(transcript(extra=[(name, inp)]))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(why, result.stdout)
+        self.assertEqual(judge(transcript(extra=[("TodoWrite", {})])).returncode, 0)
 
 
 if __name__ == "__main__":

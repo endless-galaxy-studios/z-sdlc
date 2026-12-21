@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # python-node profile: install the project's dependencies before the agent runs, outside the sandbox
-# (implement's sandbox has no network at all). Run by agent_job.sh workspace from the frozen copy, in
-# the workspace, after the test services start and after any secret is out of the environment: this
-# runs the project's dependency manifests.
+# (so a run starts with them; implement's sandbox reaches the package registries and no other host). Run by
+# agent_job.sh workspace from the frozen copy, in the workspace, after the test services start and after any
+# secret is out of the environment: this runs the project's dependency manifests.
 # Usage: install.sh <python-dir> <node-dir>
 #   <python-dir>/requirements.txt is pip-installed; <node-dir> gets `npm ci`.
 set -euo pipefail

@@ -230,7 +230,6 @@ class Command(Halting):
             *the_halts_own_runs()]))
         self.data[f"{R}/actions/runs/101/jobs?per_page=100"] = {"jobs": [
             {"name": "start", "status": "completed", "conclusion": "success"},
-            {"name": "fixtures", "status": "completed", "conclusion": "skipped"},
             {"name": "implement", "status": "in_progress", "conclusion": None},
             # Skipped is completed too: the agent job that didn't run is no sign the run is publishing.
             {"name": "reproduce", "status": "completed", "conclusion": "skipped"}]}

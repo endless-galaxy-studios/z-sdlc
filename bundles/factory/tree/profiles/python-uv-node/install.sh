@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # python-uv-node profile: install the project's dependencies before the agent runs, outside the sandbox
-# (implement's sandbox has no network at all). Run by agent_job.sh workspace from the frozen copy, in
-# the workspace, after the test services start and after any secret is out of the environment: this
-# runs the project's dependency manifests.
+# (so a run starts with them; implement's sandbox reaches the package registries and no other host). Run by
+# agent_job.sh workspace from the frozen copy, in the workspace, after the test services start and after any
+# secret is out of the environment: this runs the project's dependency manifests.
 # Usage: install.sh <python-dir> <node-dir>
 #   Every top-level directory holding a uv.lock beside its pyproject.toml is a uv project, and gets
 #   `uv sync --locked` (its dev group included); <python-dir> must be one of them. <node-dir> gets
@@ -10,8 +10,8 @@
 set -euo pipefail
 
 python_dir=$1 node_dir=$2
-# The uv projects, as verify finds them. A factory commit can't add one: the publish guard refuses a uv.lock at any
-# depth (implement_guard.LOCKFILES).
+# The uv projects, as verify finds them. A factory commit may add one (a uv.lock reaches a draft like any other file,
+# CD 2026-12-21): a run installs what its checkout holds.
 projects=()
 for lock in */uv.lock; do
   [ -f "$lock" ] && [ -f "${lock%/uv.lock}/pyproject.toml" ] && projects+=("${lock%/uv.lock}")
@@ -23,7 +23,8 @@ printf '%s\n' "${projects[@]}" | grep -qxF "${python_dir%/}" \
 
 # HOME is unreadable in the sandbox and the root is read-only: the caches live in the workspace's
 # .factory/, which is gitignored, so a tool's cache never leaves an untracked file that stops the publish.
-# In the sandbox uv is offline (no network): it may read what this install cached, never fetch.
+# In the sandbox uv reaches PyPI through the proxy (implement's allowedDomains), so the agent can lock and sync a
+# dependency change; it never downloads a Python (GitHub isn't a host the sandbox reaches).
 factory=$GITHUB_WORKSPACE/.factory
 install -d "$factory/uv-cache" "$factory/pnpm-store" "$factory/mypy-cache" "$factory/ruff-cache"
 settings=(
@@ -41,4 +42,4 @@ for project in "${projects[@]}"; do
 done
 (cd "$node_dir" && pnpm install --frozen-lockfile --store-dir "$factory/pnpm-store" --reporter=append-only)
 
-printf '%s\n' "${settings[@]}" UV_OFFLINE=1 >> "$GITHUB_ENV"
+printf '%s\n' "${settings[@]}" >> "$GITHUB_ENV"

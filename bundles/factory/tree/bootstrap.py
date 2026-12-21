@@ -63,6 +63,13 @@ LABELS = [
     ("factory:working", "0075ca", "A factory run is at work on this now; the factory sets and clears it (a property)"),
 ]
 APP_PERMISSIONS = {"contents": "write", "issues": "write", "pull_requests": "write", "metadata": "read"}
+
+
+def is_admin(actor):
+    """Whether a ruleset's bypass actor is an organization or repository admin: an App, a team, a deploy key or a role
+    below admin is not."""
+    return actor.get("actor_type") in ("OrganizationAdmin", "EnterpriseOwner") or (
+        actor.get("actor_type") == "RepositoryRole" and actor.get("actor_id") == 5)
 SHARED_GROUP = "factory-pool"
 CI_GROUP = "factory-ci"
 RUNS_ON = re.compile(r"^\s*runs-on:\s*\[\s*self-hosted\s*,\s*([A-Za-z0-9_.-]+)\s*\]", re.M)
@@ -692,9 +699,7 @@ class Bootstrap:
         for full in self.covering_rulesets(f"refs/heads/{branch}"):
             for actor in full.get("bypass_actors") or []:
                 who = f"{actor.get('actor_type', '?')} {actor.get('actor_id') or ''}".strip()
-                admin = actor.get("actor_type") in ("OrganizationAdmin", "EnterpriseOwner") or (
-                    actor.get("actor_type") == "RepositoryRole" and actor.get("actor_id") == 5)
-                if not admin:
+                if not is_admin(actor):
                     # An App, team, deploy key or a role below admin could merge a release PR: that is a deploy.
                     problems.append(f"lets {who} bypass it: only organization or repository admins may")
                 elif actor.get("bypass_mode", "always") != "pull_request":
@@ -736,13 +741,14 @@ class Bootstrap:
     def check_pinned_branches(self):
         """A release gate pins its commit on factory/release/<pr>-<gate>-<commit> (D4 rule 13). Rulesets must keep
         every such branch from moving once the factory App creates it: updates, deletion and force pushes
-        restricted, creation allowed, and no bypass actor at all, the App included."""
+        restricted, creation allowed, and no bypass actor but organization or repository admins (CD, 2026-12-21), in
+        any mode, so CD deletes an old pin without turning the ruleset off; never the App, a team or a deploy key."""
         problems, uncovered = [], {}
         for ref in self.PINNED_SAMPLES:
             found = set()
             for full in self.covering_rulesets(ref):
                 types = {rule.get("type") for rule in full.get("rules") or []}
-                if "creation" in types and not full.get("bypass_actors"):
+                if "creation" in types and all(is_admin(a) for a in full.get("bypass_actors") or []):
                     problems.append("restricts creation: the factory App couldn't pin a release gate's commit")
                 # Samples can't see every exclude: one that could leave out any pinned name is a hole.
                 for pattern in ((full.get("conditions") or {}).get("ref_name") or {}).get("exclude") or []:
@@ -750,10 +756,11 @@ class Bootstrap:
                     if pattern == "~ALL" or "refs/heads/factory/release/".startswith(literal) \
                             or literal.startswith("refs/heads/factory/release/"):
                         problems.append(f"excludes {pattern}, which can leave pinned branches out")
-                if types & {"update", "deletion", "non_fast_forward"} and full.get("bypass_actors"):
-                    actors = ", ".join(f"{a.get('actor_type', '?')} {a.get('actor_id') or ''}".strip()
-                                       for a in full["bypass_actors"])
-                    problems.append(f"lets {actors} bypass it: nothing may move a pinned branch")
+                others = [a for a in full.get("bypass_actors") or [] if not is_admin(a)]
+                if types & {"update", "deletion", "non_fast_forward"} and others:
+                    actors = ", ".join(f"{a.get('actor_type', '?')} {a.get('actor_id') or ''}".strip() for a in others)
+                    problems.append(f"lets {actors} bypass it: only an organization or repository admin may move a "
+                                    "pinned branch")
                 for rule in full.get("rules") or []:
                     if rule.get("type") == "update" and (rule.get("parameters") or {}).get("update_allows_fetch_and_merge"):
                         problems.append("lets updates through as fetch and merge (a fork-sync allowance)")

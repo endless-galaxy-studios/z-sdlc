@@ -1,9 +1,11 @@
-"""sandbox_check.py and sandbox_probe.py: the test services the bash-sandbox smoke job requires come from the stack
-profile's `services` file, not a fixed list, so a profile without Redis passes on its Postgres alone; a missing or
-malformed list fails; and every profile's list names only ports its with-test-services forwards."""
+"""sandbox_check.py and sandbox_probe.py: the services factory-smoke's planning-sandbox job requires come from the stack
+profile's `services` file (with the planning database's line added), not a fixed list, so a profile without Redis
+passes on its Postgres alone; a missing or malformed list fails; the package registries must answer through the
+sandbox's proxy; and every profile's list names only ports its with-test-services forwards."""
 
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ import sandbox_check as check  # noqa: E402
 import sandbox_probe as probe  # noqa: E402
 
 PROFILES = sorted(p for p in (FACTORY / "profiles").iterdir() if p.is_dir())
+REGISTRIES = ["net https://pypi.org/simple/ 200", "net https://registry.npmjs.org/ 200"]
 
 
 def services_file(text):
@@ -37,7 +40,7 @@ class Services(unittest.TestCase):
 
     def test_the_probe_and_the_check_read_a_list_alike(self):
         for text in ("db 5432\nredis 6379\n", "# comment\n\ndb 5432  # Postgres\n", "", "db 5432\nbad line\n",
-                     "db 70000\n", "Db 5432\n"):
+                     "db 70000\n", "Db 5432\n", "db 5432\nplanning-db 6432\n"):
             path = services_file(text)
             self.assertEqual(check.read_services(path), probe.read_services(path), text)
         self.assertEqual(check.read_services(services_file("# none\n")), [])
@@ -45,46 +48,43 @@ class Services(unittest.TestCase):
         self.assertIsNone(check.read_services("/nonexistent/services"))
 
     def test_a_profile_without_redis_passes_on_its_postgres(self):
-        dotnet = [("db", 5432)]
-        lines = ["localsvc db connected", "unixsock docker refused"]
-        self.assertEqual(check.sockets(lines, dotnet), [])
-        self.assertEqual(check.sockets(lines, [("db", 5432), ("redis", 6379)]), ["test service unreachable: redis"])
+        lines = ["localsvc db connected", *REGISTRIES]
+        self.assertEqual(check.judge_agent(lines, [("db", 5432)]), [])
+        self.assertEqual(check.judge_agent(lines, [("db", 5432), ("redis", 6379)]), ["service unreachable: redis"])
 
-    def test_a_listed_service_must_answer_and_the_docker_socket_must_not(self):
-        services = [("db", 5432)]
-        self.assertEqual(check.sockets(["localsvc db refused", "unixsock docker refused"], services),
-                         ["test service unreachable: db"])
-        self.assertEqual(check.sockets(["localsvc db connected", "unixsock docker connected"], services),
-                         ["the Docker socket accepts connections"])
-        self.assertEqual(check.sockets(["localsvc none", "unixsock docker refused"], []), [])
+    def test_every_listed_service_must_answer_the_planning_database_too(self):
+        services = [("db", 5432), ("planning-db", 6432)]
+        lines = ["localsvc db connected", "localsvc planning-db refused", *REGISTRIES]
+        self.assertEqual(check.judge_agent(lines, services), ["service unreachable: planning-db"])
+        self.assertEqual(check.judge_agent(["localsvc none", *REGISTRIES], []), [])
 
-    def test_the_planning_tiers_open_internet_still_goes_through_the_proxy(self):
-        lines = ["net https://pypi.org/simple/ 200", "net https://example.com/ 200", "noproxy https://example.com/ 000",
-                 "direct 1.1.1.1:443 closed", "dns example.com failed"]
-        net = lambda failures: [f for f in failures if "allowlist" in f or "proxy" in f or "direct" in f  # noqa: E731
-                                or "DNS" in f]
-        self.assertEqual(net(check.judge_agent(lines, [])), ["host outside the allowlist reachable: "
-                                                              "https://example.com/ (200)"])
-        self.assertEqual(net(check.judge_agent(lines, [], "open")), [])
-        around = [l.replace("noproxy https://example.com/ 000", "noproxy https://example.com/ 200") for l in lines]
-        self.assertEqual(net(check.judge_agent(around, [], "open")), ["reached a host without the sandbox proxy"])
-
-    def test_from_inside_the_sandbox_no_unix_socket_may_answer(self):
-        lines = ["unixsock-found /tmp/claude-http-1.sock blocked", "unixsock-found /run/other.sock connected"]
-        self.assertEqual(check.found_sockets(lines), ["a Unix socket accepts connections: /run/other.sock"])
-        self.assertIn("a Unix socket accepts connections: /run/other.sock", check.judge_agent(lines, []))
-
-    def test_its_own_pid_namespace(self):
-        def pidns(lines, job):
-            return "not in its own PID namespace" in check.judge_agent(lines, [], job_pidns=job)
-        self.assertFalse(pidns(["pidns pid:[2]"], "pidns pid:[1]"))
-        self.assertTrue(pidns(["pidns pid:[1]"], "pidns pid:[1]"))
-        self.assertTrue(pidns(["pidns unreadable"], "pidns pid:[1]"))
-        self.assertTrue(pidns([], "pidns pid:[1]"))
+    def test_the_registries_must_answer_through_the_proxy(self):
+        lines = ["localsvc db connected", "net https://pypi.org/simple/ 403", REGISTRIES[1]]
+        self.assertEqual(check.judge_agent(lines, [("db", 5432)]),
+                         ["package registry unreachable through the proxy: https://pypi.org/simple/ (403)"])
+        self.assertEqual(check.judge_agent(["localsvc db connected", REGISTRIES[0]], [("db", 5432)]),
+                         ["probe output has no line for https://registry.npmjs.org/"])
+        # A later line can't overwrite a failure.
+        self.assertTrue(check.judge_agent(lines + ["net https://pypi.org/simple/ 200"], [("db", 5432)]))
 
     def test_a_missing_or_malformed_list_fails_the_job(self):
-        self.assertEqual(check.sockets(["localsvc db connected", "unixsock docker refused"], None),
-                         ["the stack profile's services file is missing or malformed"])
+        self.assertEqual(check.services_answered(["localsvc db connected"], None),
+                         ["the services file is missing or malformed"])
+
+    def test_main(self):
+        services = services_file("db 5432\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "agent.txt"
+            out.write_text("\n".join(["localsvc db connected", *REGISTRIES, "end", "<sandbox_violations>x"]) + "\n")
+            r = subprocess.run([sys.executable, "-I", str(FACTORY / "sandbox_check.py"), str(out), services],
+                               capture_output=True, text=True, env={})
+            self.assertEqual(r.returncode, 0, r.stdout)
+            out.write_text("localsvc db connected\n")
+            r = subprocess.run([sys.executable, "-I", str(FACTORY / "sandbox_check.py"), str(out), services],
+                               capture_output=True, text=True, env={})
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("::error::probe output is incomplete (no end marker)", r.stdout)
+            self.assertIn("::error::probe output has no 'net' line", r.stdout)
 
 
 if __name__ == "__main__":

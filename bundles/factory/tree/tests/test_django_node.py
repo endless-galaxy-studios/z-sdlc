@@ -681,7 +681,17 @@ class Files(unittest.TestCase):
                      "search_path = \\\"\\$user\\\", public, extensions", "pgvector doesn't resolve for $db",
                      "owns the vector extension", "CREATE ROLE $db LOGIN CREATEDB", "/usr/lib/postgresql/18/bin"):
             self.assertIn(part, text)
-        self.assertNotIn("SUPERUSER", text.replace("a superuser can run", ""))
+        # The project's role is a superuser (CD, 2026-12-21): a test or migration that needs an extension or a server
+        # setting runs as on a developer's machine. Redis allows CONFIG and MODULE, and still denies MIGRATE and
+        # REPLICAOF.
+        self.assertIn("CREATE ROLE $db LOGIN CREATEDB SUPERUSER", text)
+        self.assertIn("--enable-module-command yes", text)
+        self.assertIn("--enable-protected-configs yes", text)
+        acl = text[text.index("--user default"):].split("\n", 2)[:2]
+        self.assertNotIn("-config", " ".join(acl))
+        self.assertNotIn("-module", " ".join(acl))
+        for denied in ("-migrate", "-replicaof"):
+            self.assertIn(denied, " ".join(acl))
 
     def test_the_dockerfile_pins_what_the_checks_assume(self):
         text = (PROFILE / "Dockerfile").read_text()

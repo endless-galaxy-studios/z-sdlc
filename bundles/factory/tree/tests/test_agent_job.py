@@ -1287,7 +1287,7 @@ class VerifyPythonUvNode(Verify):
         self.assertEqual(r.returncode, 0, r.stderr)
         wrap = f"{self.dir}/with-test-services"
         lines = r.stdout.splitlines()
-        # The note first: an agent's own Python commands use each project's .venv, offline.
+        # The note first: an agent's own Python commands use each project's .venv.
         self.assertIn(".venv/bin", lines[0])
         python = ("cd {p} && .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy && "
                   f"{wrap} .venv/bin/pytest -q -p no:cacheprovider --ignore=tests/integration")
@@ -1373,11 +1373,14 @@ class InstallDotnetNode(unittest.TestCase):
                 line = next(l for l in settings if l.startswith(f"{name}="))
                 self.assertTrue(line.startswith(f"{name}={ws}/.factory/"), line)
                 self.assertTrue(pathlib.Path(line.split("=", 1)[1]).is_dir(), line)
+            # The sandbox reaches NuGet's feed (CD, 2026-12-21): a restore there audits as CI's does.
+            self.assertFalse([l for l in settings if l.startswith("NuGetAudit")], settings)
 
 
 class InstallPythonUvNode(unittest.TestCase):
     """The python-uv-node profile's install.sh: uv sync in every uv project, pnpm in the Node one, caches in
-    .factory/ and uv offline for the agent, with stand-ins for uv and pnpm that record their calls."""
+    .factory/, and uv left online for the agent (its sandbox reaches PyPI), with stand-ins for uv and pnpm that record
+    their calls."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1412,8 +1415,10 @@ class InstallPythonUvNode(unittest.TestCase):
         self.assertTrue(calls[2].startswith(f"pnpm web install --frozen-lockfile --store-dir {self.ws}/.factory/pnpm-store"))
         settings = self.env_file.read_text().splitlines()
         for line in (f"UV_CACHE_DIR={self.ws}/.factory/uv-cache", f"MYPY_CACHE_DIR={self.ws}/.factory/mypy-cache",
-                     f"RUFF_CACHE_DIR={self.ws}/.factory/ruff-cache", "UV_PYTHON_DOWNLOADS=never", "UV_OFFLINE=1"):
+                     f"RUFF_CACHE_DIR={self.ws}/.factory/ruff-cache", "UV_PYTHON_DOWNLOADS=never"):
             self.assertIn(line, settings)
+        # The agent may lock and sync a dependency change (CD, 2026-12-21): uv isn't held offline.
+        self.assertFalse([line for line in settings if line.startswith("UV_OFFLINE")], settings)
 
     def test_refuses_a_python_dir_that_isnt_a_uv_project(self):
         r = self.install(python_dir="web")

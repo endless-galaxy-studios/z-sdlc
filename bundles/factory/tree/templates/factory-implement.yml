@@ -244,85 +244,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: python3 -I .github/factory/working.py on --issue "$ISSUE_NUMBER"
 
-  # Test fixtures the offline agent job can't fetch itself (D2 rule 7; factory.json's fixtures): made on a
-  # GitHub-hosted runner from the default branch and handed to the agent job as a tar in an artifact, so
-  # file modes survive and the agent job never holds a secret the source needs. Skipped when factory.json
-  # sets no fixtures path.
-  fixtures:
-    # Only once the start job says go: a start that isn't held.
-    needs: start
-    if: >-
-      !cancelled() && '%{fixtures.path?}' != '' && needs.start.outputs.go == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      # The default branch's command: a factory branch an agent wrote never runs with the secret.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-
-      # The project's CI can fill the same entry (same path and key): the secret's source is called only on a miss.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: cache
-        with:
-          path: %{fixtures.path?}
-          key: %{fixtures.cache_key?}-${{ hashFiles('%{fixtures.key_files?}') }}
-
-      - name: Make the fixtures
-        if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          FIXTURE_SECRET: ${{ secrets['%{fixtures.secret?}'] }}
-        run: |
-          set -euo pipefail
-          apt='%{fixtures.apt?}'
-          if [ -n "$apt" ]; then sudo apt-get update -q && sudo apt-get install -y -q $apt; fi
-          # The secret under its own name, for the command only.
-          name='%{fixtures.secret?}'
-          if [ -n "$name" ]; then export "$name=$FIXTURE_SECRET"; fi
-          unset FIXTURE_SECRET
-          %{fixtures.run?}
-
-      # Nothing that holds the secret leaves this job: not the artifact, and not the cache entry it saves
-      # (actions/cache saves only when the job succeeds).
-      - name: Check the fixtures hold no secret
-        env:
-          FIXTURE_SECRET: ${{ secrets['%{fixtures.secret?}'] }}
-          FIXTURE_PATH: %{fixtures.path?}
-        run: |
-          set -euo pipefail
-          [ -n "$(find "$FIXTURE_PATH" -type f -print -quit 2> /dev/null)" ] \
-            || { echo "::error::the fixtures command left no file in $FIXTURE_PATH"; exit 1; }
-          if [ -n "$FIXTURE_SECRET" ]; then
-            b64=$(printf %s "$FIXTURE_SECRET" | base64 -w0)
-            if grep -rqF -e "$FIXTURE_SECRET" -e "$b64" "$FIXTURE_PATH"; then
-              echo "::error::the fixtures hold the secret; not handing them over"; exit 1
-            fi
-          fi
-
-      # An artifact is a zip, which drops file modes: a tar inside it keeps a fetched binary executable.
-      - name: Pack the fixtures
-        shell: bash
-        env:
-          FIXTURE_PATH: %{fixtures.path?}
-        run: tar -cf "$RUNNER_TEMP/factory-fixtures.tar" -C "$FIXTURE_PATH" .
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: factory-fixtures
-          path: ${{ runner.temp }}/factory-fixtures.tar
-          if-no-files-found: error
-          retention-days: 1
-
   implement:
-    # After the fixtures job, or without it (skipped: no fixtures); never after it failed.
-    needs: [start, fixtures]
+    needs: start
     # Only once the start job says go: a start that isn't held.
     if: >-
-      !cancelled() && needs.fixtures.result != 'failure' && !inputs.reproduce &&
-      needs.start.outputs.go == 'true'
+      !cancelled() && !inputs.reproduce && needs.start.outputs.go == 'true'
     runs-on: [self-hosted, %{runners.strict}]
     # Backstop only; the Implement step's own timeout (AGENT_MINUTES) is the real bound.
     timeout-minutes: %{limits.agent_minutes+30}
@@ -340,7 +266,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      # The Bash sandbox setup factory-smoke's bash-sandbox job proves (README § Operating notes).
+      # The Bash sandbox's container options (D2 rule 2; README § Operating notes).
       options: >-
         --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
         --security-opt systempaths=unconfined
@@ -526,24 +452,6 @@ jobs:
           "$CHECKS/agent_job.sh" issue-context "$base"
           # Each agent's mapped knowledge with what each file covers, for the knowledge every dispatch names.
           "$CHECKS/agent_job.sh" knowledge-map
-
-      # The fixtures job's artifact (factory.json's fixtures), into the gitignored path it fills.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.fixtures.result == 'success'
-        with:
-          name: factory-fixtures
-          path: ${{ runner.temp }}/factory-fixtures
-
-      - name: Unpack the fixtures
-        if: needs.fixtures.result == 'success'
-        shell: bash
-        env:
-          FIXTURE_PATH: %{fixtures.path?}
-        run: |
-          set -euo pipefail
-          mkdir -p "$FIXTURE_PATH"
-          tar -xf "$RUNNER_TEMP/factory-fixtures/factory-fixtures.tar" -C "$FIXTURE_PATH" --no-same-owner
-          rm -rf "$RUNNER_TEMP/factory-fixtures"
 
       - name: Write MCP config
         shell: bash
@@ -866,7 +774,8 @@ jobs:
   # and finishes the report.
   writer:
     needs: implement
-    # Explicit: a skipped fixtures job, before implement, would otherwise skip this too.
+    # A status function, as every job after implement has one (workflow_policy.py's condition check): GitHub's implicit
+    # success() would read every job before this one.
     if: >-
       !cancelled() && needs.implement.result == 'success'
     runs-on: ubuntu-latest
@@ -1206,7 +1115,7 @@ jobs:
           echo "Implement #$ISSUE_NUMBER: $status ${new:-(no factory label)}" >> "$GITHUB_STEP_SUMMARY"
 
   report-failure:
-    needs: [start, fixtures, implement, writer]
+    needs: [start, implement, writer]
     # Reproduce mode reports its own failures (reproduce-failure).
     if: failure() && !inputs.reproduce
     runs-on: ubuntu-latest
@@ -1232,7 +1141,6 @@ jobs:
           START: ${{ needs.start.result }}
           CODE_CHECK: ${{ needs.start.outputs.code-check }}
           CODE_PR: ${{ needs.start.outputs.code-pr }}
-          FIXTURES: ${{ needs.fixtures.result }}
           IMPLEMENT: ${{ needs.implement.result }}
           PREPARED: ${{ needs.implement.outputs.prepared }}
           CLAIMED_BY: ${{ needs.implement.outputs.claimed-by }}
@@ -1261,15 +1169,13 @@ jobs:
             why="Checking whether this issue's code PR is already open failed (the open PRs couldn't be read), so nothing started."
           elif [ "$START" = failure ]; then
             why="The start check failed: whether the issue is under \`factory:stop\` or \`factory:pause\` couldn't be read, or holding the run failed. Nothing ran; the run page says which."
-          elif [ "$FIXTURES" = failure ]; then
-            why="The fixtures job failed (factory.json's fixtures: restoring or making the test fixtures, or they held the secret), so the agent didn't start."
           elif [ "$IMPLEMENT" = failure ] && [[ $CLAIMED_BY =~ ^[0-9]+$ ]]; then
             why="PR #$CLAIMED_BY says it fixes this issue, so the factory didn't start a second effort."
             next="Close or unlink that PR and run the stage again."
           elif [ "$IMPLEMENT" = failure ] && [ "$PREPARED" != success ]; then
             why="The job failed before the agent started (an existing factory branch, reading the open PRs, the test services, or installing dependencies)."
           elif [ "$IMPLEMENT" = failure ] && [ "$RAN" = skipped ]; then
-            why="The job failed after preparing and before the agent started (the fixtures download or the MCP config step)."
+            why="The job failed after preparing and before the agent started (the MCP config step)."
           elif [ "$IMPLEMENT" = failure ] && [ "$MCPCHECK" = failure ]; then
             why="The MCP services check failed; the run page says why."
             if [ -n "$MCP" ]; then why="The MCP services check failed, so nothing was published: $MCP."; fi
@@ -1309,9 +1215,9 @@ jobs:
   # tool policy, with the browser route for `reproduce`; the agent writes the failing spec and the evidence, and
   # commits nothing (the workspace is discarded; the spec goes on in the result).
   reproduce:
-    needs: [start, fixtures]
+    needs: start
     if: >-
-      !cancelled() && needs.start.outputs.go == 'true' && needs.fixtures.result != 'failure' && inputs.reproduce
+      !cancelled() && needs.start.outputs.go == 'true' && inputs.reproduce
     runs-on: [self-hosted, %{runners.strict}]
     timeout-minutes: 90
     permissions:
@@ -1373,23 +1279,6 @@ jobs:
           "$CHECKS/agent_job.sh" issue-context "$base"
           # Each agent's mapped knowledge with what each file covers, for the knowledge every dispatch names.
           "$CHECKS/agent_job.sh" knowledge-map
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.fixtures.result == 'success'
-        with:
-          name: factory-fixtures
-          path: ${{ runner.temp }}/factory-fixtures
-
-      - name: Unpack the fixtures
-        if: needs.fixtures.result == 'success'
-        shell: bash
-        env:
-          FIXTURE_PATH: %{fixtures.path?}
-        run: |
-          set -euo pipefail
-          mkdir -p "$FIXTURE_PATH"
-          tar -xf "$RUNNER_TEMP/factory-fixtures/factory-fixtures.tar" -C "$FIXTURE_PATH" --no-same-owner
-          rm -rf "$RUNNER_TEMP/factory-fixtures"
 
       - name: Write MCP config
         shell: bash
@@ -1618,7 +1507,7 @@ jobs:
           fi
 
   reproduce-failure:
-    needs: [fixtures, reproduce, reproduce-report]
+    needs: [reproduce, reproduce-report]
     if: failure() && inputs.reproduce
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1640,11 +1529,8 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
           REPRODUCE: ${{ needs.reproduce.result }}
-          FIXTURES: ${{ needs.fixtures.result }}
         run: |
-          if [ "$FIXTURES" = failure ]; then
-            why="The fixtures job failed (factory.json's fixtures), so nothing ran."
-          elif [ "$REPRODUCE" = failure ]; then
+          if [ "$REPRODUCE" = failure ]; then
             why="The reproduce agent failed: it may have hit its time or turn limit, or returned no result."
           else
             why="Its result was refused, or the comment, labels or the plan's start failed (the run page says which)."
@@ -1656,7 +1542,7 @@ jobs:
   # key's environment never stands between a run and its drain, and drain stays the run's last job. Only for a run
   # that put the label on; the hourly sweep puts right a label this misses.
   clear-working:
-    needs: [start, fixtures, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure]
+    needs: [start, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure]
     if: always() && needs.start.outputs.go == 'true'
     # Never fails the run, not even outside its steps (setting up, a timeout): a stage that did its work must never
     # read as failed (finish-carry-on's reason).
@@ -1702,7 +1588,7 @@ jobs:
     # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
     # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
     # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
-    needs: [start, fixtures, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure, clear-working]
+    needs: [start, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure, clear-working]
     if: always() && needs.start.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
