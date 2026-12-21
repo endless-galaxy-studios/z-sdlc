@@ -109,6 +109,17 @@ jobs:
           RESOLVE_KIND: doc
         run: .github/factory/revise_gate.sh ${{ inputs.resolve && 'resolve' || 'doc' }}
 
+      # factory:working on the PR and its issue while this run works (process/factory.md § Labels): the run's
+      # clear-working job takes it off. Never fails the revision: the hourly sweep puts it right.
+      - name: Mark the PR and its issue working
+        if: steps.gate.outputs.proceed == 'true'
+        continue-on-error: true
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ steps.gate.outputs.issue }}
+        run: python3 -I .github/factory/working.py on --issue "$ISSUE" --pr "$PR"
+
   revise:
     needs: gate
     if: needs.gate.outputs.proceed == 'true'
@@ -814,11 +825,61 @@ jobs:
           gh api "repos/$GH_REPO/issues/$PR/comments" -f body="${record}Factory revise failed ([run]($RUN_URL)). $why This attempt doesn't count toward the revision limit; request changes again to retry." > /dev/null
           gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/factory:revise" > /dev/null 2>&1 || true
 
+  # factory:working off once this run has ended however it ended, a cancel included (process/factory.md § Labels),
+  # unless another stage run is at work on the item. Its own job, which drain follows however it ended, so the App
+  # key's environment never stands between a run and its drain, and drain stays the run's last job. Only for a run
+  # that put the label on; the hourly sweep puts right a label this misses.
+  clear-working:
+    needs: [gate, revise, writer, report-failure]
+    if: always() && needs.gate.outputs.proceed == 'true'
+    # Never fails the run, not even outside its steps (setting up, a timeout): a stage that did its work must never
+    # read as failed (finish-carry-on's reason).
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Which other stage runs are at work, and which open PRs are the issue's.
+      actions: read
+      pull-requests: read
+    steps:
+      # working.py, from the default branch. No step here may fail the run: a failed job would make a stage that
+      # did its work read as failed (halt.py's lift and the reply sweep act on that), and the sweep puts the
+      # label right.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # Labels show as the factory App (D1 rule 4).
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          # Labels on a PR need the pull-requests permission too.
+          permission-pull-requests: write
+
+      - name: Take factory:working off
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ needs.gate.outputs.issue }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 -I .github/factory/working.py off --issue "$ISSUE" --pr "$PR" --finished-run "$RUN_ID"
+
   drain:
     # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
     # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
     # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
-    needs: [gate, revise, writer, report-failure]
+    needs: [gate, revise, writer, report-failure, clear-working]
     if: always() && needs.gate.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5

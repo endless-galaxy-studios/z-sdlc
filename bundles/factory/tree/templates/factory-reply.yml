@@ -446,3 +446,16 @@ jobs:
           set -euo pipefail
           python3 -I .github/factory/wait_notice.py sweep | tee "$RUNNER_TEMP/waits.log"
           { echo "### What waits"; echo; echo '```'; cat "$RUNNER_TEMP/waits.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # factory:working on exactly the open items a stage run is at work on (process/factory.md § Labels): what a
+      # start or a run's clear-working missed (a run that never got that far, two runs on one issue a second apart).
+      - name: Keep factory:working true
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/factory/working.py sync | tee "$RUNNER_TEMP/working.log"
+          { echo "### factory:working"; echo; echo '```'; cat "$RUNNER_TEMP/working.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

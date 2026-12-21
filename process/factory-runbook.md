@@ -226,8 +226,9 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
    commits only, which provenance reads), and the pinned branches' (`factory/release/**`, no bypass
    actor at all). Of the project's branches, restricted updates belong
    on the release branch and the pinned branches only. On its default branch they let only bypass
-   actors merge, so every merge there, approved and green, needs the bypass. (The runner host's
-   repository keeps them on its default branch, factory.md step 8: a merge there is root on the host.)
+   actors merge, so every merge there, approved and green, needs the bypass. The runner host's
+   repository takes the same default-branch ruleset, without the aggregate check, since it runs no
+   workflows (factory.md step 8).
    Prove a bypass mode on a scratch branch before trusting it: mode "always" skips every rule.
    The team holds only people CD trusts as reviewers (CD alone, usually) and has write access to the
    repository; the rule's file pattern is `*`, with one approval. Code-owner review alone lets an App

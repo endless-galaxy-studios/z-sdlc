@@ -205,13 +205,20 @@ class Halt:
         return True
 
     def runs(self):
-        """The repository's runs that haven't finished, each with its status."""
-        out = []
-        for status in (*ACTIVE, *WAITING):
-            out += gh_json_lines("api", "--paginate", f"repos/{self.repo}/actions/runs?status={status}&per_page=100",
-                                 "--jq", ".workflow_runs[] | {id, display_title, path, event, status, html_url, created_at}",
-                                 actions=True)
-        return out
+        """The repository's runs that haven't finished, each with its status. Read twice: GitHub lists runs one status
+        at a time, so a run moving between two statuses while they're read (from its start job to its agent's, say)
+        is missing from that read, and a halt that missed it would neither cancel nor hold it, so its agent would run
+        under the stop. Only a run that moves during both reads is missed now. Where a run is in both, the second
+        read's status is the newer; the first read's order is kept."""
+        found = {}
+        for _ in range(2):
+            for status in (*ACTIVE, *WAITING):
+                for run in gh_json_lines("api", "--paginate",
+                                         f"repos/{self.repo}/actions/runs?status={status}&per_page=100",
+                                         "--jq", ".workflow_runs[] | {id, display_title, path, event, status, html_url, "
+                                                 "created_at}", actions=True):
+                    found[run["id"]] = run
+        return list(found.values())
 
     def jobs(self, run):
         return gh_json_lines("api", "--paginate", f"repos/{self.repo}/actions/runs/{run}/jobs?per_page=100",
@@ -264,11 +271,14 @@ class Halt:
                 # created before is CD's release, which finishes in seconds. Without HALT_AT, none counts.
                 if not halt_at or (run.get("created_at") or "") >= halt_at:
                     continue
-            jobs = self.jobs(run["id"]) if run["status"] == "in_progress" else []
             if not agents:
                 # A gate run (its production steps finish) or a release (seconds): what it starts is held there.
                 finishing.append(name)
                 continue
+            # Every unfinished run's jobs, not only one GitHub calls in progress: between two jobs it says queued, and a
+            # run past its agent there (publishing, or in its clear-working or drain job) must finish, never be held to
+            # run its agent again (the incubator's trial, 2026-12-21: triage held between apply and clear-working).
+            jobs = self.jobs(run["id"]) if run["status"] in ACTIVE else []
             # Skipped is completed too: a sibling agent job that didn't run (implement's reproduce) isn't an end.
             if any(j["name"] in agents and j["status"] == "completed" and j.get("conclusion") not in (None, "skipped")
                    for j in jobs):

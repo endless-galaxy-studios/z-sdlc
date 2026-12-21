@@ -32,7 +32,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 # The one list of property labels: not states, so every state change keeps them.
-PROPERTIES=(factory:advisor factory:follow-up factory:go factory:needs-repro factory:pause factory:stop)
+PROPERTIES=(factory:advisor factory:follow-up factory:go factory:needs-repro factory:pause factory:stop factory:working)
 cmd=${1:-}
 if [ $# -gt 0 ]; then shift; fi
 

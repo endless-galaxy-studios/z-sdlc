@@ -67,6 +67,7 @@ import settings as factory_settings  # noqa: E402
 import stages  # noqa: E402
 import unfinished as unfinished_records  # noqa: E402
 import wait_notice  # noqa: E402
+import working  # noqa: E402
 
 # What act can do so far, by the action table's row: every row answers. Past the revision limit, revise still runs
 # (R5).
@@ -442,6 +443,9 @@ def comparable(st, key):
     """A state field as moves compare it: a run going from queued to in progress is the same run."""
     if key == "working":
         return sorted((w["workflow"], w["run"]) for w in st.get("working") or [])
+    if key == "prs":
+        # factory:working comes and goes with the runs, which working compares: a PR's label alone isn't a move.
+        return [{**p, "labels": [x for x in p.get("labels") or [] if x != working.LABEL]} for p in st.get("prs") or []]
     return st.get(key)
 
 

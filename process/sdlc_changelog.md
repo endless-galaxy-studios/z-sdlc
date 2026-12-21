@@ -37,6 +37,115 @@ Each entry contains:
 
 ---
 
+## 2026-12-21: The runner host's repository takes step 9's default-branch ruleset, without restricted updates
+
+**Origin:** CD (2026-12-21): the runner host's repository now takes the same `main` ruleset as every factory project
+(step 9), without restricted updates; "change z-sdlc" to match.
+
+**What happened:** step 8 gave the runner host's repository its own default-branch protection: code-owner review,
+updates restricted to admins in pull-request bypass mode, and no force push or deletion. The runbook's § 3.3 step 6
+named it as the one default branch that keeps restricted updates. On a default branch with step 9's team of people
+required on every file, restricted updates add no review: nothing merges without a person's approval of the current
+head or a recorded bypass, with or without them. With them, every merge, approved or not, is a bypass, which is what
+§ 3.3 step 6 already removed them from every project's default branch for (2026-11-10).
+
+**Changes made:**
+1. **`process/factory.md`** step 8, the shared host's own repository: takes step 9's `main` ruleset (a team of people
+   on every file, code-owner review, stale approvals dismissed, merge commits only, bypass in pull-request mode, no
+   force push or deletion), with no required check, since it runs no workflows, and no restricted updates, with the
+   reason.
+2. **`process/factory-runbook.md`** § 3.3 step 6: the runner host's repository is no longer the exception; it takes
+   the same default-branch ruleset, without the aggregate check.
+
+`bootstrap.py` checks restricted updates only on the release branch and the pinned branches, so no code changes.
+
+**Rationale:** what guards the host is the review every merge gets (the team on every file, code-owner review, stale
+approvals dismissed), no force push or deletion, and setup refusing a clone that differs from the default branch.
+Restricted updates only moved every merge onto the bypass.
+
+---
+
+## 2026-12-21: factory:working says a stage run is at work on an issue or PR (the factory imported from the incubator, b7be4dc..e8b8e1b)
+
+**Origin:** CD (2026-12-20), after comparing the factory with the organization's sysadmin agents, whose dispatcher
+labels each issue a session is working on: "definitely want a factory:working label". Nothing on a factory issue said a
+run was at work on it: its state label stays the same from a run's start to its end.
+
+**What changed:**
+1. **`process/factory.md`:** § Labels gains `factory:working`, a property: who sets and clears it, which runs carry it
+   and which don't (a run queued behind another, a gate run, a release, a re-run of only failed jobs).
+2. **The factory bundle** (imported from the incubator, b7be4dc..e8b8e1b):
+   - `working.py` (new): `on` puts the label on an issue, or on a PR and its issue; `off` takes it off each item no
+     other stage run is at work on, then reads the runs again and puts it back where one started meanwhile; `sync`
+     takes it off every item no run is at work on (reading the runs twice before it does) and puts it on each open item
+     one is. A run is at work when its marking step is running or ran and its `clear-working` job hasn't started,
+     whatever GitHub calls its status: between two jobs it says `queued` or `waiting`. `on` and `off` never fail a
+     stage.
+   - Triage's, plan's and implement's `start` job puts it on the issue once the run goes; revise's and revise-doc's
+     `gate` job puts it on the PR and its issue once the revision proceeds (CI fixes and resolves too).
+   - Each of those five workflows gains a `clear-working` job (`always()`, the writer environment, job-level
+     `continue-on-error`, so it never fails a run) that takes it off. `drain` follows it however it ended, so `drain`
+     is still the run's last job and a reply acted on fast never finds the drained run still at work.
+   - `factory-reply.yml`: the hourly sweep runs `working.py sync`.
+   - `report.sh` and `factory-plan.yml`'s inline copy: a property every state change keeps. `bootstrap.py`: the
+     label. `reply_act.py`: a PR's `factory:working` changing isn't a move.
+   - `halt.py set` reads the jobs of every unfinished run it might hold, not only one GitHub calls in progress, so a
+     run past its agent that the halt finds between two jobs finishes instead of being held to run its agent again.
+     The window was there before (between a stage's last job and `drain`); `clear-working` made it about four times as
+     long. A gate run's and a release's jobs aren't read: they always finish. And it reads the run list twice:
+     GitHub lists runs one status at a time, so a run changing status while they're read was in none of the lists,
+     and a halt neither cancelled nor held it (one moving from its start job to its agent's would have run its agent
+     under the stop). Only a run that changes status during both reads is missed now.
+   - Tests: `test_working.py` (new), `test_halt.py` (the between-jobs case), `test_split_parts.py`'s property list.
+
+**Checked:** the full factory suite at each PR's head, and two independent reviews, whose findings were fixed before
+each merge: a failure outside `clear-working`'s steps could have failed a finished run; two runs ending together could
+each keep the label for the other; the sweep could take the label off a run that had just started or was moving
+between statuses, or put it on a held start; a marking step still running didn't count; `off` read every run's jobs.
+
+**Live runs,** in the incubator (main at 8b292b6, then 8496319 and f470ebd for the fixes; scratch issues 415 to 417
+and 422 and PRs 418 and 419, closed after):
+- **Each stage on and off:** `factory-triage` 50733516918 (#415), `factory-implement` 50733703914 (#415, opened PR
+  418), `factory-plan` 50733479057 (#416, `tier=lite`, opened plan PR 419), `factory-revise` 50734656906 (PR 418 and
+  #415), `factory-revise-doc` 50735586870 (PR 419 and #416): each put it on when its first job went and took it off in
+  `clear-working`.
+- **A failed run:** `factory-plan` 50733482475 (#417, no triage decision) failed in `claim` after its start went; its
+  `clear-working` ran and took the label off.
+- **A held start:** `factory-triage` 50734058287 under `factory:stop`: held, `clear-working` skipped, no label. Lifting
+  the stop re-ran it (attempt 2), which put it on.
+- **A stop, then a lift:** `factory:stop` on attempt 2 took 54 s from the label to the run finishing (inside
+  `halt.py`'s 90 s `FINISH_WAIT`, with `clear-working` and `drain` both running); the label came off, and the lift
+  re-ran it (attempt 3), which put it on and took it off again. That stop reached the run between `apply` and
+  `clear-working`, after it had published, and held it, so triage's agent ran twice: the `halt.py` fix above.
+- **Two runs at work on one issue:** the first trial caught a bug. Triage 50734884499 ended while revision 50734656906
+  of #415's PR was between two jobs, which GitHub calls `queued`, so triage took #415's label off. Fixed (PR 420) and
+  run again: triage 50737238795 kept it ("off nothing (another run is at work)"), and revision 50737126512 took it off
+  #415 and PR 418 when it ended.
+- **The sweep:** run 50735121788 took a hand-added label off idle #417; run 50737902552 put back a label removed by hand
+  from PR 419 while `factory-revise-doc` 50737766358 was at work.
+- **A reply while a stage works:** on #422, CD's comment during triage 50743634287 was acknowledged at once, and the
+  reply handler's pass from that run's `drain` (50743906643) answered it once the run ended.
+- **The noise:** each label change starts runs whose jobs skip: on an issue `factory-start`, `factory-release` and
+  `factory-pause-stop` when it goes on and `factory-pause-stop` when it comes off, about four a stage run; a revision
+  labels its PR too (`factory-pause-stop` and `factory-revise-trigger`), about eight. The incubator's own CI didn't run
+  on them.
+- **Not run live:**
+  - a CI fix and a resolve (modes of `factory-revise.yml`, through the same `gate` step and `clear-working` job as the
+    revisions above);
+  - `factory:pause` (the same `always()` path as a stop);
+  - a re-run of only a run's failed jobs (it skips the first job; § Labels says it may carry none);
+  - a cancel while an agent is at work (both stops above reached runs past their agent);
+  - the `halt.py` fixes' own paths, which depend on timing no trial can set up: on #422 the stop landed after `apply`,
+    but the halt read the run list as the run moved between two jobs and didn't see it ("Nothing was running"; the run
+    had published and finished). That miss is what the second read fixes (CD, 2026-12-21: fix it). Both fixes are
+    covered by `test_halt.py`.
+
+**Upgrading:** after migrating, run `python3 .github/factory/bootstrap.py --apply` to make the label (§ After
+migrating, Labels). Until then the first add either makes it with GitHub's default colour, which bootstrap then sets,
+or fails as a warning; nothing else changes.
+
+---
+
 ## 2026-12-20: The knowledge record counts the calls to a project's knowledge service (the factory imported from the incubator, 0ecd5bd..b7be4dc)
 
 **Origin:** a project whose knowledge lives in an adapter's memory store (Neuroloom) saw every factory PR's knowledge

@@ -60,6 +60,7 @@ LABELS = [
      "Stop the factory on this issue: cancels its runs; take it off to re-run them (a property)"),
     ("factory:pause", "d4c5f9",
      "Pause the factory on this issue: implement stops at its next step, keeping its work (a property)"),
+    ("factory:working", "0075ca", "A factory run is at work on this now; the factory sets and clears it (a property)"),
 ]
 APP_PERMISSIONS = {"contents": "write", "issues": "write", "pull_requests": "write", "metadata": "read"}
 SHARED_GROUP = "factory-pool"

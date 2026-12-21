@@ -27,7 +27,8 @@ class Split(unittest.TestCase):
     def test_the_property_labels_are_report_shs(self):
         # The split's state change keeps every property, factory:needs-repro included (its own copy lacked it).
         self.assertEqual(sp.PROPERTY_LABELS,
-                         {"factory:advisor", "factory:follow-up", "factory:go", "factory:needs-repro", "factory:pause", "factory:stop"})
+                         {"factory:advisor", "factory:follow-up", "factory:go", "factory:needs-repro", "factory:pause", "factory:stop",
+                          "factory:working"})
 
     def test_check_split_refuses_disagreement(self):
         for record, index in [

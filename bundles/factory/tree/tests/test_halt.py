@@ -50,6 +50,8 @@ def runs_by_status(runs):
     out = {f"{R}/actions/runs?status={s}&per_page=100": {"workflow_runs": []} for s in (*halt.ACTIVE, *halt.WAITING)}
     for r in runs:
         out[f"{R}/actions/runs?status={r['status']}&per_page=100"]["workflow_runs"].append(r)
+        # No job yet, as GitHub answers for a run that hasn't started; a case that needs jobs sets them after.
+        out[f"{R}/actions/runs/{r['id']}/jobs?per_page=100"] = {"jobs": []}
     return out
 
 
@@ -223,6 +225,8 @@ class Command(Halting):
             run(111, "factory-plan #7", "factory-plan.yml", "queued"),                  # CD's label's dispatch, queued
             run(112, "factory-plan #7", "factory-plan.yml", "in_progress"),             # under way: its start job checking
             run(113, "factory-release #7", "factory-release.yml", "in_progress", "issues"),  # CD's release: finishes
+            # Between two jobs, past its agent (GitHub says queued there): finishes, never held to run its agent again.
+            run(114, "factory-triage #7", "factory-triage.yml", "queued"),
             *the_halts_own_runs()]))
         self.data[f"{R}/actions/runs/101/jobs?per_page=100"] = {"jobs": [
             {"name": "start", "status": "completed", "conclusion": "success"},
@@ -237,6 +241,11 @@ class Command(Halting):
         self.data[f"{R}/actions/runs/107/jobs?per_page=100"] = {"jobs": [
             {"name": "plan", "status": "completed", "conclusion": "success"},
             {"name": "writer", "status": "in_progress", "conclusion": None}]}
+        self.data[f"{R}/actions/runs/114/jobs?per_page=100"] = {"jobs": [
+            {"name": "start", "status": "completed", "conclusion": "success"},
+            {"name": "triage", "status": "completed", "conclusion": "success"},
+            {"name": "apply", "status": "completed", "conclusion": "success"},
+            {"name": "clear-working", "status": "queued", "conclusion": None}]}
 
     def test_set_cancels_what_hasnt_published_and_holds_it(self):
         self.stage_runs()
@@ -258,7 +267,9 @@ class Command(Halting):
             ("held", {"workflow": "factory-plan.yml", "item": 7, "run": 111}),
             ("held", {"workflow": "factory-implement.yml", "item": 7, "run": 101}),
             ("held", {"workflow": "factory-plan.yml", "item": 7, "run": 112})])
-        self.assertIn("Left to finish, since stopping it would leave things half done: [`factory-plan.yml` for #7]", body)
+        # The triage run between two jobs, past its agent, finishes too (GitHub says queued there).
+        self.assertIn("Left to finish, since stopping it would leave things half done: [`factory-triage.yml` for #7]"
+                      "(https://github.com/o/r/actions/runs/114), [`factory-plan.yml` for #7]", body)
         self.assertIn("Waiting for your approval, untouched: [`factory-gate.yml` for #45]", body)
         self.assertNotIn("#8", body)
 
@@ -530,6 +541,49 @@ class Pause(Halting):
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
+class RunsReadTwice(unittest.TestCase):
+    """GitHub lists runs one status at a time, so a run that moves between two statuses during a read is missing from
+    it. The halt reads the list twice: a run missing from one read is found in the other, with the newer status."""
+
+    def reads(self, *passes):
+        """Halt.runs() against gh answers per read: each pass maps a status to its runs."""
+        answers = [p.get(s, []) for p in passes for s in (*halt.ACTIVE, *halt.WAITING)]
+        calls = []
+
+        def fake(*args, actions=False):
+            calls.append(args)
+            return answers[len(calls) - 1]
+        original = halt.gh_json_lines
+        halt.gh_json_lines = fake
+        try:
+            return halt.Halt("o/r", 7, APP).runs(), calls
+        finally:
+            halt.gh_json_lines = original
+
+    def test_a_run_moving_from_its_start_job_to_its_agents_is_still_found(self):
+        # First read: it was in progress when queued was read, and queued (its agent job waiting for a runner) by the
+        # time in progress was read, so it's in neither list. The second read finds it.
+        moving = run(101, "factory-implement #7", "factory-implement.yml", "queued")
+        other = run(102, "factory-triage #7", "factory-triage.yml", "in_progress")
+        found, calls = self.reads({"in_progress": [other]}, {"queued": [moving], "in_progress": [other]})
+        self.assertEqual([r["id"] for r in found], [102, 101])
+        self.assertEqual(len(calls), 2 * len((*halt.ACTIVE, *halt.WAITING)))
+
+    def test_a_run_in_both_reads_is_listed_once_with_the_newer_status(self):
+        found, _ = self.reads({"in_progress": [run(101, "factory-implement #7", "factory-implement.yml", "in_progress")]},
+                              {"queued": [run(101, "factory-implement #7", "factory-implement.yml", "queued")]})
+        self.assertEqual([(r["id"], r["status"]) for r in found], [(101, "queued")])
+
+    def test_a_set_holds_the_run_the_first_read_missed(self):
+        # The case itself: implement's agent would run under the stop if the halt didn't see it.
+        moving = run(101, "factory-implement #7", "factory-implement.yml", "queued")
+        halt_ = halt.Halt("o/r", 7, APP)
+        reads = iter([[], [moving]])
+        halt_.runs = lambda: next(reads) + next(reads)
+        halt_.prs = lambda: []
+        self.assertEqual([r[0]["id"] for r in halt_.ours(halt.stages.load())], [101])
+
+
 class Watcher(unittest.TestCase):
     """pause_watch.sh: the pause file is there while factory:pause is on the issue, and a failed read changes nothing."""
 
