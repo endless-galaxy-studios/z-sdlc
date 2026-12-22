@@ -37,6 +37,33 @@ Each entry contains:
 
 ---
 
+## 2026-12-22: The node-firebase job image carries a pinned Typesense server
+
+**Origin:** the pilot project's migration to 5.0.0 found that its factory browser harness starts a Typesense server
+inside the sandbox command, from a binary the fixtures job fetched each run. 5.0.0 retired that job (D2 rule 7), and the
+stages' sandbox reaches only the package registries, so every factory browser reproduction and evidence run would have
+failed at its start. CD (2026-12-22): hold the migration until this lands, then re-cut 5.0.0 with it.
+
+**What changed:**
+1. **`bundles/factory/tree/profiles/node-firebase/Dockerfile`** (a fix found in a project, straight into the bundle):
+   the image downloads the pinned Typesense server (30.2, linux-amd64), checks the tarball's sha256 before unpacking it
+   (Typesense publishes none), installs it root-owned and read-only at `/opt/typesense/typesense-server`, and sets
+   `TYPESENSE_BIN` to it; the image's own version check confirms it's there. A project that runs no Typesense never
+   starts it. About 140 MB compressed.
+2. **`process/factory.md`,** D2 rule 7 and § After migrating, and **`skeleton/contract_changes.yaml`** entry 0039: a tool
+   a stack's harness runs that no registry serves comes in the profile's job image, and a `node-firebase` project
+   whose fixtures block fetched Typesense gets it from `TYPESENSE_BIN`.
+3. **Tests:** `test_node_firebase.py` holds the pin, the checksum before the unpack, and the binary's ownership.
+
+**Checked:** the tarball's sha256 matches the pilot project's own pin; the binary started and answered its health
+check in the profile's base image (amd64), as a user other than root from a read-only path; and the whole image built
+for amd64 with it. **Not run live:** a factory browser run in the pilot project on the rebuilt image, which needs its
+migration to this release first.
+
+**Upgrading:** none required. A `node-firebase` project's image workflow builds the new image on its next run.
+
+---
+
 ## 2026-12-22: A question after committed work keeps it, and CD's answer carries it on (the factory imported from the incubator, 36c39fe..5f00b1c)
 
 **Origin:** a project's execution built and committed Phases 1 and 2 of an approved plan, then stopped with

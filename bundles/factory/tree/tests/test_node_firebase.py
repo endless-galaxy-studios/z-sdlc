@@ -786,6 +786,19 @@ class Profile(unittest.TestCase):
         for name in ("install.sh", "test-services.sh", "verify", "with-test-services", "record"):
             self.assertTrue(os.access(PROFILE / name, os.X_OK), name)
 
+    def test_the_image_carries_a_pinned_typesense(self):
+        # The fixtures job that fetched it is retired (z-sdlc 5.0.0), and the stages' sandbox reaches only the package
+        # registries: the image carries the server a project's browser harness starts, from TYPESENSE_BIN.
+        text = (PROFILE / "Dockerfile").read_text()
+        self.assertIn("ENV TYPESENSE_BIN=/opt/typesense/typesense-server", text)
+        self.assertRegex(text, r"ARG TYPESENSE_VERSION=\d+\.\d+\n")
+        self.assertRegex(text, r"ARG TYPESENSE_LINUX_AMD64_SHA256=[0-9a-f]{64}\n")
+        install = text[text.index("ENV TYPESENSE_BIN"):text.index("# The emulators' own user")]
+        # Checked before it's unpacked, and root-owned and read-only after.
+        self.assertLess(install.index("sha256sum -c -"), install.index("tar -xzf"))
+        self.assertIn('chown root:root "$TYPESENSE_BIN" && chmod 755 "$TYPESENSE_BIN"', install)
+        self.assertIn('test -x "$TYPESENSE_BIN"', text)
+
     def test_the_profile_names_no_project(self):
         # The bundle is public: nothing here names the project that first used it.
         for path in [*PROFILE.iterdir(), pathlib.Path(__file__)]:

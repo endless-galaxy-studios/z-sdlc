@@ -52,6 +52,23 @@ RUN npm install -g --no-audit --no-fund --loglevel=error firebase-tools@15.22.4 
  && chmod -R a+rX,go-w "$FIREBASE_EMULATORS_PATH" \
  && rm -rf /root/.cache/firebase /root/.config /root/.npm
 
+# Typesense, for a project whose browser harness starts a search server inside the sandbox command (the pilot
+# project's factory Playwright config starts the binary TYPESENSE_BIN names). Before z-sdlc 5.0.0 the fixtures job
+# fetched it each run; the stages' sandbox reaches only the package registries, so the image carries it now, pinned to
+# the tarball's sha256 (Typesense publishes none), root-owned and read-only like the emulators. linux-amd64 only: the
+# factory's runners are. A project that runs no Typesense never starts it.
+ARG TYPESENSE_VERSION=30.2
+ARG TYPESENSE_LINUX_AMD64_SHA256=cd791605e7c6cc7be457794f534cd4b9f9d361781adb10e40020efc22840ebc3
+ENV TYPESENSE_BIN=/opt/typesense/typesense-server
+RUN test "$(dpkg --print-architecture)" = amd64 \
+ && curl -fsSL --retry 3 -o /tmp/typesense.tgz \
+      "https://dl.typesense.org/releases/${TYPESENSE_VERSION}/typesense-server-${TYPESENSE_VERSION}-linux-amd64.tar.gz" \
+ && echo "${TYPESENSE_LINUX_AMD64_SHA256}  /tmp/typesense.tgz" | sha256sum -c - \
+ && install -d -m 755 /opt/typesense \
+ && tar -xzf /tmp/typesense.tgz -C /opt/typesense typesense-server \
+ && chown root:root "$TYPESENSE_BIN" && chmod 755 "$TYPESENSE_BIN" \
+ && rm /tmp/typesense.tgz
+
 # The emulators' own user: test-services.sh runs them as this uid, in a view where it can write only its home. Its
 # home is the emulators' HOME and TMPDIR.
 RUN useradd --system --uid 1500 --home-dir /var/lib/firebase-emu --create-home --shell /usr/sbin/nologin firebase-emu \
@@ -59,5 +76,5 @@ RUN useradd --system --uid 1500 --home-dir /var/lib/firebase-emu --create-home -
 
 RUN node --version && npm --version && pnpm --version && python3 --version \
  && gh --version && jq --version && bwrap --version && socat -V | head -2 && ss -V \
- && java -version 2>&1 | head -1 && firebase --version \
+ && java -version 2>&1 | head -1 && firebase --version && test -x "$TYPESENSE_BIN" \
  && test "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')" = 21

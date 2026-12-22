@@ -836,7 +836,11 @@ changes:
       CD deletes them in the migration's PR, and the repository secret
       fixtures.secret named once nothing else uses it. A fixture that came
       from a source needing that secret is committed to the repository or
-      served by the project's test services. (3) Run factory-smoke once
+      served by the project's test services.
+      A node-firebase project whose fixtures block fetched a Typesense
+      server gets it from the profile's job image instead: TYPESENSE_BIN
+      names the pinned binary, which its browser harness starts; the
+      image workflow's next run after the migration builds it. (3) Run factory-smoke once
       the migration's PR merges: its jobs changed, and implement's
       sandbox settings and tool policy did. A project with the browser
       route needs its browser host's install of the matching change (D6
