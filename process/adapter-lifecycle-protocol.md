@@ -75,7 +75,7 @@ The discovered adapter is persisted in `.sdlc-manifest.json` so `sdlc-migrate` n
   "version": "1.0.0",
   "source_repo": "...",
   "adapter": {
-    "plugin": "neuroloom-sdlc@endless-galaxy-studios",
+    "plugin": "<adapter-plugin>@<marketplace>",
     "supported_zsdlc_version": "1.4.0",
     "phase_handlers": "references/adapter-lifecycle.md"
   },
@@ -201,7 +201,7 @@ These run after `knowledge-seed`, so without this phase their content lands on d
 
 **Granularity:** Per-file. Upstream calls the adapter once per written file.
 
-**Two-pass pipeline (based on the Neuroloom model):**
+**Two-pass pipeline (the reference adapter's model):**
 
 1. **Pass 1 — Instruction and metadata rules:** Transform phrasing-contract anchors (file-path references) into backend-native calls. Example: `consult [sdlc-root]/knowledge/agent-context-map.yaml` → `memory_search(query="[agent-name] domain patterns", tags=["sdlc:knowledge"])`.
 
@@ -232,7 +232,7 @@ Files not matching the filter are written by upstream with no adapter callout.
 | **Default (no adapter)** | No-op |
 | **Purpose** | Run adapter-specific integrity verification |
 
-The adapter runs its own verification gates after the file writes and knowledge updates are complete. In `sdlc-migrate` the manifest is not: §4.5 writes it after this phase, so `.sdlc-manifest.json` still holds the previous version's values, and an adapter checking it compares against what §4.5 will write (the run's `[target_tag]`, the new hashes of the files the run wrote), as §4.4's audit does. Based on the Neuroloom model, this includes:
+The adapter runs its own verification gates after the file writes and knowledge updates are complete. In `sdlc-migrate` the manifest is not: §4.5 writes it after this phase, so `.sdlc-manifest.json` still holds the previous version's values, and an adapter checking it compares against what §4.5 will write (the run's `[target_tag]`, the new hashes of the files the run wrote), as §4.4's audit does. Based on the reference adapter's model, this includes:
 
 - **Contract residue scan** — grep all written files for untransformed phrasing-contract anchors (e.g., residual `[sdlc-root]/knowledge/` references that should have been transformed)
 - **Backend call retention** — verify aggregate backend-native call count across all files hasn't decreased from pre-migration baseline
@@ -389,14 +389,14 @@ The instructions are prose that upstream's skill reads and follows — same patt
 Adapter phase execution is logged using existing transaction log event types:
 
 ```json
-{"ts": "...", "run_id": "migrate-abc123", "skill": "sdlc-migrate", "event": "phase_start", "phase": "2.1b", "details": {"phase_name": "knowledge-update", "adapter": "neuroloom-sdlc-plugin", "mode": "adapter-delegated"}}
-{"ts": "...", "run_id": "migrate-abc123", "skill": "sdlc-migrate", "event": "phase_end", "phase": "2.1b", "details": {"duration_ms": 12000, "result": "pass", "adapter": "neuroloom-sdlc-plugin"}}
+{"ts": "...", "run_id": "migrate-abc123", "skill": "sdlc-migrate", "event": "phase_start", "phase": "2.1b", "details": {"phase_name": "knowledge-update", "adapter": "example-adapter", "mode": "adapter-delegated"}}
+{"ts": "...", "run_id": "migrate-abc123", "skill": "sdlc-migrate", "event": "phase_end", "phase": "2.1b", "details": {"duration_ms": 12000, "result": "pass", "adapter": "example-adapter"}}
 ```
 
 When an adapter phase fails:
 
 ```json
-{"ts": "...", "run_id": "migrate-abc123", "skill": "sdlc-migrate", "event": "failure", "phase": "2.1b", "details": {"adapter": "neuroloom-sdlc-plugin", "phase_name": "knowledge-update", "failure_mode": "halt", "error": "MCP connection refused — memory_search unavailable"}}
+{"ts": "...", "run_id": "migrate-abc123", "skill": "sdlc-migrate", "event": "failure", "phase": "2.1b", "details": {"adapter": "example-adapter", "phase_name": "knowledge-update", "failure_mode": "halt", "error": "MCP connection refused — memory_search unavailable"}}
 ```
 
 ---
@@ -414,9 +414,9 @@ When an adapter phase fails:
 
 ## Migration Path for Existing Adapters
 
-For adapters currently using full skill overrides (e.g., `neuroloom-sdlc-plugin` at 0.4.x):
+For adapters currently using full skill overrides:
 
-1. **Write the handler doc** — extract adapter-specific logic from the full skill overrides into `references/adapter-lifecycle.md` phase sections. The Neuroloom plugin's existing `references/pattern-mapping-rules.md` and `references/post-operation-audit.md` can be referenced from the handler doc rather than inlined.
+1. **Write the handler doc** — extract adapter-specific logic from the full skill overrides into `references/adapter-lifecycle.md` phase sections. An adapter's existing `references/pattern-mapping-rules.md` and `references/post-operation-audit.md` can be referenced from the handler doc rather than inlined.
 
 2. **Add the `adapter` block** — update the adapter's initialization to write the `adapter` block into `.sdlc-manifest.json`.
 

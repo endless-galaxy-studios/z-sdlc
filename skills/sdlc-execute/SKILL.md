@@ -47,7 +47,7 @@ When auditing already-implemented work (not executing new work):
 
 Load the plan from `docs/current_work/planning/dNN_name_plan.md` — this plan has been reviewed and approved.
 
-**Read the plan file only.** Do not pre-read implementation files, existing components, or codebase patterns before dispatch. The plan file is sufficient context for the manager. Worker domain agents read the files relevant to their own phases when they execute. Pre-reading implementation files and accumulating context is not management — it is the first step toward self-implementation.
+**Read the plan file only.** Do not pre-read implementation files, existing components, or codebase patterns before dispatch. The plan file is sufficient context for the manager. Worker domain agents read the files relevant to their own phases when they execute. Pre-reading implementation files and accumulating context is not management — it is the first step toward self-implementation. The one exception is a change that passes the Delegation Economics Exception in `[sdlc-root]/process/manager-rule.md`: its few targeted reads are part of making it, not preparation for a dispatch.
 
 Extract:
 1. **Phases and their dependencies** — what runs in parallel vs. what sequences
@@ -149,7 +149,7 @@ Follow the state machine in `[sdlc-root]/process/deliverable_lifecycle.md`. Upda
 **You are the manager — you orchestrate, you do not implement.** The canonical rule is in `[sdlc-root]/process/manager-rule.md`. The critical constraints:
 
 - **Default: dispatch domain agents** for all code and domain content changes. You never write code yourself.
-- **Delegation economics exception:** you may self-apply a change when delegation would cost more than the change itself (in tokens or main-context growth) AND the change is small and bounded, requires no design judgment, and needs no new context beyond what you already hold. Every self-applied change still goes through domain agent review — self-applied is never self-approved.
+- **Delegation economics exception:** you may self-apply a change when delegation would cost more than the change itself (in tokens or main-context growth) AND the change is small and bounded, requires no design judgment, and needs at most a few targeted reads beyond what you already hold. Every self-applied change still goes through domain agent review — self-applied is never self-approved.
 - **Failed dispatch:** if an agent returns without applying its work, re-dispatch with a revised prompt; only a remaining gap that passes the economics test may be closed directly (with review).
 - **No semantic revert:** fixing a bug by removing the feature is not a fix — preserve the user's requested behavior.
 - **Session scope:** this rule stays active for the entire session. There is no post-commit wind-down mode.
@@ -192,6 +192,7 @@ Design decisions:
 - [decision 1 — one per bullet, not semicolon-chained]
 - [decision 2]
 
+Sources: [every source the phase reads, by name — files, URLs, repos, APIs, documents]
 Expected: [counts from plan, or "none"]
 Triage: BUILD
 ```
@@ -215,7 +216,7 @@ Verbose form — single phase, as a table:
 | If not BUILD   | [reason — stop and wait for CD confirmation; omit row if Triage = BUILD] |
 | Dependencies   | [phase N complete | none required] |
 | Pattern search | [what you searched for] → [found / not found / following pattern at path/to/file.ts] (use LSP goToImplementation/findReferences for interfaces and call sites; Grep for text patterns) |
-| Data sources   | [ALL external sources — URLs, repos, APIs, documents | "codebase only"] |
+| Data sources   | [every source the phase reads, by name — files, URLs, repos, APIs, documents] |
 | Expected       | [counts from plan | none] |
 
 Design Decisions:
@@ -275,7 +276,7 @@ When the plan has a parallel phase set where one phase defines a contract and an
 
 **Decomposition-wrong-mid-stream.** If during execution you discover the plan's parallel decomposition was unsafe (agents are blocking on each other, unexpected file overlap surfaces, a contract boundary was missed), stop new dispatch. Output a `REVISE_PLAN` triage for the remaining phases per the PRE-GATE protocol and wait for CD confirmation. Do not silently serialize a planned-parallel set — that hides the planning defect from the discipline capture and lets the same mistake recur.
 
-**Data Source Extraction (mandatory):** Read the plan's phase description and extract EVERY data source mentioned — external repos, APIs, URLs, documents, AND codebase files. List them all in the PRE-GATE block. If the plan says data comes from an external source, the dispatch prompt MUST tell the agent to fetch from that source. Omitting an external data source from the dispatch prompt causes agents to hallucinate values instead of reading from the defined source.
+**Data Source Extraction:** Read the plan's phase description and list every data source it mentions (external repos, APIs, URLs, documents and codebase files) in the PRE-GATE block. When the plan says data comes from an external source, the dispatch prompt tells the agent to fetch it from that source: an agent whose prompt leaves the source out can invent values instead of reading them.
 
 **EXECUTE**: Dispatch assigned agent(s) per plan. Never narrate readiness ("Ready to dispatch") and pause for confirmation; the plan is already approved. The dispatch prompt must include:
 1. **The phase's full context from the plan** — outcome, constraints, acceptance criteria, AND any implementation guidance the planning agent included (approach hints, key functions, file relationships, migration notes, data flow context). The plan is the agent's primary briefing document — pass through everything relevant to this phase. Do not summarize or omit plan details; the executing agent benefits from the planning agent's full reasoning.
@@ -653,8 +654,8 @@ When the deliverable is complete, the "Let's organize the chronicles" command mo
 | "The gate failed, but the next phase can work around it" | A failed gate stops execution. CD decides: roll back, retry or stop. |
 | "There's no plan, I'll wing it" | Stop. Use `sdlc-plan` first. |
 | "This plan is very large — I should confirm scope before starting" | Size is not a confirmation trigger. The plan was approved in `sdlc-plan`; a scope question re-litigates that approval. Emit the Phase plan and dispatch wave 1 in the same response. |
-| "I'll implement this part myself" | Only if it passes the delegation-economics test (small, mechanical, no new context, cheaper than dispatch) — and it still gets reviewed. Otherwise dispatch the worker domain agent. See Manager Rule. |
-| "This phase is small and well-defined, I'll do it directly" | Dispatch it. A whole phase rarely passes the delegation-economics test (small, mechanical, no new context, cheaper than dispatch); only a change that does may be applied directly, and it still gets reviewed. |
+| "I'll implement this part myself" | Only if it passes the delegation-economics test (small, mechanical, at most a few targeted reads, cheaper than dispatch) — and it still gets reviewed. Otherwise dispatch the worker domain agent. See Manager Rule. |
+| "This phase is small and well-defined, I'll do it directly" | Dispatch it. A whole phase rarely passes the delegation-economics test (small, mechanical, at most a few targeted reads, cheaper than dispatch); only a change that does may be applied directly, and it still gets reviewed. |
 | "I'll implement directly to avoid context gaps from dispatching" | Complexity increases the need for agents, not decreases it. Pass the context you have to the agent in the dispatch prompt. |
 | "I pre-read 8 files so now I have complete context and can implement" | Pre-reading is the first step toward self-implementation. Read the plan file; let agents read the implementation files they need. |
 | "I'll just merge the conflict / fix the loose ends myself" | Parallel conflict or partial completion is still an agent task. Re-dispatch the affected agent. |

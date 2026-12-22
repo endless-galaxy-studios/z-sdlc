@@ -1,6 +1,6 @@
 # CLAUDE-SDLC.md
 
-This file is a **drop-in addition** for your project's `CLAUDE.md`. Copy the relevant sections into your existing CLAUDE.md — do not replace it.
+These are z-sdlc's SDLC rules. `sdlc-initialize` installs them in the project's `CLAUDE.md`, and `sdlc-migrate` updates them there, keeping the changes the project marked (§ Marking Changes to Framework Files).
 
 ---
 
@@ -34,16 +34,17 @@ CC produces SDLC artifacts across two skills:
 
 ### Three Tiers of Work
 
+Before any tier, an idea the user isn't ready to turn into requirements can go through **Idea Exploration** (`sdlc-idea`), which can save an idea brief to `docs/current_work/ideas/`.
+
 | Tier | When | What Happens |
 |------|------|-------------|
-| **Idea Exploration** (`sdlc-idea`) | The user has a thought or direction but isn't ready to commit to requirements | Idea brief (optional), saved to `docs/current_work/ideas/` |
 | **Full SDLC** (`sdlc-plan` → `sdlc-execute`) | New features, architectural changes, new integrations, new subsystems | Deliverable ID, spec, plan, result doc, chronicle |
 | **SDLC-Lite** (`sdlc-lite-plan` → `sdlc-lite-execute`) | Work complex enough to benefit from a reviewed plan up front, but doesn't need a spec | Deliverable ID (tier: lite), plan file, result doc, agent review, catalog entry |
 | **Direct dispatch** (no skill) | CD is steering in real-time — describing goals, testing results, giving feedback | Agents do the work, CC orchestrates, CD drives iteration |
 
 **Choosing a tier:** If the user isn't sure what they want yet → `sdlc-idea`. If the work benefits from a **plan artifact that survives context clears** → SDLC or SDLC-Lite. If the user is actively steering and iterating in conversation → direct dispatch.
 
-**Before touching any file:** If you identify non-trivial complexity (cross-domain, non-obvious approach, new subsystems), surface the scope and ask CD which tier to use. The user should never be in the position of catching a missed planning gate.
+**Before touching any file:** If, after the rules in § Workflow Rules, the work could still reasonably go to more than one tier (cross-domain, a non-obvious approach, a new subsystem) and CD hasn't already chosen one, surface the scope and ask CD which tier to use. The user should never be in the position of catching a missed planning gate.
 
 ### Estimation
 **Do not estimate in cardinal time.** AI-assisted development compresses implementation so dramatically that calendar-time estimates are misleading. Estimate deliverables on three dimensions instead:
@@ -75,7 +76,7 @@ This takes 10 seconds and prevents scope drift. It's not a plan — it's a one-t
 
 **External review gate — first-class when configured.** Projects that provide an executable `[sdlc-root]/external-review.sh` get a cross-vendor reviewer (Codex or a local LLM) as a standing SDLC participant — deliberation between models is strongest when they come from different families. It participates at planning time (approach deliberation consult in `sdlc-plan` step 3d; ensemble member of the plan review roster in `sdlc-plan` step 5 and `sdlc-lite-plan` step 3) and at execution time (second opinion on the diff after the internal review loop is clean, before commit). Its findings re-enter the same triage; the external model never edits files and never decides. Standard wrapper templates ship at `[sdlc-root]/templates/external-review.sh.template` and `[sdlc-root]/templates/external-review-knowledge.sh.template` — enable one by copying it to `[sdlc-root]/external-review.sh` (or `external-review-knowledge.sh`), making it executable, and adjusting the defaults to the project's egress policy. Sending code to a hosted model is data egress — state where the code goes and never send secrets; prefer a local model for sensitive code. See `[sdlc-root]/process/external-review-gate.md`. A parallel optional wrapper, `[sdlc-root]/external-review-knowledge.sh`, serves as the external judge in the knowledge Promotion Verification Gate (`[sdlc-root]/process/discipline_capture.md` § Promotion Verification Gate) — same egress rules, different output contract. For Codex-backed wrappers, match model and reasoning effort to the task via the `CODEX_MODEL` / `CODEX_REASONING_EFFORT` env vars: look the models up just before each call (`codex debug models`, or OpenAI's model docs) and pass the most capable, or the tier a step names, never a model name from memory or written into a doc; each run names the model it used (see the gate doc § Task-Based Model Selection).
 
-**Dispatch-first, with an economics exception.** The manager rule applies in direct dispatch exactly as it does in plan-based execution. "There's no plan so I'll just do it myself" is not valid. You may self-apply a change only under the Manager Rule's Delegation Economics Exception — delegation would cost more than the change itself (in tokens or main-context growth), the change is small and mechanical, and it needs no new context — and every self-applied change is still reviewed by the relevant domain agent(s) before commit. See `[sdlc-root]/process/manager-rule.md`.
+**Dispatch-first, with an economics exception.** The manager rule applies in direct dispatch exactly as it does in plan-based execution. "There's no plan so I'll just do it myself" is not valid. You may self-apply a change only under the Manager Rule's Delegation Economics Exception — delegation would cost more than the change itself (in tokens or main-context growth), the change is small and mechanical, and it needs at most a few targeted reads beyond what you already hold — and every self-applied change is still reviewed by the relevant domain agent(s) before commit. See `[sdlc-root]/process/manager-rule.md`.
 
 ### When to Escalate to a Plan
 
@@ -150,20 +151,17 @@ Framework files (skills and their references, process docs, upstream knowledge e
 ### External Libraries & Frameworks
 - Before using any external library API, **verify it via Context7** (`mcp__context7__resolve-library-id` → `mcp__context7__query-docs`). Do not rely on training data for API signatures, parameter names, default behaviors, or version-specific features.
 - Check the project's actual dependency version (package.json, lock files, etc.) before querying docs — version matters.
-- If Context7 does not have docs for the library, say so and ask the user for a documentation source.
+- If Context7 has no docs for the library, read the library's official documentation (search for it, then fetch it). If you can't find that either, say so and ask the user for a documentation source.
 
 ### Codebase Knowledge
-- Before making claims about how this codebase works, **read the actual code**. Do not infer file structure, function signatures, or module behavior from naming conventions alone.
-- When modifying code, always read the target file and its immediate dependencies first.
+Read the code before you say how it works or change it (§ Code Verification Rule).
 
 ### External Services & APIs
 - Do not assume endpoint shapes, authentication methods, rate limits, or response formats. Look up documentation via Context7 or web search, or ask the user.
 - If an external API has changed between versions, verify the version in use before giving guidance.
 
 ### When You Don't Know
-- **Say "I don't know" or "Let me verify that."** Do not fabricate an answer.
-- If verification tools are unavailable or inconclusive, explicitly flag the uncertainty: "I wasn't able to verify this — here's my best understanding, but please confirm."
-- Never present unverified information with confidence.
+When you can't verify something, or the check is inconclusive, say so, and mark what you give as your best understanding for the user to confirm.
 
 ### Agent Dispatch Integration
 When dispatching domain agents for phases that involve external library integration, include in the dispatch prompt:
@@ -216,7 +214,7 @@ When a stakeholder's request describes a capability you can't find in the codeba
 
 **Never assert how specific code behaves without reading it first.**
 
-This applies to: flag names, function signatures, sync logic, config values, pipeline flow — anything implementation-specific.
+This applies to: flag names, function signatures, sync logic, config values, pipeline flow — anything implementation-specific. Don't infer file structure, signatures or behavior from names alone. When modifying code, read the target file and its immediate dependencies first.
 
 The correct workflow is:
 

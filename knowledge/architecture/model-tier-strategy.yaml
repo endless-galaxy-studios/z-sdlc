@@ -6,7 +6,7 @@
 #   - r/ClaudeAI community threads on tiered orchestration (2026-07, screenshots)
 #   - Community "fable-chief-agent" skill (tiered delegation doctrine)
 #   - DataCamp "Spec-Driven Development with Claude Code" tutorial
-# Last updated: 2026-07-08
+# Last updated: 2026-12-21
 
 id: model-tier-strategy
 name: "Model & Effort Tier Strategy"
@@ -17,7 +17,7 @@ spec_relevant: false
 project_applicability:
   relevant_when: "Always relevant — governs how the z-sdlc agent system spends model capability and token budget"
   action_if_irrelevant: keep
-last_updated: 2026-07-08
+last_updated: 2026-12-21
 
 # ─────────────────────────────────────────────
 # Relationship to the Manager Rule
@@ -28,7 +28,7 @@ last_updated: 2026-07-08
 # the same community sources: the manager may apply a change directly
 # when delegation would cost more than the change itself — monetarily or
 # in main-context growth — and the change is small, mechanical, and needs
-# no new context. Two things economics never buys: skipping review (every
+# at most a few targeted reads. Two things economics never buys: skipping review (every
 # manager-applied change is domain-agent-reviewed before commit) and
 # absorbing design judgment (complexity always delegates).
 
@@ -48,27 +48,34 @@ rules:
       - resolving disagreement between agents' findings
       - deciding when work is good enough (final acceptance)
 
-      Everything whose result can be verified from evidence delegates to a
-      cheaper tier: finding files, reading large files, summarizing code
-      paths, inspecting logs, running tests, scoped implementation,
-      checklist verification, comparing results against the plan.
+      Whether work is delegated at all is the Manager Rule's call
+      ([sdlc-root]/process/manager-rule.md): a few targeted reads and edits
+      the orchestrator needs for its own decisions, or for a change that
+      passes the Delegation Economics Exception, stay with it. Work that is
+      delegated, and whose result can be verified from evidence, goes to a
+      cheaper tier: wide file searches, reading large files, summarizing
+      code paths, inspecting logs, running tests, scoped implementation,
+      comparing results against the plan.
 
-      The routing test: if the task is mostly searching, reading, editing,
-      testing, or verifying, it belongs to a worker tier. If it involves
-      intent, design, tradeoffs, risk arbitration, or final approval, it
-      belongs at the orchestrator tier.
+      The routing test for a dispatch: if the task is mostly searching,
+      reading, editing, testing, or verifying, it belongs to a worker tier.
+      If it involves intent, design, tradeoffs, risk arbitration, or final
+      approval, it belongs at the orchestrator tier.
     rationale: |
       Top-tier judgment is the scarce resource; labor is not. A top-tier
       model spending its context on file reads and mechanical edits
       produces the same output a mid-tier model would, at several times
       the cost — and pollutes the orchestrator context that the judgment
       work depends on (see token-economics session hygiene). Delegation
-      down-tier is nearly free when the result is evidence-checkable,
-      because the orchestrator verifies the evidence rather than trusting
-      the worker's reasoning.
+      down-tier pays when the piece is sizeable and its result is
+      evidence-checkable, because the orchestrator verifies the evidence
+      rather than trusting the worker's reasoning. It is not free: each
+      dispatch costs the worker's start-up reading and the orchestrator's
+      read of its report, which is why small changes stay with the
+      orchestrator under the Manager Rule's exception.
     checklist:
       - "Before dispatching, can you state whether this task is judgment work or evidence work?"
-      - "Is the orchestrator doing any searching/reading/editing that a worker tier could return as a summary?"
+      - "Is the orchestrator doing wide searching or reading that a worker tier could return as a summary?"
       - "Does delegated work come back with evidence (files changed, tests run, citations) the orchestrator can check?"
     anti_patterns:
       - "Top-tier orchestrator reading dozens of files itself instead of dispatching exploration to a cheap agent"
@@ -162,7 +169,10 @@ rules:
       Pattern: the orchestrator makes the decision, a sonnet-tier worker
       implements, an opus-tier reviewer checks the hard technical parts for
       hidden flaws, and cheap agents verify concrete evidence (tests pass,
-      checklist items hold). For low-risk work, same-tier review is fine.
+      checklist items hold). For low-risk work, same-tier review meets this
+      rule. Separately, the project's standing review-only agents are
+      configured to out-rank its writers (reviewer_invariant below), so a
+      low-risk review usually runs above the writers' tier anyway.
     rationale: |
       A reviewer weaker than the implementer rubber-stamps subtle flaws —
       it lacks the capability to catch what the implementer missed.
@@ -394,7 +404,9 @@ assignment_rules:
       or by EFFORT when model is already maxed. The cross-cutting review-only
       agents default to opus/high. An all-sonnet project with a sonnet
       code-reviewer violates the intent — bump the reviewer to opus (or at
-      minimum higher effort than the writers).
+      minimum higher effort than the writers). This invariant sets how the
+      standing review-only agents are configured; MTS4 sets the per-phase
+      minimum (reviewer tier at or above the implementer's) for high-risk work.
 
   project_baseline:
     rule: >
@@ -420,7 +432,7 @@ assignment_rules:
   survey_2026_07:
     scope: "five projects (28, 16, 22, 14 and 33 agents) — 113 agents installed before the tier strategy existed"
     findings:
-      - "effort unset on 113/113 agents — the lever is defined but applied nowhere. Existing installs need an effort BACKFILL on next migration (recon→low, escalated reviewers/high-risk review→high)."
+      - "effort unset on 113/113 agents — the lever is defined but applied nowhere. Existing installs need an effort backfill (recon→low, escalated reviewers/high-risk review→high). sdlc-migrate doesn't apply it: set it when sdlc-develop-agent next creates or modifies an agent (it reads assignment_rules), or by hand from archetype_table."
       - "code-reviewer is sonnet in 3 of the 5 projects — violates the reviewer_invariant / MTS7 opus default; opus in the other two."
       - "security-review agents inconsistent (infosec-engineer/security-auditor/security-infrastructure-engineer: opus in some, sonnet in others) — G2 wants opus/high for high-risk-domain review."
       - "deep-debugging split: opus in two projects, sonnet in two others — M2 wants opus for hard-reasoning debug."
@@ -430,8 +442,8 @@ assignment_rules:
     consequence: >
       No new tier LADDER was needed — the survey validated MTS1–MTS7. It added
       three things: the reviewer_invariant (both-axes framing), the
-      project_baseline pattern, and the finding that effort backfill is a
-      migration action for pre-existing installs. A future sdlc-audit
+      project_baseline pattern, and the finding that pre-existing installs
+      need an effort backfill (done per agent, not by migration). A future sdlc-audit
       dimension could flag agents whose model/effort violate these rules.
 
 # ─────────────────────────────────────────────

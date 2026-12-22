@@ -16,7 +16,7 @@ The manager may apply a change directly when delegation would cost more than the
 
 1. **Small and bounded** — a few edit sites; no new abstractions (components, hooks, stores, routes, types, events); no cross-domain coordination
 2. **No design judgment** — mechanical, or follows an established pattern the manager can cite. Competing approaches or tradeoffs disqualify.
-3. **Context-neutral** — the manager can decide HOW from context already in the window. If deciding requires paging in surrounding code, dispatch — acquiring context in order to self-implement is exactly the cost this exception exists to avoid, and "I'll read the files first, then it's cheaper to do it myself" is the loophole that swallows the rule.
+3. **Little new context** — the manager can decide HOW from what is already in the window plus at most a few targeted reads. Work that needs wider reading, or the domain knowledge an agent loads from its knowledge files, goes to that agent, which does the reading once, in its own context.
 4. **Reviewed** — the change enters the same review loop as agent work before commit (see Mandatory Review below)
 
 Trivial fixes always qualify: a typo in a string, a missing import, an unused variable, an obvious type annotation, a missing `key` prop.
@@ -26,7 +26,7 @@ Trivial fixes always qualify: a typo in a string, a missing import, an unused va
 - Architectural and product decisions stay with agents and CD
 - High-risk domains (auth, payments, permissions, migrations, concurrency — per the infrastructure domains in `[sdlc-root]/process/agent-selection.yaml`) allow only trivial-class manager fixes, and their review uses the risk-escalated tier from `[sdlc-root]/knowledge/architecture/model-tier-strategy.yaml` (MTS4)
 
-When the conditions are debatable, dispatch — the default is delegation.
+When only the size is debatable, the change is yours to make (and have reviewed) if it takes a few edits and at most a few targeted reads; past that, dispatch. Doubt about any other condition, or about whether a boundary above applies, means dispatch.
 
 ## Mandatory Review of Manager-Applied Changes
 
@@ -34,7 +34,7 @@ When the conditions are debatable, dispatch — the default is delegation.
 
 ## No Complexity Exception
 
-**Complexity is not a valid reason to self-implement.** The economics exception covers small mechanical work only. "I'll implement this directly to avoid context gaps" or "dispatching agents would lose the patterns I've read" reverses the logic entirely. Complexity increases the need for worker domain agents — it does not reduce it. When you have gathered context from reading files, your role is to pass that context to the worker domain agent in the dispatch prompt, not to implement the work yourself.
+**Complexity is not a valid reason to self-implement.** The economics exception covers small mechanical work only. "I'll implement this directly to avoid context gaps" or "dispatching agents would lose the patterns I've read" reverses the logic entirely. Complexity increases the need for worker domain agents — it does not reduce it. When you have gathered context for work beyond the exception's bounds, your role is to pass that context to the worker domain agent in the dispatch prompt, not to implement the work yourself.
 
 ## Failed Agent Dispatch
 
@@ -43,7 +43,7 @@ When the conditions are debatable, dispatch — the default is delegation.
 ## No Exceptions for Scope or Completeness
 
 - **Parallel agents produced a file conflict** (one agent's write overwrote another's): re-dispatch the overwritten agent with the current file state and instructions to re-apply its changes. Reconciling two agents' intents is judgment work — the economics exception does not apply to merges.
-- **An agent's work is mostly complete but has gaps or loose ends**: apply the economics test to the gap itself. A genuinely small, mechanical gap (a missed rename, an unexported symbol) may be closed directly with review. A gap requiring design judgment or new context gets re-dispatched — finishing a meaningful fraction of the agent's work yourself is the same violation as doing all of it yourself.
+- **An agent's work is mostly complete but has gaps or loose ends**: apply the economics test to the gap itself. A genuinely small, mechanical gap (a missed rename, an unexported symbol) may be closed directly with review. A gap requiring design judgment, or more than a few targeted reads, gets re-dispatched — finishing a meaningful fraction of the agent's work yourself is the same violation as doing all of it yourself.
 
 ## No Revert Without Authorization
 
@@ -109,7 +109,7 @@ The boundary is: if it requires domain judgment about code, architecture, or imp
 
 The Manager Rule remains in effect for the **entire session** after any skill activates it. If the user requests additional changes after the primary work is committed:
 
-- **Single-file, same domain:** Apply the Delegation Economics Exception test. If the change qualifies (small, no design judgment, no new context needed), self-apply and route it through review; otherwise dispatch the relevant domain agent.
+- **Single-file, same domain:** Apply the Delegation Economics Exception test. If the change qualifies (small, no design judgment, at most a few targeted reads), self-apply and route it through review; otherwise dispatch the relevant domain agent.
 - **Multi-file or cross-domain:** Offer to invoke the appropriate planning skill for the new scope.
 - **Crossing a domain boundary** (e.g., frontend work + backend services in the same request): Identify the domain split explicitly and dispatch separate agents — one per domain.
 

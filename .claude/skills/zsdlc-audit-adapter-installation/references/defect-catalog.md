@@ -90,7 +90,7 @@ The `[X]` capture stopped at arbitrary position `(e` and leaked the rest as orph
 
 **Grep:** `\*\*(Uses|Depends on|Updates|Feeds into|Complements|Downstream):\*\*.*memory_(search|store)`, then read each hit.
 
-**What counts:** in a Neuroloom-backed project, the adapter's transforms of Integration lines are authoritative (CD, 2026-10-29; see `exempt-file-list.md` § Adapter-owned). A clean `memory_search(...)` on a `**Uses:**` line is **neither**. Only corrupted output is a defect: double-paren, orphan debris, a malformed call, or a greedy swallow (§1.1–1.4) on an Integration line.
+**What counts:** in a memory-graph-backed project, the adapter's transforms of Integration lines are authoritative (CD, 2026-10-29; see `exempt-file-list.md` § Adapter-owned). A clean `memory_search(...)` on a `**Uses:**` line is **neither**. Only corrupted output is a defect: double-paren, orphan debris, a malformed call, or a greedy swallow (§1.1–1.4) on an Integration line.
 
 **Example of the defect:** `**Uses:** [sdlc-root]/knowledge/agent-context-map.yaml (for wiring)` turned into nonsense with a double paren.
 
@@ -145,7 +145,7 @@ Pass 2 of the plugin transformer (added in 0.4.0) translates file-mode concept t
 - `Knowledge YAML files` / `YAML knowledge files` / `Knowledge YAMLs` → `memory entries tagged sdlc:knowledge`
 - `agent-context-map` (bare, used as live thing) → `the memory graph's agent index`
 
-**The bug class:** the rules exist but Pass 2 didn't fire on the affected files. When Pass 2 doesn't run (e.g., `migrate-6f4217` emitted zero `concept_terminology_applied` events), upstream's file-mode prose overwrites the project's pre-migration Neuroloom-aware prose in any section that lacked an MCP signal marker for section-level preservation.
+**The bug class:** the rules exist but Pass 2 didn't fire on the affected files. When Pass 2 doesn't run (e.g., `migrate-6f4217` emitted zero `concept_terminology_applied` events), upstream's file-mode prose overwrites the project's pre-migration memory-graph-aware prose in any section that lacked an MCP signal marker for section-level preservation.
 
 **Exemplar from `migrate-6f4217`:** the target's `process/deliverable_lifecycle.md:76` had pre-migration `- Testing knowledge memory entries updated`. Migration overwrote with upstream's `- Testing knowledge files updated`. The rule `knowledge files` → `knowledge memory entries` exists in the plugin's Pass 2 table but didn't fire — Pass 2 was never invoked on the file. The user found this manually after the audit failed to surface it. ~37 sibling hits across the target at the time of detection, mix of regressions and upstream-inherited references.
 
@@ -161,7 +161,7 @@ grep -rnE '\bknowledge files\b|\bdiscipline files\b|\bparking lot entr|\bknowled
 - `sdlc-develop-skill` Integration `**Uses:**` line listing knowledge files as a dependency — legitimate (Integration sections are exempt)
 - Project `agent-memory/` content (filtered out by the grep already)
 
-Distinguishing signal: **if the sentence describes a Neuroloom-mode operation and the term refers to the live knowledge layer, it's residue (defect)**. If the sentence describes a YAML-file-based mechanism specifically (a configuration file's structure, an upstream file format), retention is legitimate.
+Distinguishing signal: **if the sentence describes a memory-graph-mode operation and the term refers to the live knowledge layer, it's residue (defect)**. If the sentence describes a YAML-file-based mechanism specifically (a configuration file's structure, an upstream file format), retention is legitimate.
 
 **Co-occurrence with telemetry gap:** if §2 of the audit (transaction log verification) found zero `concept_terminology_applied` events, expect Scan 3b to surface many hits across many files — Pass 2 didn't run at all. Conversely, if Pass 2 events exist but Scan 3b still has hits, the bug is rule-coverage (Pattern Mapping gap) or context-guard miscalibration.
 
@@ -193,7 +193,7 @@ z-sdlc framework content names canonical agents in dispatch maps, message envelo
 
 These files must be copied verbatim from z-sdlc source — zero transformation. A transformation-shaped hunk in any of these files is a defect.
 
-**Exempt files (Neuroloom):**
+**Exempt files (memory-graph adapter):**
 - `process/sdlc_changelog.md` — historical record
 - `process/changelog-archive/*.md` — historical record (the project's archived entries)
 - `agents/sdlc-compliance-auditor.md` — auditor's validation criteria
@@ -202,7 +202,7 @@ These files must be copied verbatim from z-sdlc source — zero transformation. 
 
 **Detection:** diff each exempt file against z-sdlc source. Any hunk = defect. Exception: `agents/sdlc-compliance-auditor.md` has a documented adapter customization around methodology path reference (see specific rules in `classification-framework.md`).
 
-`process/knowledge-routing.md` and `agents/sdlc-reviewer.md` were on this list until 2026-10-29. In a Neuroloom-backed project they are now adapter-owned (`exempt-file-list.md` § Adapter-owned). The `migrate-f01a70` finding that the reviewer's checklist was transformed into Neuroloom forms would be **neither** today.
+`process/knowledge-routing.md` and `agents/sdlc-reviewer.md` were on this list until 2026-10-29. in a memory-graph-backed project they are now adapter-owned (`exempt-file-list.md` § Adapter-owned). The `migrate-f01a70` finding that the reviewer's checklist was transformed into the adapter's forms would be **neither** today.
 
 **Fix location:** plugin. Hard-gate enforcement (post-0.3.6) prevents this by routing exempt files through a verbatim-copy path with zero rule evaluation.
 

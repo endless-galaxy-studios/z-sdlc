@@ -31,12 +31,12 @@ entries:
       - nDCG@K (Normalized Discounted Cumulative Gain): "Are the best results ranked highest?"
         Gives more credit for relevant results appearing earlier. Use when ranking order
         matters and you have graded relevance (not just binary relevant/not).
-      Default recommendation: Recall@10 as primary metric (matches Neuroloom's use case
+      Default recommendation: Recall@10 as primary metric (matches a memory graph's use case
       of finding all related memories), MRR as secondary (speed to first relevant result).
     rationale: |
       Different metrics optimize for different user experiences. A memory search that
       misses 40% of relevant items (low recall) but ranks what it finds well (high nDCG)
-      is worse for Neuroloom than one that finds everything but in suboptimal order.
+      is worse for a memory graph than one that finds everything but in suboptimal order.
       Choosing the wrong metric means optimizing for the wrong thing.
     checklist:
       - "Is there a primary retrieval metric defined for the search pipeline?"

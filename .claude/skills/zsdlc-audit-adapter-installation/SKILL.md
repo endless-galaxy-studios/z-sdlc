@@ -1,14 +1,14 @@
 ---
 name: zsdlc-audit-adapter-installation
 description: >
-  Audit a z-sdlc adapter-produced installation (currently Neuroloom) against z-sdlc source
+  Audit a z-sdlc adapter-produced installation (currently the memory-graph adapter) against z-sdlc source
   to detect and categorize deviations. Verifies (a) the installation functions — MCP integration
   healthy, transaction log complete, no botched transformations — and (b) content doesn't deviate
   from z-sdlc except where the adapter's phrasing contract explicitly permits. Produces a
   classified report: which defects need fixing in z-sdlc upstream, which need fixing in the
   plugin, which need both, which are correct as-is.
-  Triggers on "audit the adapter installation", "audit the neuroloom install",
-  "check the plugin transformations", "verify the migration output", "audit a neuroloom migration",
+  Triggers on "audit the adapter installation", "audit the adapter install",
+  "check the plugin transformations", "verify the migration output", "audit an adapter migration",
   "check adapter compliance", "did the migration deviate", "post-migration audit",
   "did the plugin handle this correctly". Use AFTER a user reports a migration completed or
   reports unexpected post-migration state in a target project — the skill runs from z-sdlc
@@ -21,11 +21,11 @@ description: >
 
 # Audit Adapter Installation
 
-This skill runs from the z-sdlc source repo and audits an adapter-produced installation (e.g., a Neuroloom-adapted project) for deviations from what z-sdlc intended. It complements — does not replace — the adapter plugin's own internal gates.
+This skill runs from the z-sdlc source repo and audits an adapter-produced installation (e.g., a project the memory-graph adapter installed) for deviations from what z-sdlc intended. It complements — does not replace — the adapter plugin's own internal gates.
 
 ## Why this exists
 
-An adapter plugin (like `neuroloom-sdlc-plugin`) ships its own `/sdlc-initialize` and `/sdlc-migrate` skills that transform z-sdlc content into adapter-native form (for Neuroloom: MCP calls via `memory_search` / `memory_store`). The plugin runs its own internal gates (§4.2.0 preservation, §4.2-gate MCP retention audit, post-operation audit). Those gates run inside the plugin's own skill, without the ability to diff against z-sdlc source.
+An adapter plugin ships its own `/sdlc-initialize` and `/sdlc-migrate` skills that transform z-sdlc content into adapter-native form (for the memory-graph adapter: MCP calls via `memory_search` / `memory_store`). The plugin runs its own internal gates (§4.2.0 preservation, §4.2-gate MCP retention audit, post-operation audit). Those gates run inside the plugin's own skill, without the ability to diff against z-sdlc source.
 
 This skill is the **outside** check. It runs from z-sdlc with full diff access to source and asks three questions:
 
@@ -42,7 +42,7 @@ The output is a structured report designed to feed directly into fix planning �
 ```
 
 - `<target-path>` — absolute or `~`-relative path to the target project (e.g., `~/Projects/my-app`)
-- `[adapter-name]` — optional; defaults to `neuroloom`. Currently the only supported adapter; future adapters register their own exempt lists and Pattern Mapping sources here.
+- `[adapter-name]` — optional; defaults to the adapter `CLAUDE.local.md` names (§ Adapter plugin), currently the only supported one; future adapters register their own exempt lists and Pattern Mapping sources here.
 
 If the user invokes the skill without specifying a target, ask which project to audit. Don't guess.
 
@@ -52,11 +52,11 @@ If the user invokes the skill without specifying a target, ask which project to 
 
 Read `<target-path>/.sdlc-manifest.json`:
 - `source_version` — the z-sdlc version the target is at. If this doesn't match current z-sdlc's version, the audit may surface "deviations" that are just version drift. Surface this up front so findings are interpreted in context.
-- `neuroloom_backend` — confirms the adapter identity. If not present, this is a bare z-sdlc install and this skill is the wrong tool; redirect to the target project's own `sdlc-audit` skill, run in that project.
+- the manifest's `adapter` block, or in an older install the backend key `CLAUDE.local.md` names — confirms the adapter identity. If not present, this is a bare z-sdlc install and this skill is the wrong tool; redirect to the target project's own `sdlc-audit` skill, run in that project.
 - `last_migration` or `install_date` — timestamp of the last adapter operation
 
 Check the plugin repo for its version:
-- Look for `~/Projects/neuroloom/neuroloom-sdlc-plugin/.claude-plugin/plugin.json` (default local path)
+- Look for `.claude-plugin/plugin.json` under the adapter's local checkout (the path `CLAUDE.local.md` gives), else under the plugin's `installPath` from `claude plugin list --json`
 - If the user specified a different plugin path, use that
 - Record `plugin_version`
 
@@ -64,7 +64,7 @@ These context facts frame the report — a v1.1.1 installation audited against c
 
 ### Step 2: Functional health check
 
-**2a. MCP integration health.** Count `memory_search(` + `memory_store(` occurrences across `<target-path>/ops/sdlc/` and `<target-path>/.claude/agents/` and `<target-path>/.claude/skills/`. This gives a floor number — healthy Neuroloom installations have dozens of MCP calls (recent runs against the target: 60–120). Zero or very-low counts indicate the adapter didn't transform, or transformation was reverted.
+**2a. MCP integration health.** Count `memory_search(` + `memory_store(` occurrences across `<target-path>/ops/sdlc/` and `<target-path>/.claude/agents/` and `<target-path>/.claude/skills/`. This gives a floor number — healthy memory-graph installations have dozens of MCP calls (recent runs against the target: 60–120). Zero or very-low counts indicate the adapter didn't transform, or transformation was reverted.
 
 **2b. Known-defect output scan.** Grep for each pattern in `references/defect-catalog.md` — these are exact strings that a correct installation should never contain. Each hit is itself a finding, not just a signal. See `references/defect-catalog.md` for the full list; at minimum scan for:
 - Double-paren splices (`((discipline memories`, `((memory graph`, `((the agent knowledge graph`)
@@ -93,7 +93,7 @@ grep -rn '\[sdlc-root\]/\(knowledge\|disciplines\)/' <target-path>/.claude/ <tar
 
 **Scan 3b — bare concept-terminology residue (Pass 2 phrasing-contract miss):**
 
-Pass 2 in plugin 0.4.0+ translates file-mode vocabulary to memory-graph vocabulary even when no `[sdlc-root]/` path is present. Phrases like `knowledge files`, `discipline files`, `parking lot entries`, `knowledge stores` (plural), `YAML files` (in knowledge context) all describe the knowledge layer using its file-based shape — they must be transformed in Neuroloom installations even though Scan 3a misses them entirely.
+Pass 2 in plugin 0.4.0+ translates file-mode vocabulary to memory-graph vocabulary even when no `[sdlc-root]/` path is present. Phrases like `knowledge files`, `discipline files`, `parking lot entries`, `knowledge stores` (plural), `YAML files` (in knowledge context) all describe the knowledge layer using its file-based shape — they must be transformed in memory-graph installations even though Scan 3a misses them entirely.
 
 ```bash
 grep -rinE '\bknowledge files?\b|\bdiscipline files?\b|\bparking[- ]lot entr|\bknowledge stores?\b|\bknowledge-store entr|\bdiscipline parking lots?\b|\bknowledge YAMLs?\b|\bYAML knowledge files?\b|\bagent-context-map\b|\bknowledge area\b|\bsuggested knowledge area\b' <target-path>/.claude/ <target-path>/ops/sdlc/ 2>/dev/null \
@@ -103,7 +103,7 @@ grep -rinE '\bknowledge files?\b|\bdiscipline files?\b|\bparking[- ]lot entr|\bk
 The `agent-memory/` filter excludes project-authored agent-MEMORY.md content (project-specific, not framework-derived).
 
 **For each hit (3a OR 3b), read context and classify per `references/classification-framework.md`:**
-- **Correctly exempt** — Integration section, fenced code block, audit-description prose that the contract allows, project-specific agent memory, or content where "knowledge files" / "YAML files" legitimately refers to the file mechanism (e.g., the discussion of YAML format in `sdlc-ingest`'s "Existing knowledge" line). Distinguishing signal: if the sentence describes Neuroloom-mode operation, the term is residue (defect); if it describes a YAML-file-based mechanism specifically (like agent-context-map's structure), it can be legitimately retained
+- **Correctly exempt** — Integration section, fenced code block, audit-description prose that the contract allows, project-specific agent memory, or content where "knowledge files" / "YAML files" legitimately refers to the file mechanism (e.g., the discussion of YAML format in `sdlc-ingest`'s "Existing knowledge" line). Distinguishing signal: if the sentence describes memory-graph-mode operation, the term is residue (defect); if it describes a YAML-file-based mechanism specifically (like agent-context-map's structure), it can be legitimately retained
 - **Pattern gap** — No rule in plugin Pattern Mapping / Pass 2 covers this phrasing (plugin add needed)
 - **Match failure** — Rule exists but didn't fire (plugin matcher bug; usually paired with telemetry gap if Pass 2 didn't emit `concept_terminology_applied`)
 - **Preservation boundary** — Section was preserved verbatim and contained the leak (plugin needs to re-transform inside preserved sections, or the user needs to normalize)
@@ -151,7 +151,7 @@ Install-path mapping:
 - `z-sdlc/agents/X.md` → `target/.claude/agents/X.md`
 - `z-sdlc/process/X.md` → `target/ops/sdlc/process/X.md`
 - `z-sdlc/templates/X.md` → `target/ops/sdlc/templates/X.md`
-- `z-sdlc/disciplines/X.md` → `target/ops/sdlc/disciplines/X.md` (Neuroloom: only a discipline it kept on disk; one it took into the memory graph has no copy, and no `installed_files` entry)
+- `z-sdlc/disciplines/X.md` → `target/ops/sdlc/disciplines/X.md` (memory-graph adapter: only a discipline it kept on disk; one it took into the memory graph has no copy, and no `installed_files` entry)
 
 For each differing hunk, classify using `references/classification-framework.md`. Record one row per file in the output table. A file can have multiple findings of different verdicts — list each separately.
 
@@ -228,7 +228,7 @@ Use this template:
 ### z-sdlc upstream
 <numbered list of specific edits with file paths>
 
-### neuroloom-sdlc-plugin
+### adapter plugin
 <numbered list of specific rule additions or transformer guard additions>
 
 ### target project cleanup (if any)
@@ -239,7 +239,7 @@ Use this template:
 
 After presenting the report, ask the user: "Which fixes should I apply now?" with three options:
 - Apply upstream fixes (z-sdlc)
-- Apply plugin fixes (neuroloom-sdlc-plugin)
+- Apply plugin fixes (the adapter plugin)
 - Both — apply in parallel
 
 Skip this question if the user has already signalled they just want the report (e.g., they said "just audit" or "don't fix anything").
@@ -262,6 +262,6 @@ For the target project itself: **never** offer to cleanup target files manually 
 
 - **Complements:** the plugin's internal §4.2-gate / post-operation-audit — this skill runs from z-sdlc source with outside-the-run diff capability. Both are required; neither replaces the other.
 - **Uses:** `references/defect-catalog.md` (known-defect patterns), `references/classification-framework.md` (verdict criteria), `references/exempt-file-list.md` (which files should be untransformed), `references/transaction-log-schema.md` (expected events)
-- **Feeds into:** `z-sdlc/process/sdlc_changelog.md` (for upstream fixes), `neuroloom-sdlc-plugin/skills/sdlc-migrate/SKILL.md` (for Pattern Mapping and transformer guard additions)
+- **Feeds into:** `z-sdlc/process/sdlc_changelog.md` (for upstream fixes), the adapter plugin's `skills/sdlc-migrate/SKILL.md` (for Pattern Mapping and transformer guard additions)
 - **Does NOT replace:** `zsdlc-audit` (which audits z-sdlc source itself, not adapter installations). If the user asks to audit z-sdlc source, redirect to `zsdlc-audit`.
 - **Downstream:** once fixes land upstream + in the plugin, the canonical verification is to re-run `/sdlc-migrate` in the target against the fixed plugin and re-run this skill to confirm the findings cleared.

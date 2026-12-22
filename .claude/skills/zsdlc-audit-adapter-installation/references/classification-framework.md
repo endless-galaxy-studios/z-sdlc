@@ -7,7 +7,7 @@ For each differing hunk between target installation and z-sdlc source, assign on
 | Verdict | Meaning | Fix destination |
 |---|---|---|
 | **upstream** | z-sdlc source has a bug the adapter-installed version corrected, OR z-sdlc source uses non-canonical phrasing | z-sdlc source (this repo) — edit the source file, add changelog entry |
-| **plugin** | Adapter transformation is wrong (bug, gap, or exemption violation) | `~/Projects/neuroloom/neuroloom-sdlc-plugin/` — edit Pattern Mapping, add guard, or fix transformer rule |
+| **plugin** | Adapter transformation is wrong (bug, gap, or exemption violation) | the adapter plugin's checkout (`CLAUDE.local.md` gives the path) — edit Pattern Mapping, add guard, or fix transformer rule |
 | **both** | A single finding requires coordinated fixes in both repos | Both |
 | **neither** | Correct as-is: legitimate transformation, legitimate customization, or no-op | No action |
 
@@ -29,7 +29,7 @@ If yes → **neither** (project-specific customization preserved by design). Don
 
 Signal: the section contains `memory_search(query="<domain-specific>", tags=[...])` with query terms that reference project-specific domain vocabulary not found in the plugin's Pattern Mapping output.
 
-Example — a domain-specific query like `memory_search(query="Tailwind v4 migration patterns color tokens", tags=[...])` is clearly project-authored. A generic query like `memory_search(query="agent communication protocol structured progress handoff format", tags=[...])` matches what the plugin's Pattern Mapping emits and would also appear in any Neuroloom installation.
+Example — a domain-specific query like `memory_search(query="Tailwind v4 migration patterns color tokens", tags=[...])` is clearly project-authored. A generic query like `memory_search(query="agent communication protocol structured progress handoff format", tags=[...])` matches what the plugin's Pattern Mapping emits and would also appear in any memory-graph installation.
 
 If the hunk is inside a project-authored MCP section preserved by the plugin's §4.2.0 gate → **neither**.
 
@@ -103,7 +103,7 @@ To calibrate your intuition, these are real findings from the 2026-04-22 audit:
 | `AGENT_TEMPLATE.md:68` shows `memory_search(query="[agent-name] domain-specific patterns anti-patterns guidance", tags=[...])` where source has `consult [sdlc-root]/knowledge/agent-context-map.yaml` | Step 10 — clean canonical transformation | **neither** |
 | `AGENT_TEMPLATE.md:133` shows `Read memory_store with tags [...]` | Step 4 — malformed API verb | **plugin** |
 | `AGENT_TEMPLATE.md:134` shows untransformed `knowledge stores (\`[sdlc-root]/knowledge/\`)` | Step 5 — Pattern Mapping rule exists but didn't fire mid-sentence | **plugin** |
-| `sdlc-reviewer.md:82-86` shows forbidden-phrases checklist transformed into Neuroloom forms | Step 3 — exempt-file violation at the time. Since 2026-10-29 the file is adapter-owned (`exempt-file-list.md` § Adapter-owned), so a clean transform is **neither** | **plugin** then, **neither** now |
+| `sdlc-reviewer.md:82-86` shows forbidden-phrases checklist transformed into the adapter's forms | Step 3 — exempt-file violation at the time. Since 2026-10-29 the file is adapter-owned (`exempt-file-list.md` § Adapter-owned), so a clean transform is **neither** | **plugin** then, **neither** now |
 | `sdlc-compliance-auditor.md:13` shows `.claude/skills/sdlc-audit/references/compliance-methodology.md` where source has `[sdlc-root]/knowledge/compliance-methodology.md` | Step 7 — source path is broken, the target corrected it | **upstream** |
 | `sdlc-plan.md:240-254` shows 3-step stub where source has 5-step "Library verification (MANDATORY)" procedure | Step 6 — structural content loss | **plugin** |
 | `sdlc-execute.md:257` shows `Discipline parking lot entries ((discipline memories, tagged sdlc:discipline:*) *.md\`)` | Step 4 — double-paren corruption | **plugin** |

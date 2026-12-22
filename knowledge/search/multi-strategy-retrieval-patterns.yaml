@@ -180,7 +180,7 @@ entries:
       When the memory corpus has typed relationships between memories (REFERENCES,
       CAUSED_BY, CONTRADICTS, etc.). Essential for relational queries and multi-hop
       reasoning. The more explicit edges exist in the corpus, the larger the recall
-      lift from graph traversal. In Neuroloom, this directly addresses the
+      lift from graph traversal. In a memory graph, this directly addresses the
       multi-session synthesis weakness in LongMemEval.
     when_not_to_use: |
       Corpora with sparse graph structure (few typed edges) — graph traversal
@@ -427,7 +427,7 @@ entries:
       - "Not capping per-source neighbor expansion — high-degree nodes (e.g., a concept mentioned in 500 memories) will fan out to the entire corpus in one hop"
     when_to_use: |
       Memory systems where causal and temporal relationships are explicitly tracked
-      as typed edges. Directly applicable to Neuroloom's CAUSED_BY, REFERENCES,
+      as typed edges. Directly applicable to a memory graph's CAUSED_BY, REFERENCES,
       and SUPERSEDES edges for multi-hop temporal queries.
     when_not_to_use: |
       Flat memory systems without typed relationships. Corpora where causal edges
@@ -470,9 +470,8 @@ entries:
       - "Averaging RRF and cross-encoder scores as the final signal — combines incommensurable signals from different pipeline stages"
     when_to_use: |
       Any two-stage pipeline where RRF (or any rank-based fusion) precedes a
-      quality-scoring step like cross-encoder reranking. This rule applies to the
-      Neuroloom D43 pipeline and any subsequent pipeline that retains the
-      retrieve-then-rerank structure.
+      quality-scoring step like cross-encoder reranking. This rule applies to every
+      pipeline that keeps the retrieve-then-rerank structure.
     when_not_to_use: |
       Single-stage pipelines with no reranking — RRF is the final signal in that
       case and should not be discarded.
@@ -520,7 +519,7 @@ entries:
     when_to_use: |
       Any memory system that has both raw memories and synthesized/consolidated
       observations, where observations are created by aggregating source memories.
-      Directly applicable to Neuroloom if/when multi-session synthesis and
+      Directly applicable to a memory graph if/when multi-session synthesis and
       observation consolidation are implemented.
     when_not_to_use: |
       Flat memory systems without consolidation — no distinction between raw

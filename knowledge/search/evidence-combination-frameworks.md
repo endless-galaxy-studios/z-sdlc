@@ -2,7 +2,7 @@
 
 Formal mathematical foundations for combining evidence from multiple sources into confidence scores. These frameworks exist because ad-hoc weighted sums fail on conflicting evidence, path-dependent accumulation, and edge cases where "more data ≠ more confidence."
 
-**Primary use case:** Confidence evolution for synthesized observations in Neuroloom's dreaming pipeline. Also applicable to any scoring formula that combines evidence from multiple graph signals.
+**Primary use case:** Confidence evolution for synthesized observations in a memory graph's background synthesis pipeline. Also applicable to any scoring formula that combines evidence from multiple graph signals.
 
 ---
 
@@ -54,7 +54,7 @@ m_combined(A) = (1/K) × Σ m1(B)×m2(C)  for all B∩C=A
 K = 1 - Σ m1(B)×m2(C)  for all B∩C=∅  (normalization factor for conflict)
 ```
 
-### Mapping to Neuroloom
+### Mapping to a memory graph
 - Each graph edge → one evidence source
 - Supporting edges (SIMILAR_TO, REFERENCES, VALIDATES): high m({true}), low m({false})
 - Contradicting edges (CONTRADICTS, SUPERSEDES): high m({false}), low m({true})
@@ -110,7 +110,7 @@ The log-likelihood ratio for each edge type:
 - Contradicting edge: negative (magnitude scaled by edge confidence)
 - Neutral edge: zero (no update)
 
-### Mapping to Neuroloom
+### Mapping to a memory graph
 - Prior: LLM-assigned confidence at synthesis time (e.g., 0.6)
 - Each nightly dreaming cycle processes new/changed edges
 - Log-likelihood ratios per edge type can be calibrated empirically
@@ -149,7 +149,7 @@ where:
   evidence_saturation = tanh(evidence_count × scale)  # [0, 1), diminishing returns
 ```
 
-### Mapping to Neuroloom
+### Mapping to a memory graph
 - Supporting edges: SIMILAR_TO, REFERENCES, VALIDATES, EXEMPLIFIES → signal
 - Contradicting edges: CONTRADICTS, SUPERSEDES → noise
 - Neutral edges: CAUSED_BY, LEADS_TO, RELATED_TO → contribute to density_factor but not SNR
@@ -181,7 +181,7 @@ where:
 | **Path-independent** | Yes (combination is commutative) | Yes (multiplication is commutative) | Yes (sum is commutative) |
 | **Evidence quality weighting** | Via mass function reliability | Via likelihood ratio magnitude | Via edge confidence × PageRank |
 
-### Recommendation for Neuroloom
+### Recommendation for a memory graph
 Start with **SNR** for the initial confidence evolution implementation — it's the simplest, most interpretable, and directly maps to our edge type polarity. The polarity-aware formula from the architecture discussion is essentially a weighted SNR with density and saturation factors.
 
 If we later need to represent uncertainty (e.g., "we have confidence 0.7 but the evidence is thin" vs "we have confidence 0.7 with overwhelming evidence"), upgrade to **Bayesian** or **Dempster-Shafer**. The SNR formula can be viewed as a special case of Bayesian with a flat prior, so the upgrade path is smooth.

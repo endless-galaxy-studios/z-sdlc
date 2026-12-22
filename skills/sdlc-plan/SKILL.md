@@ -43,7 +43,7 @@ Follow the state machine in `[sdlc-root]/process/deliverable_lifecycle.md`. When
 **You are the manager — you orchestrate, you do not implement.** The canonical rule is in `[sdlc-root]/process/manager-rule.md`. The critical constraints:
 
 - **Default: dispatch domain agents** for all code, specs, plans, and domain content. You never write these yourself.
-- **Delegation economics exception:** you may self-apply a change when delegation would cost more than the change itself (in tokens or main-context growth) AND the change is small and bounded, requires no design judgment, and needs no new context beyond what you already hold. Every self-applied change still goes through domain agent review — self-applied is never self-approved.
+- **Delegation economics exception:** you may self-apply a change when delegation would cost more than the change itself (in tokens or main-context growth) AND the change is small and bounded, requires no design judgment, and needs at most a few targeted reads beyond what you already hold. Every self-applied change still goes through domain agent review — self-applied is never self-approved.
 - **Failed dispatch:** if an agent returns without applying its work, re-dispatch with a revised prompt; only a remaining gap that passes the economics test may be closed directly (with review).
 - **No semantic revert:** fixing a bug by removing the feature is not a fix — preserve the user's requested behavior.
 - **Session scope:** this rule stays active for the entire session. There is no post-commit wind-down mode.
@@ -394,16 +394,16 @@ The primary domain agent writes the core spec. Other relevant agents contribute 
 
 **Research integration:** If the spec requires research into external services, APIs, competitors, or technologies — use WebSearch for web research grounded in project context (CLAUDE.md). Incorporate findings into the spec's Design section.
 
-**Library verification (MANDATORY when external libraries are involved):** You MUST verify API capabilities via Context7 BEFORE dispatching the spec-writing agent.
+**Library verification (when external libraries are involved):** Verify the APIs the spec relies on (Context7 first, the official docs where it falls short) before dispatching the spec-writing agent, so the spec is written against the installed version's real API.
 
-1. **Resolve library ID:** `mcp__context7__resolve-library-id` for each external library
-2. **Query docs:** `mcp__context7__query-docs` — hooks, APIs, props, usage patterns
-3. **Fallback if Context7 fails:** If the library ID doesn't resolve or docs are too sparse, fall back to WebSearch (find official docs) → WebFetch (read them). Context7 is the preferred path, not the only path — the requirement is *verified API details*, not *verified via a specific tool*.
-4. **Check installed version:** Read `package.json` / lock files
+1. **Check installed version first:** Read `package.json` / lock files, so the docs you read match it
+2. **Resolve library ID:** `mcp__context7__resolve-library-id` for each external library
+3. **Query docs:** `mcp__context7__query-docs` — hooks, APIs, props, usage patterns
+4. **Fallback if Context7 fails:** If the library ID doesn't resolve or docs are too sparse, fall back to WebSearch (find official docs) → WebFetch (read them). Context7 is the preferred path, not the only path — the requirement is *verified API details*, not *verified via a specific tool*.
 5. **Extract concrete details:** Hook names, signatures, required props, patterns
 6. **Pass to writing agent:** Include verified API details in dispatch prompt
 
-**Infrastructure verification (MANDATORY when the spec involves deployment, hosting, or cost claims):** You MUST check the project's existing infrastructure BEFORE dispatching the spec-writing agent.
+**Infrastructure verification (when the spec involves deployment, hosting, or cost claims):** Check the project's existing infrastructure before dispatching the spec-writing agent.
 
 1. **Check existing services:** Read project config, deployment files, or ask the user what's already running and on which platform
 2. **Determine cost basis:** Is this incremental (adding to an existing plan/platform) or greenfield (new account/platform)?

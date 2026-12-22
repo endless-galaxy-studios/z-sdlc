@@ -58,7 +58,7 @@ tail -n 100 .sdlc-transaction-log | jq 'select(.run_id | startswith("migrate-"))
 
 Before starting, verify this is a migration (not initialization):
 
-**The SDLC root is `ops/sdlc/`, and no other.** The factory treats `.claude/` as protected agent configuration and refuses to edit anything under it, so z-sdlc dropped the `.claude/sdlc/` root that neuroloom-sdlc 0.6 and earlier moved projects to. Check for it first, before the `ops/sdlc/` check below, because a project on the old root has no `ops/sdlc/` and would otherwise be sent to `sdlc-initialize`, which would install a second tree:
+**The SDLC root is `ops/sdlc/`, and no other.** The factory treats `.claude/` as protected agent configuration and refuses to edit anything under it, so z-sdlc dropped the `.claude/sdlc/` root that older adapter releases moved projects to. Check for it first, before the `ops/sdlc/` check below, because a project on the old root has no `ops/sdlc/` and would otherwise be sent to `sdlc-initialize`, which would install a second tree:
 
 <!-- MIRROR-START: path-mappings.md#sdlc-root-check -->
 ```bash
@@ -715,6 +715,7 @@ Any deviation that fixes framework text rather than adding project content, mark
    - Diff the project's SDLC sections against the upstream CLAUDE-SDLC.md
    - Apply framework updates (new skills, changed workflow rules, updated paths)
    - Preserve the project's marked changes within the SDLC sections (`PROJECT-SECTION` additions and replacements, `PROJECT-SECTION-REMOVED` lines); an unmarked difference from upstream is a deviation (§2.1c), asked about before upstream's text replaces it
+   - **The preamble** (the lines before upstream's first `##` heading) is upstream text too. Inside the two lines, it updates like any SDLC section. An install without the two lines may still carry an old copy just before its first SDLC section: a `# CLAUDE-SDLC.md` heading and a line that opens "This file is a **drop-in addition**". Neither `##` matching nor step 2 finds it, so look for it there: remove it, and put upstream's current preamble right after the `SDLC-START` line Phase 2 writes. It is not the project's, so it is no deviation question.
 
 4. **Clean up stale separate file:** If `[sdlc-root]/CLAUDE-SDLC.md` exists as a separate file (legacy from older installations), delete it after verifying its content is already in `CLAUDE.md`:
    ```bash

@@ -519,4 +519,4 @@ logger_backend_consistency:
     - "Is the logger backend choice documented at the top of the file or module?"
     - "Are extra= fields verified to appear in the actual log output (not just passed to the call)?"
 
-  source: "Neuroloom D113 test_logging.py — stdlib extra= fields invisible in structlog JSON output"
+  source: "a project's test_logging.py — stdlib extra= fields invisible in structlog JSON output"

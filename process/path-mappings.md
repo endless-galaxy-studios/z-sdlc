@@ -26,7 +26,7 @@ Throughout this migration, apply these transformations when copying or merging c
 
 ## The SDLC Root
 
-`[sdlc-root]` is `ops/sdlc/`, the only SDLC root, and `.sdlc-manifest.json`'s `sdlc_root` always says so. neuroloom-sdlc 0.6 and earlier moved ported projects to `.claude/sdlc/`. z-sdlc dropped that root (2026-11-23): the factory treats `.claude/` as protected agent configuration and refuses to edit anything under it. A project still on it moves before it migrates. The check below finds it, and its steps are the move. `sdlc-migrate` (Pre-Flight Check, whose Step 2 runs it again when a copy from an earlier release ran the pre-flight) and `sdlc-initialize` (Mode Detection) carry it verbatim. Edit it here and re-copy it into both (`[sdlc-root]/process/project-section-markers.md` § MIRROR Markers).
+`[sdlc-root]` is `ops/sdlc/`, the only SDLC root, and `.sdlc-manifest.json`'s `sdlc_root` always says so. Older adapter releases moved ported projects to `.claude/sdlc/`. z-sdlc dropped that root (2026-11-23): the factory treats `.claude/` as protected agent configuration and refuses to edit anything under it. A project still on it moves before it migrates. The check below finds it, and its steps are the move. `sdlc-migrate` (Pre-Flight Check, whose Step 2 runs it again when a copy from an earlier release ran the pre-flight) and `sdlc-initialize` (Mode Detection) carry it verbatim. Edit it here and re-copy it into both (`[sdlc-root]/process/project-section-markers.md` § MIRROR Markers).
 
 <!-- MIRROR-SOURCE-START: sdlc-root-check -->
 ```bash

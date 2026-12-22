@@ -131,7 +131,7 @@ If you add a new knowledge file that should apply to multiple agents (e.g., a pr
 
 ## Adapter Plugins and the Phrasing Contract
 
-Some projects use an adapter plugin (e.g., `neuroloom-sdlc-plugin`) that swaps z-sdlc's file-based knowledge routing for a different backend (e.g., a memory graph accessed via `memory_search`). The adapter plugin transforms skills and agents at install time — replacing file-path references with backend-native calls — and preserves those transformations during migrations via content-aware merging.
+Some projects use an adapter plugin that swaps z-sdlc's file-based knowledge routing for a different backend (e.g., a memory graph accessed via `memory_search`). The adapter plugin transforms skills and agents at install time — replacing file-path references with backend-native calls — and preserves those transformations during migrations via content-aware merging.
 
 This pattern (core stays pure, adapter transforms at boundaries) follows the Terraform/Prisma provider model. The key constraint: **z-sdlc must use consistent phrasing** so the adapter's pattern-matching transformer can find and replace references reliably.
 
@@ -152,7 +152,7 @@ Skills and agents that reference the knowledge layer MUST use these exact phrase
 
 ### Forbidden Phrasings (rewrite to canonical)
 
-These phrasings are NOT canonical. Rewrite them to use one of the forms above. The adapter plugin's Pattern Mapping does not match these variants, so they leak file-based references into Neuroloom projects.
+These phrasings are NOT canonical. Rewrite them to use one of the forms above. The adapter plugin's Pattern Mapping does not match these variants, so they leak file-based references into adapter-backed projects.
 
 | Forbidden | Canonical Replacement |
 |-----------|----------------------|
@@ -182,11 +182,11 @@ References that are **not runtime instructions to an agent** are exempt from the
 
 In these contexts, use inline-backticked paths (e.g., `` `[sdlc-root]/knowledge/agent-context-map.yaml` ``). The distinguishing rule: if removing the reference would prevent an agent from completing its task at runtime, it's an instruction (contract-covered); if removing it only affects documentation readability, it's metadata.
 
-#### Adapter metadata transformation (Neuroloom and similar)
+#### Adapter metadata transformation
 
-Metadata references point at filesystem locations that exist in file-based z-sdlc installations but **don't exist in adapter-backend projects** (e.g., `[sdlc-root]/disciplines/*.md` paths are invalid in Neuroloom where disciplines live in the memory graph). To avoid misleading Neuroloom users with dead file paths, adapter plugins MAY transform metadata references in parenthetical/table-cell contexts to their backend-native equivalent.
+Metadata references point at filesystem locations that exist in file-based z-sdlc installations but **don't exist in adapter-backend projects** (e.g., `[sdlc-root]/disciplines/*.md` paths are invalid in a memory-graph adapter's projects, where disciplines live in the graph). To avoid misleading an adapter's users with dead file paths, adapter plugins MAY transform metadata references in parenthetical/table-cell contexts to their backend-native equivalent.
 
-For example, the Neuroloom plugin transforms:
+For example, a memory-graph adapter transforms:
 - `Discipline parking lot entries ([sdlc-root]/disciplines/*.md)` → `Discipline parking lot entries (memory graph, entries tagged sdlc:discipline:*)`
 - Table cells `| ... | [sdlc-root]/knowledge/**/*.yaml | ... |` → `| ... | memory graph (sdlc:knowledge tags) | ... |`
 
@@ -217,13 +217,13 @@ If a change to z-sdlc introduces a new knowledge-access pattern, the adapter plu
 
 Every adapter plugin MUST declare which z-sdlc version its Pattern Mapping and post-op audit have been verified against. This declaration is the single source of truth used by upstream's `sdlc-migrate` §1.2 contract-change gate to decide whether `[contract-change]` entries in the migration range are safe to auto-resolve or require a deterministic halt.
 
-**Required field in plugin manifest** (`.claude-plugin/plugin.json` or equivalent):
+**Required field in the adapter's `adapter.json`** (the file `sdlc-migrate` reads; full schema in `[sdlc-root]/process/adapter-lifecycle-protocol.md`):
 
 ```json
 {
-  "name": "<adapter-plugin-name>",
-  "version": "<plugin-semver>",
-  "supported_zsdlc_version": "<highest z-sdlc version covered>"
+  "zsdlc_adapter": true,
+  "supported_zsdlc_version": "<highest z-sdlc version covered>",
+  "phase_handlers": "<path to the handler doc>"
 }
 ```
 
@@ -239,7 +239,7 @@ Prose-interpreted gates (where the LLM running the skill decides at runtime whet
 
 **When bumping `supported_zsdlc_version`:** review every `[contract-change]` entry in z-sdlc's changelog between the previous PSV and the new PSV. Verify the adapter's transformation rules have handlers for each newly standardized phrase AND the adapter's post-op audit has detectors for each newly forbidden phrase. Bumping without verification defeats the entire gate — it converts a deterministic safety check into a rubber stamp.
 
-**First-time introduction:** this requirement was added to the contract mid-stream. Existing adapters (e.g., `neuroloom-sdlc-plugin` at 0.4.0+) must add the field on their next release. Adapters without the field MUST halt their own migrate gate — missing declaration is treated as "unsupported at any version."
+**An adapter without the field** adds it in its next release. Until then it MUST halt its own migrate gate: a missing declaration is treated as "unsupported at any version."
 
 ---
 

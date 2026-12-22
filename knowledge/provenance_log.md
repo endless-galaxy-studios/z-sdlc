@@ -32,6 +32,21 @@ Append-only record of where knowledge entered the SDLC knowledge layer. Enables 
 
 ## Log
 
+## [2026-12-21] Prompt audit against current Claude models, cross-checked with Codex — architecture
+
+- **id:** prov-2026-12-21-001
+- **status:** ingested
+- **source-type:** manual
+- **source:** A prompt audit of z-sdlc's shipped text against Anthropic's model-migration and model prompting guidance (Claude Opus 5, 5.5 and 5.6; Sonnet 5.5; Fable 5.2), with an independent Codex review of each finding. Approved by CD.
+- **source-url:** https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5
+- **discipline:** architecture
+- **files-updated:** knowledge/architecture/model-tier-strategy.yaml, knowledge/architecture/prompt-engineering-patterns.yaml
+- **rule-count:** 0 (no new rules: MTS1's scope and rationale corrected, MTS4 and reviewer_invariant reconciled, the effort-backfill claim corrected; three current-model notes added to existing prompt patterns and the performance targets qualified)
+- **ingested-by:** manual (CD-approved audit)
+- **notes:** Delegation stays the Manager Rule's call: MTS1 no longer calls delegation "nearly free" or sends small reads to workers. The tier file's evidence base is still the 2026-07 community survey; re-baseline it on the projects' own runs before changing tier defaults.
+
+---
+
 ## [2026-11-17] GitHub skip notes and required checks (an experiment and GitHub's docs) — testing
 
 - **id:** prov-2026-11-17-001

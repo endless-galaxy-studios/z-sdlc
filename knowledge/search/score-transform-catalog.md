@@ -15,7 +15,7 @@ score = min(1.0, log10(count + 1) / divisor)
 
 **When to use:** Count-based signals with heavy right skew — access counts, retrieval counts, citation counts.
 
-**Neuroloom usage:** `importance_scoring_service.py` uses `log10(count+1)/2` for access_score and retrieval_score. Score ≈ 1.0 at ~100 counts.
+**Example usage:** an importance-scoring service uses `log10(count+1)/2` for access_score and retrieval_score. Score ≈ 1.0 at ~100 counts.
 
 **Parameters:** The divisor controls the saturation point. `/2` saturates at ~100, `/3` saturates at ~1000.
 
@@ -32,7 +32,7 @@ score = base^(t / half_life)
 
 **When to use:** Time-based relevance where recent items are strongly preferred and older items retain a small residual signal.
 
-**Neuroloom usage:** `importance_scoring_service.py` uses `0.5^(days / half_life_days)` for recency_score.
+**Example usage:** an importance-scoring service uses `0.5^(days / half_life_days)` for recency_score.
 
 **Parameters:** `half_life` controls how quickly signal decays. 30-day half-life: after 30 days, score = 0.5; after 60 days, score = 0.25.
 
@@ -100,7 +100,7 @@ score = numerator / denominator  (or 0.5 if denominator = 0)
 
 **When to use:** Balanced binary signals where the ratio IS the signal — positive/negative feedback, support/contradiction.
 
-**Neuroloom usage:** `importance_scoring_service.py` uses `positive_count / total` for feedback_score, defaulting to 0.5 (neutral) when no feedback exists.
+**Example usage:** an importance-scoring service uses `positive_count / total` for feedback_score, defaulting to 0.5 (neutral) when no feedback exists.
 
 **Watch for:** Small denominators produce volatile scores. 1 positive out of 1 total = 1.0, which may overweight a single vote. Consider Bayesian smoothing (`(positive + prior) / (total + 2*prior)`) for small sample sizes.
 
@@ -114,7 +114,7 @@ score = w1×s1 + w2×s2 + w3×s3
 ```
 Signals contribute independently. A high s2 compensates for low s1. Simple, interpretable. Requires signals to be on comparable scales — mismatched distributions mean weights don't reflect actual influence.
 
-**Neuroloom usage:** Both importance scoring (7 signals) and search scoring (keyword/semantic/importance).
+**Example usage:** Both importance scoring (7 signals) and search scoring (keyword/semantic/importance).
 
 ### Multiplicative Boost
 ```

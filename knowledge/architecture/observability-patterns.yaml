@@ -536,4 +536,4 @@ absence_of_logs_monitoring:
     - "For traffic-gated monitoring, is the upstream traffic signal reliable and independently monitored?"
     - "Are bursty services explicitly identified and their monitoring approach documented?"
 
-  source: "Neuroloom D121 heartbeat monitor design"
+  source: "a project's heartbeat monitor design"

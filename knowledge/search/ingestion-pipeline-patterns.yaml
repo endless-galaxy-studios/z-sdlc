@@ -200,7 +200,7 @@ entries:
         supports Matryoshka dimensionality reduction (request fewer dims at query time).
         Best when you want to tune dimension/quality tradeoff post-deployment.
       - OpenAI text-embedding-3-small (1536 dims, 8K tokens): Cost-effective general
-        purpose. Neuroloom's current model.
+        purpose.
       - BGE-large-en-v1.5 (1024 dims, 512 tokens): Open source, runs locally. Requires
         query prefix "Represent this sentence for searching relevant passages:" for
         optimal retrieval performance. Good for air-gapped or cost-sensitive deployments.

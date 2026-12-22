@@ -252,11 +252,10 @@ The skill walks through: file installation from z-sdlc source, CLAUDE.md authori
 
 ## Work Without Plans
 
-Not everything needs the full Spec → Planning → Result flow. The SDLC supports four tiers:
+Not everything needs the full Spec → Planning → Result flow. The SDLC supports three tiers. Before any of them, an idea the user isn't ready to turn into requirements can go through **Idea Exploration** (`sdlc-idea`), which can save an idea brief to `docs/current_work/ideas/`.
 
 | Tier | When | Artifact |
 |------|------|----------|
-| **Idea Exploration** | User has a thought or direction but isn't ready to commit to requirements | Idea brief (optional), saved to `docs/current_work/ideas/` |
 | **Full SDLC** | New features, architectural changes, new subsystems | Deliverable ID, spec, plan, result doc |
 | **SDLC-Lite** | Complex enough to benefit from a reviewed plan, doesn't need a spec | Deliverable ID (tier: lite), catalog entry, plan file, result doc |
 | **Direct dispatch** | CD steers in real-time, agents do the work | No artifact — scope stated in conversation |

@@ -1,8 +1,8 @@
-# Exempt File List (Neuroloom)
+# Exempt File List (memory-graph adapter)
 
 Files the adapter must copy verbatim from z-sdlc source — zero transformation applied. Any hunk in these files that shows transformation shape (MCP calls, metadata replacements, orphan debris, etc.) is a plugin defect.
 
-This list mirrors the plugin's own "Transformation-Exempt Files" table in `neuroloom-sdlc-plugin/skills/sdlc-migrate/SKILL.md`. If the two lists drift, the plugin's list is authoritative for what the plugin *should* enforce; this list is what the audit *checks* was enforced. Drift between them is itself a finding.
+This list mirrors the plugin's own "Transformation-Exempt Files" table in the adapter plugin's `skills/sdlc-migrate/SKILL.md`. If the two lists drift, the plugin's list is authoritative for what the plugin *should* enforce; this list is what the audit *checks* was enforced. Drift between them is itself a finding.
 
 ## The list
 
@@ -16,15 +16,15 @@ This list mirrors the plugin's own "Transformation-Exempt Files" table in `neuro
 
 ## Adapter-owned (not verbatim)
 
-In a Neuroloom-backed project, the adapter's versions of these are authoritative, not z-sdlc's (CD, 2026-10-29). A diff against z-sdlc source is expected and is never a defect by itself. Audit them like any transformed file: the Step 2 defect scans, the Step 3 residue scans and the classification framework. A defect is corrupted output (`defect-catalog.md` §1) or residue, not the transformation.
+in a memory-graph-backed project, the adapter's versions of these are authoritative, not z-sdlc's (CD, 2026-10-29). A diff against z-sdlc source is expected and is never a defect by itself. Audit them like any transformed file: the Step 2 defect scans, the Step 3 residue scans and the classification framework. A defect is corrupted output (`defect-catalog.md` §1) or residue, not the transformation.
 
 | File or lines | Install path | What the adapter does |
 |---|---|---|
-| `process/knowledge-routing.md` | `ops/sdlc/process/knowledge-routing.md` | Installs its own Neuroloom routing doc in place of z-sdlc's phrasing contract. So the project has no copy of z-sdlc's current contract: check a phrasing change against z-sdlc source, not the project's copy. |
-| `agents/sdlc-reviewer.md` | `.claude/agents/sdlc-reviewer.md` | Rewrites the reviewer's phrasing checklist in Neuroloom canonical forms, since the reviewer checks the project's own Neuroloom-form files. The frontmatter and everything else stays verbatim. |
+| `process/knowledge-routing.md` | `ops/sdlc/process/knowledge-routing.md` | Installs its own routing doc in place of z-sdlc's phrasing contract. So the project has no copy of z-sdlc's current contract: check a phrasing change against z-sdlc source, not the project's copy. |
+| `agents/sdlc-reviewer.md` | `.claude/agents/sdlc-reviewer.md` | Rewrites the reviewer's phrasing checklist in the adapter's canonical forms, since the reviewer checks the project's own adapter-form files. The frontmatter and everything else stays verbatim. |
 | Integration-section `**Uses:**` lines (any skill) | `.claude/skills/*/SKILL.md` | Transforms knowledge-layer references there like any other line (plugin 0.5.7+). |
 
-Earlier audits (`migrate-f01a70`, 2026-04-22) treated a transformed `knowledge-routing.md` or `sdlc-reviewer.md` checklist as an exempt-file violation. That verdict no longer applies to Neuroloom.
+Earlier audits (`migrate-f01a70`, 2026-04-22) treated a transformed `knowledge-routing.md` or `sdlc-reviewer.md` checklist as an exempt-file violation. That verdict no longer applies to the memory-graph adapter.
 
 ## How to verify exempt-ness during audit
 

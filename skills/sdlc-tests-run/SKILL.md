@@ -81,7 +81,7 @@ digraph test_loop {
 
 ### Manager Rule
 
-**The manager (you) dispatches fixes by default.** You run tests, read output, classify failures, and dispatch agents. You may self-apply a fix only under the Delegation Economics Exception in `[sdlc-root]/process/manager-rule.md` — small, mechanical, no new context needed, cheaper than a dispatch — and every self-applied fix is verified by re-running the tests and reviewed by the relevant domain agent. Anything requiring diagnosis of surrounding code gets dispatched.
+**The manager (you) dispatches fixes by default.** You run tests, read output, classify failures, and dispatch agents. You may self-apply a fix only under the Delegation Economics Exception in `[sdlc-root]/process/manager-rule.md` — small, mechanical, at most a few targeted reads, cheaper than a dispatch — and every self-applied fix is verified by re-running the tests and reviewed by the relevant domain agent. Anything needing wider diagnosis gets dispatched.
 
 ### Agent Dispatch Protocol
 
@@ -344,7 +344,7 @@ Skip the suggestion if the loop was straightforward with no broader patterns.
 | "Fix the [X] bug" (as an agent dispatch prompt) | Too vague. Name the file, function, root cause, and expected fix. Agents interpret latitude as permission to refactor. |
 | "Tests pass with sequential execution, ship it" | Serial execution masks isolation bugs. Dispatch SDET to fix isolation. |
 | "Let me sleep before checking if the server restarted" | No prophylactic sleeps. Check immediately; retry once on failure. |
-| "I'll fix this test myself, it's one line" | Only if it passes the delegation-economics test (small, mechanical, no new context, cheaper than dispatch); then re-run the tests and have SDET review the fix. Anything that needs diagnosis goes to SDET. |
+| "I'll fix this test myself, it's one line" | Only if it passes the delegation-economics test (small, mechanical, at most a few targeted reads, cheaper than dispatch); then re-run the tests and have SDET review the fix. Anything that needs wider diagnosis goes to SDET. |
 | "I'll fix this app code myself, I can see the bug" | Dispatch the domain agent. You are the manager. |
 | "This failure is ambiguous, I'll just try fixing it" | Classify first. If ambiguous, dispatch debug-specialist to diagnose. |
 | "All failures are test-code, no need for domain agents" | Verify by checking if the feature actually works. A bad test can mask an app bug. |

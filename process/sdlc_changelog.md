@@ -37,6 +37,56 @@ Each entry contains:
 
 ---
 
+## 2026-12-21: The public repo names none of the organization's projects, public ones included
+
+**Origin:** the prompt audit found `CLAUDE.md` saying commits name "no project of the organization's" while check 6 covered only private projects, and while `CLAUDE.md` itself named the memory-graph adapter. CD (2026-12-21) settled it: none, public projects included.
+
+**What happened:** the adapter's name, its checkout path and its GitHub repository appeared in `CLAUDE.md`, in shipped process docs, skills, the compliance auditor, knowledge files (some carrying the product's own design notes and file names), and the source-repo adapter-audit skill.
+
+**Changes made:**
+
+1. **`CLAUDE.md`** — § z-sdlc is public says public projects are included and this repository's own address is the one exception. Check 6 covers any project of the organization's. § Adapter Plugins describes the adapter without naming it, and points to `CLAUDE.local.md` for its name, paths and verify command.
+2. **`process/knowledge-routing.md`, `process/adapter-lifecycle-protocol.md`, `process/path-mappings.md`, `skills/sdlc-initialize/SKILL.md`, `skills/sdlc-migrate/SKILL.md`** — "the memory-graph adapter", "an adapter plugin" or "older adapter releases" in place of the name. Examples use placeholders (`<adapter-plugin>@<marketplace>`, `example-adapter`). The mirrored root check is unchanged.
+3. **`agents/sdlc-compliance-auditor.md`** — the inline-adapter-conditional greps are now patterns, `\([A-Z][A-Za-z-]* projects:`, `\(skip for [A-Z]` and `\([A-Z][A-Za-z-]* projects use`, instead of strings naming one adapter. A hit that branches on an adapter or backend is a finding. For adapter maintainers: a release test that expects the auditor to quote exactly three adapter-named items finds none from this release on, so it should accept zero. A post-operation exemption for those items matters only for projects still on an older release.
+4. **`knowledge/search/*`, `knowledge/architecture/observability-patterns.yaml`, `knowledge/coding/code-quality-principles.yaml`** — the guidance is unchanged. It now speaks of "a memory graph" or "a project". The product's file names, deliverable numbers and current embedding model are removed.
+5. **`.claude/skills/zsdlc-audit-adapter-installation/`** (source repo only) — the adapter, its default name and its checkout path come from `CLAUDE.local.md`, with the plugin's `installPath` as a fallback. The trigger phrases say "the adapter install" and "an adapter migration".
+
+**Not changed:**
+- Past changelog entries, the changelog archives and `skeleton/contract_changes.yaml`. They are history, and `contract_changes.yaml` is append-only.
+- `sdlc-migrate`'s `source_repo` step. Migration must recognise this repository's former address.
+- The factory bundle's tests. One docstring there names the adapter, and like all bundle code it changes in the incubator first. The import checks names only in the lines an import adds, so this one stays until the incubator changes it.
+
+**Rationale:** the rule and its check now say the same thing, and the files a project installs no longer carry another project's name or design notes.
+
+---
+
+## 2026-12-21: The framework's prompt text, fitted to current Claude models (a prompt audit, cross-checked with Codex)
+
+**Origin:** a prompt audit of the text z-sdlc installs into projects, against Anthropic's guidance for the models that read it (Claude Opus 5.5 and 5.6 for planning, Sonnet 5.5 for execution, Fable 5.2). Codex then reviewed each finding independently against the repo; its corrections are folded in. CD reviewed both and asked for all of the changes.
+
+**What happened:** most of the framework already suits current models. The findings were where text written for this repo, or for an earlier version of a rule, reaches every project's sessions. The Manager Rule sent any change that needed a file read to a subagent, where Anthropic's guidance for current Opus models is to do work that takes a few reads and edits directly and not to delegate verification. The model-tier file behind it called delegation "nearly free". `sdlc-initialize` pasted `CLAUDE-SDLC.md`'s own "copy the relevant sections" instruction into each project's `CLAUDE.md`. The tier table counted Idea Exploration as a tier. Shipped docs described rules as changes from versions their readers never saw.
+
+**Changes made:**
+
+1. **`process/manager-rule.md`** — condition 3 of the Delegation Economics Exception becomes **Little new context**: the manager decides how from what it holds plus at most a few targeted reads; wider reading, or the domain knowledge an agent loads, goes to the agent. The tie-break applies only when size is in doubt; doubt about any other condition or a boundary still means dispatch. The No Complexity Exception's last sentence and the gap rule under No Exceptions for Scope match. Dispatch stays the default, every self-applied change is still reviewed, and the high-risk limits are unchanged.
+2. **Inlined copies of the condition** — `CLAUDE-SDLC.md` § Direct Dispatch Rules, `BOOTSTRAP-LITE.md`, `sdlc-plan`, `sdlc-lite-plan`, `sdlc-execute`, `sdlc-lite-execute`, `sdlc-review-code` (qualifying and non-qualifying fixes), `sdlc-tests-run`, `sdlc-tests-create`: "no new context" becomes "at most a few targeted reads". The execute skills' "read the plan file only" names the exception's reads as the one allowed case. The mirrored review blocks are unchanged.
+3. **`knowledge/architecture/model-tier-strategy.yaml`** — MTS1 leaves whether to delegate to the Manager Rule and no longer calls delegation "nearly free". MTS4 and `reviewer_invariant` now say how they fit together (the per-phase minimum against how the standing reviewers are configured). The survey's effort backfill is marked as done per agent by `sdlc-develop-agent`, since `sdlc-migrate` doesn't apply it. The evidence base is still the 2026-07 survey; re-baseline before changing tier defaults.
+4. **`CLAUDE-SDLC.md`** — the preamble says what the sections are and that installs and migrations carry them, instead of telling the reader to copy sections. Idea Exploration moves out of the tier table into a sentence above it (the § Three Tiers of Work heading stays; three files cite it). The "ask CD which tier" gate applies only when the workflow rules leave more than one tier open and CD hasn't chosen. The Context7 fallback matches the planning skills: official docs, then ask the user. § Codebase Knowledge and § When You Don't Know shrink to one line each; the immediate-dependencies rule moves into § Code Verification Rule.
+5. **`process/overview.md`** — "four tiers" becomes three, with Idea Exploration as the step before them, as in `CLAUDE-SDLC.md` and `README.md`.
+6. **`skills/sdlc-migrate/SKILL.md`** §2.1e — the preamble is upstream text: inside the SDLC lines it updates like any section, and an install without them has its old preamble removed and the current one written after `SDLC-START`.
+7. **`skills/sdlc-initialize/SKILL.md`** — greenfield items 6 and 7 check that the pasted SDLC region carries the verification policy and dispatch conventions instead of writing second copies outside it, where migration would never update them.
+8. **`skills/sdlc-plan/SKILL.md`, `skills/sdlc-lite-plan/SKILL.md`** — library and infrastructure verification lose their capitals (MANDATORY, MUST, BEFORE) and gain their reason; the installed version is checked first, so the docs read match it.
+9. **`skills/sdlc-execute/SKILL.md`, `skills/sdlc-lite-execute/SKILL.md`** — Data Source Extraction at normal volume. The compact PRE-GATE gains a `Sources` line, and the verbose form's Data sources row names every source instead of allowing "codebase only".
+10. **`process/factory.md`** — three rules drop "before" clauses whose old state § After migrating already covers (D2 rules 2 and 7, the Context7 key). Clauses § After migrating doesn't cover stay. Carry this to the incubator with `zsdlc-import-factory --to-incubator`.
+11. **`process/knowledge-routing.md`** — the adapter version declaration is shown in `adapter.json`, where `sdlc-migrate` reads it. The rule for an adapter without the field keeps its next-release deadline and no longer names one adapter.
+12. **`skills/sdlc-idea/SKILL.md`** — active bug investigation routes to `debug-specialist` or the relevant domain agent, and production incidents to `sdlc-debug-incident`, instead of to `sdlc-review-code`.
+13. **`knowledge/architecture/prompt-engineering-patterns.yaml`** — the ReAct text protocol is scoped to systems that already parse it, with native tool use for Claude; the constitutional self-critique loop notes that current models check their own work, and keeps a separate critique pass only where an evaluation shows it catches errors; the performance targets are marked as examples. Recorded in `knowledge/provenance_log.md`.
+14. **`BOOTSTRAP-LITE.md`** — installs `model-tier-strategy.yaml`, which the lite install's manager rule, review loop and `sdlc-lite-plan` cite and which it never installed.
+
+**Rationale:** these files are read in every installed project's sessions, so text tuned for an older model, or for this repo, costs every project. The Manager Rule change follows Anthropic's guidance for current Opus models: a subagent re-reads context and its report must be read back, so small changes are cheaper done directly; the review gate and the default to dispatch stay because CD set them and they carry their own reasons. Measuring the review loop's cost per accepted deliverable, and the approval-brief reader's and agents' self-verification checklists' contribution, is left to an evaluation before any change.
+
+---
+
 ## 2026-12-21: An untracked file never stops a finished run, and implement's agent hears what it left before it returns (the factory imported from the incubator, 9801eb7..3170117)
 
 **Origin:** a project's implement run finished its work (70 turns, about three hours) and was refused at packaging

@@ -4,7 +4,7 @@
 #   categories/05-data-ai/nlp-engineer.md (active learning, weak supervision, continual learning)
 # Covers prompt pattern taxonomy, few-shot selection, A/B testing framework,
 # prompt versioning, token optimization economics, and NLP production patterns.
-# Last updated: 2026-03-14
+# Last updated: 2026-12-21
 
 id: prompt-engineering-patterns
 name: "Prompt Engineering Patterns"
@@ -15,7 +15,7 @@ spec_relevant: false
 project_applicability:
   relevant_when: "Project designs, tests, or deploys LLM prompts in production"
   action_if_irrelevant: remove
-last_updated: 2026-03-14
+last_updated: 2026-12-21
 
 # ─────────────────────────────────────────────
 # Performance Target Checklist
@@ -27,6 +27,7 @@ performance_targets:
   cost_per_query: "Tracked and budgeted per use case"
   safety_filter_coverage: "100% of outputs pass safety evaluation"
   version_control: "Every production prompt version-controlled with changelog"
+  note: "Example targets, not universal ones. Set each from the product's own requirements and a measured baseline: an agentic or long-reasoning workload won't meet a 2-second latency target, and a safety bar of 100% needs the evaluation that defines it."
 
 # ─────────────────────────────────────────────
 # Prompt Pattern Taxonomy
@@ -90,6 +91,13 @@ prompt_patterns:
       ...
       Final Answer: [response]
     requirement: "Tool execution layer and observation injection between model calls"
+    on_current_claude_models: >
+      Keep this text protocol only in a system that already parses it. On
+      Claude, use the API's native tool use instead: tool definitions in the
+      request, tool_use and tool_result blocks in the conversation. The model
+      thinks between calls without writing Thought lines, and asking it to
+      write its reasoning into the reply can be declined as reasoning
+      extraction (see chain_of_thought above).
 
   constitutional_ai:
     description: "Model self-critiques and revises its output against a set of principles (the constitution)."
@@ -100,6 +108,13 @@ prompt_patterns:
       - "Revise: 'Rewrite to address the critique'"
       - "Optionally: repeat critique-revise cycle"
     benefit: "Reduces harmful outputs without human review of every response"
+    on_current_claude_models: >
+      Current Claude models check their own work without being told to, and
+      Anthropic's guidance for them is to drop instructed re-check steps,
+      which add cost without improving results. Keep a separate
+      critique-and-revise pass only where an evaluation on your own tasks
+      shows it catches errors. A safety filter that checks outputs against a
+      written policy is a separate control and stays.
 
   role_based:
     description: "Assign a specific persona or expert role in the system prompt."

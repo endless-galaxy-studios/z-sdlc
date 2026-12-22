@@ -69,7 +69,7 @@ Has agents in .claude/agents/ (beyond template): [yes/no]
 | Has code and/or docs, no `ops/sdlc/` | **Retrofit** | Phase R1 (discovery) |
 | `.sdlc-manifest.json` exists but `ops/sdlc/` is incomplete | **Repair** | Phase 1 (reinstall from source) |
 
-**An install on another SDLC root stops here.** `ops/sdlc/` is the only SDLC root (neuroloom-sdlc 0.6 and earlier moved projects to `.claude/sdlc/`, which z-sdlc dropped). Run this check before the assessment. On a hit, don't pick a mode or install anything, because a second tree at `ops/sdlc/` would sit beside the project's real one; once the project has moved (or its manifest is repaired), the next step is `sdlc-migrate`, not this skill. **Headless run:** end with status `failed` and what it found.
+**An install on another SDLC root stops here.** `ops/sdlc/` is the only SDLC root (older adapter releases moved projects to `.claude/sdlc/`, which z-sdlc dropped). Run this check before the assessment. On a hit, don't pick a mode or install anything, because a second tree at `ops/sdlc/` would sit beside the project's real one; once the project has moved (or its manifest is repaired), the next step is `sdlc-migrate`, not this skill. **Headless run:** end with status `failed` and what it found.
 
 <!-- MIRROR-START: path-mappings.md#sdlc-root-check -->
 ```bash
@@ -117,7 +117,7 @@ Present the assessment and mode selection to CD via `AskUserQuestion`:
 
 For projects that installed `BOOTSTRAP-LITE.md` (minimal 3-agent / 2-skill starter) and now want the full framework. Runs Phase 0-L to merge the lite install into the full `ops/sdlc/` layout, preserving all lite agents, skills, discipline entries, knowledge customizations, and changelog history. After graduation, falls through to Phase 1 so the standard install proceeds with lite assets already in place.
 
-**With an adapter installed,** graduate without it: skip Adapter discovery (the manifest's `adapter` is `null`), so the lite install's discipline entries and knowledge customizations stay in files, then tell CD to bring the project to the adapter with the port of an adapter version that supports only `ops/sdlc/` (neuroloom-sdlc's `sdlc-port`; an older one moves the project to the dropped `.claude/sdlc/` root), which carries a file-mode project's content into its backend. See `references/lite-graduation.md` for the full Phase 0-L procedure (inventory, content migration, path rewriting, changelog entry, and per-phase behavior notes for graduated installs).
+**With an adapter installed,** graduate without it: skip Adapter discovery (the manifest's `adapter` is `null`), so the lite install's discipline entries and knowledge customizations stay in files, then tell CD to bring the project to the adapter with the port of an adapter version that supports only `ops/sdlc/` (the adapter's own port skill; an older version of it moves the project to the dropped `.claude/sdlc/` root), which carries a file-mode project's content into its backend. See `references/lite-graduation.md` for the full Phase 0-L procedure (inventory, content migration, path rewriting, changelog entry, and per-phase behavior notes for graduated installs).
 
 ---
 
@@ -532,8 +532,8 @@ CC writes CLAUDE.md directly (agents don't exist yet). Use the spec as the sourc
 4. **Coding standards** — per-language conventions
    - If multi-language: document the boundary conventions (e.g., snake_case API, camelCase frontend)
 5. **SDLC process section** — read `CLAUDE-SDLC.md` from z-sdlc source and write its full content into this section word for word, between a `<!-- SDLC-START -->` line and a `<!-- SDLC-END -->` line, so migration knows the region. Fill only the values the framework leaves the project to set (the SDLC root, placeholders); any other adaptation is a marked change (`ops/sdlc/process/project-section-markers.md`), or the first migration asks about it
-6. **Verification policy** — zero-assumption rule, Context7 for external libs, read code before asserting
-7. **Agent dispatch conventions** — agent-first under the Manager Rule (dispatch by default; self-apply only under its Delegation Economics Exception, and review every self-applied change)
+6. **Verification policy** — check that item 5's region carries § Verification Policy (Zero-Assumption Rule). Don't write a second copy outside the region: migration never updates text there, so a copy would fall behind upstream.
+7. **Agent dispatch conventions** — check that item 5's region carries § Direct Dispatch Rules and § Agent Conventions. Outside the region, write only the project's own conventions, such as the standard tool grants § Agent Conventions asks for in a project-owned part of `CLAUDE.md`.
 
 **Optional sections (detect and include if applicable):**
 

@@ -170,7 +170,7 @@ VERDICT: [COMPLIANT | NEEDS ATTENTION | NON-COMPLIANT]
 
 ## Phrasing Contract Validation (Dimension 7 sub-check)
 
-As part of migration integrity (Dimension 7), verify that skills, agents, and process docs use the canonical phrasings from `[sdlc-root]/process/knowledge-routing.md` § "Standard Phrases" and avoid the forms listed in § "Forbidden Phrasings". These exact phrases enable adapter plugins (e.g., `neuroloom-sdlc-plugin`) to transform knowledge references reliably at install/migration time.
+As part of migration integrity (Dimension 7), verify that skills, agents, and process docs use the canonical phrasings from `[sdlc-root]/process/knowledge-routing.md` § "Standard Phrases" and avoid the forms listed in § "Forbidden Phrasings". These exact phrases enable adapter plugins to transform knowledge references reliably at install/migration time.
 
 1. **Scan z-sdlc source files:**
    - `skills/*/SKILL.md` and `skills/*/references/*.md`
@@ -184,10 +184,10 @@ As part of migration integrity (Dimension 7), verify that skills, agents, and pr
    - `directing them to \`?\[sdlc-root\]/knowledge/agent-context-map` — should be `instructing them to consult ...`
    - `Connect [^.]+ via.*agent-context-map` — should be `Update ... to wire ...`
 
-3. **Inline adapter conditionals (grep each; any hit is a finding):**
-   - `(Neuroloom projects:` — the phrasing contract forbids inline branching
-   - `(skip for Neuroloom`
-   - `(Neuroloom projects use`
+3. **Inline adapter conditionals (grep each as a regex; a hit that branches on an adapter or its backend is a finding):**
+   - `\([A-Z][A-Za-z-]* projects:` — the phrasing contract forbids inline branching
+   - `\(skip for [A-Z]`
+   - `\([A-Z][A-Za-z-]* projects use`
 
 4. **Adapter-specific tools in z-sdlc source (grep each; any hit is a finding):**
    - `memory_search(` — adapter concern, not z-sdlc

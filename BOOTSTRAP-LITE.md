@@ -213,6 +213,7 @@ cp -r /tmp/z-sdlc-lite-bootstrap/skills/sdlc-lite-execute .claude/skills/
    - `[sdlc-root]/templates/sdlc_lite_plan_template.md` → `ops/sdlc-lite/templates/sdlc_lite_plan_template.md`
    - `[sdlc-root]/templates/sdlc_lite_result_template.md` → `ops/sdlc-lite/templates/sdlc_lite_result_template.md`
    - `[sdlc-root]/knowledge/agent-context-map.yaml` → `ops/sdlc-lite/knowledge/agent-context-map.yaml`
+   - `[sdlc-root]/knowledge/architecture/model-tier-strategy.yaml` → `ops/sdlc-lite/knowledge/architecture/model-tier-strategy.yaml` (installed in Step 5)
 
 4. **Keep verbatim** — core workflow the lite install depends on:
    - Writer-writes-saves pattern (Manager Rule consequence — never editorialize this)
@@ -243,6 +244,8 @@ mkdir -p ops/sdlc-lite/knowledge/architecture
 cp /tmp/z-sdlc-lite-bootstrap/knowledge/architecture/technology-patterns.yaml ops/sdlc-lite/knowledge/architecture/
 cp /tmp/z-sdlc-lite-bootstrap/knowledge/architecture/domain-boundary-gotchas.yaml ops/sdlc-lite/knowledge/architecture/
 cp /tmp/z-sdlc-lite-bootstrap/knowledge/architecture/api-design-methodology.yaml ops/sdlc-lite/knowledge/architecture/
+# The tier rules (MTS4 and others) that the manager rule, the review loop and sdlc-lite-plan cite
+cp /tmp/z-sdlc-lite-bootstrap/knowledge/architecture/model-tier-strategy.yaml ops/sdlc-lite/knowledge/architecture/
 
 # Coding (quality principles + language patterns for fullstack)
 mkdir -p ops/sdlc-lite/knowledge/coding
@@ -421,7 +424,7 @@ Complexity is the trigger, not file count. A 2-file change that touches DB + API
 
 ## The Manager Rule
 
-When any skill that dispatches agents is active, **you (the assistant) dispatch domain agents by default**. You may self-apply a change only when delegation would cost more than the change itself (in tokens or main-context growth) and the change is small, mechanical, and needs no new context — and every self-applied change is still reviewed by the relevant agent before commit. No complexity exception. See `ops/sdlc-lite/process/manager-rule.md` for the canonical definition.
+When any skill that dispatches agents is active, **you (the assistant) dispatch domain agents by default**. You may self-apply a change only when delegation would cost more than the change itself (in tokens or main-context growth) and the change is small, mechanical, and needs at most a few targeted reads beyond what you already hold — and every self-applied change is still reviewed by the relevant agent before commit. No complexity exception. See `ops/sdlc-lite/process/manager-rule.md` for the canonical definition.
 
 ## The 3 agents
 
