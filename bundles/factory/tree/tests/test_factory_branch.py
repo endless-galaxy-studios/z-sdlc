@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = FACTORY / "factory_branch.sh"
@@ -492,9 +493,11 @@ class NewBranch(unittest.TestCase):
 
     def writer(self):
         """A writer job's start: a checkout one commit deep at the base, and the guard's first pass (the agent's
-        commits fetched from the bundle to refs/factory/head, their head in out/head)."""
+        commits fetched from the bundle to refs/factory/head, their head in out/head). gc.auto is 0 there, as
+        actions/checkout sets it: else a fetch may start maintenance in the background, which rewrites .git/shallow
+        under the job's next fetch and fails it."""
         self.ws = self.root / f"ws{len(list(self.root.glob('ws*')))}"
-        git("clone", "-q", "--depth", "1", "--branch", "base", f"file://{self.remote}", str(self.ws), cwd=self.root)
+        git("clone", "-q", "-c", "gc.auto=0", "--depth", "1", "--branch", "base", f"file://{self.remote}", str(self.ws), cwd=self.root)
         git("fetch", "-q", str(self.agent_bundle), "HEAD:refs/factory/head", cwd=self.ws)
         shutil.rmtree(self.temp, ignore_errors=True)
         (self.temp / "out").mkdir(parents=True)
@@ -558,6 +561,17 @@ class NewBranch(unittest.TestCase):
         r = self.run_script("create", self.BRANCH)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.remote_branch(), head)
+
+    def test_the_writers_fetch_starts_no_repack(self):
+        # In the foreground (autoDetach off), so the trace holds all the fetch started.
+        trace = self.root / "trace"
+        with mock.patch.dict(os.environ, {
+                "GIT_TRACE": str(trace), "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.autoDetach",
+                "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.autoDetach", "GIT_CONFIG_VALUE_1": "false"}):
+            self.writer()
+        text = trace.read_text()
+        self.assertIn("built-in: git fetch ", text)
+        self.assertNotIn("git repack ", text)
 
     def test_a_rerun_after_the_push_leaves_the_branch_as_it_is(self):
         tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n"})

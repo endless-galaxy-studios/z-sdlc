@@ -1998,7 +1998,8 @@ class FocusDiffs(unittest.TestCase):
         run("git", "bundle", "create", "-q", str(bundle), f"{bundle_from}..HEAD", cwd=self.src)
         run("git", "switch", "-q", "main", cwd=self.src)
         dst = self.root / "dst"
-        run("git", "clone", "-q", "--no-local", "--branch", "main", *(["--depth", str(depth)] if depth else []),
+        # gc.auto 0, as actions/checkout sets it.
+        run("git", "clone", "-q", "-c", "gc.auto=0", "--no-local", "--branch", "main", *(["--depth", str(depth)] if depth else []),
             f"file://{self.src}", str(dst), cwd=self.root)
         if not depth:
             run("git", "fetch", "-q", "origin", "agent", cwd=dst)  # factory_branch.sh fetch

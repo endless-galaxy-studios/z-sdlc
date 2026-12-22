@@ -557,7 +557,8 @@ def git(cwd, *args):
 @unittest.skipUnless(git_at_least(2, 40), "needs git 2.40 or later (merge-tree --merge-base)")
 class Overlaps(Fixture):
     """open_work.py overlaps against real repositories: an origin with the PRs' heads at refs/pull/<n>/head, the
-    writer's shallow checkout of the base, and the run's commits in a bundle."""
+    writer's shallow checkout of the base (gc.auto 0 in it, as actions/checkout sets), and the run's commits in a
+    bundle."""
 
     def setUp(self):
         super().setUp()
@@ -624,7 +625,7 @@ class Overlaps(Fixture):
     def test_a_fresh_run(self):
         bundle, _ = self.run_commits(self.m1, {"a.py": "uno\n2\n3\n", "b.py": "B\n2\n3\n", "c.py": "1\nmain\nC\n"})
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         self.listing(self.m1)
         data = self.overlaps(checkout, bundle, self.m1)
         self.assertEqual(data["error"], "")
@@ -668,7 +669,7 @@ class Overlaps(Fixture):
         git(self.origin, "checkout", "-q", "main")
         bundle, _ = self.run_commits(self.m1, {"b.py": "B\n2\n3\n", "d.py": "ours\n"})
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         git(checkout, "fetch", "-q", "--depth=1", "origin", self.m1)
         nodes = [pr(26, head="topic-26", files=("b.py",), sha=self.heads[26])]
         self.fixture.write_text(json.dumps({"": page(nodes), "compare": {
@@ -680,7 +681,7 @@ class Overlaps(Fixture):
     def test_a_head_pushed_since_the_listing_is_untested(self):
         bundle, _ = self.run_commits(self.m1, {"b.py": "B\n2\n3\n"})
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         self.listing(self.m1, (21,))
         git(self.origin, "update-ref", "refs/pull/21/head", self.heads[25])
         (entry,) = self.overlaps(checkout, bundle, self.m1)["prs"]
@@ -689,7 +690,7 @@ class Overlaps(Fixture):
     def test_out_of_time_leaves_the_rest_untested(self):
         bundle, _ = self.run_commits(self.m1, {"a.py": "uno\n2\n3\n", "b.py": "B\n2\n3\n"})
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         self.listing(self.m1, (20, 21))
         self.env["OPEN_WORK_OVERLAP_SECONDS"] = "-1"
         data = self.overlaps(checkout, bundle, self.m1)
@@ -699,7 +700,7 @@ class Overlaps(Fixture):
     def test_a_pr_past_githubs_file_cap_is_counted(self):
         bundle, _ = self.run_commits(self.m1, {"b.py": "B\n2\n3\n"})
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         nodes = [pr(23, head="topic-23", files=("d.py",), changed=140, sha=self.heads[23]),
                  pr(21, head="topic-21", files=("b.py",), changed=140, sha=self.heads[21])]
         self.fixture.write_text(json.dumps({"": page(nodes), "compare": {
@@ -712,7 +713,7 @@ class Overlaps(Fixture):
         # This run conflicts with PR 20 in a.py, which PR 20's cut list doesn't show: only b.py was listed.
         bundle, _ = self.run_commits(self.m1, {"a.py": "uno\n2\n3\n", "b.py": "B\n2\n3\n"})
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         nodes = [pr(20, head="topic-20", files=("b.py",), changed=140, sha=self.heads[20])]
         self.fixture.write_text(json.dumps({"": page(nodes), "compare": {
             f"repos/o/r/compare/{self.m1}...{self.heads[20]}?per_page=1": self.m1}}))
@@ -741,7 +742,7 @@ class Overlaps(Fixture):
     def test_only_the_first_ten_are_merge_tested(self):
         bundle, _ = self.run_commits(self.m1, {"b.py": "B\n2\n3\n"})
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         for n in range(100, 112):
             git(self.origin, "update-ref", f"refs/pull/{n}/head", self.heads[21])
         nodes = [pr(n, head=f"t-{n}", files=("b.py",), sha=self.heads[21]) for n in range(100, 112)]
@@ -752,7 +753,7 @@ class Overlaps(Fixture):
 
     def test_a_failure_is_a_record_not_a_failed_step(self):
         checkout = self.root / "writer"
-        git(self.root, "clone", "-q", "--depth=1", f"file://{self.origin}", str(checkout))
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--depth=1", f"file://{self.origin}", str(checkout))
         bundle, _ = self.run_commits(self.m1, {"b.py": "B\n2\n3\n"})
         self.fixture.write_text("{}")
         data = self.overlaps(checkout, bundle, self.m1)
