@@ -37,6 +37,57 @@ Each entry contains:
 
 ---
 
+## 2026-12-22: What the factory's first second-organization adoption found, and a tighter external review wrapper
+
+**Origin:** the handoff that waited for the factory's first install in a second organization, and an earlier one asking
+to tighten the external review wrappers. That install has happened: App creation, a second runner instance on a shared
+host, the runner group on a Team plan, the image's first publish and smoke all worked as § Enablement says. CD asked
+that every place the text or the bundle didn't carry it be fixed here, and both handoffs closed.
+
+**What changed, in the factory:**
+1. **`bundles/factory/tree/factory_branch.sh`:** a failed `git fetch` stops there. `fetch` runs inside `$(...)`, where
+   `set -e` doesn't reach, so it printed `FETCH_HEAD` as the commit, and `check` then said the branch had been pushed to.
+2. **`bundles/factory/tree/profiles/django-node/Dockerfile`:** `TRUST_STORES=nss`. `mkcert` installs its CA into the
+   system trust store, which is read-only in the sandbox, so a dev server using `vite-plugin-mkcert` never started.
+3. **`bundles/factory/tree/tests/`:** `test_factory_branch.py` has a fetch that fails; `test_django_node.py` holds the
+   setting, and two of its tests no longer depend on the machine's speed: the cap test compares against the clock on
+   either side of the run, and the signal test waits for `verify` to say it's in its Redis wait.
+4. **`process/factory.md`:** Enablement step 4 (an account without a `workers.dev` subdomain, and the wait for a new
+   address's certificate); § After migrating (recheck a triage policy that repeats what the publish guard refused before
+   4.0.0 and 5.0.0, and pin a changed job image's new digest). D6's browser rule, mirrored into `skills/sdlc-implement`,
+   `sdlc-revise` and `sdlc-reproduce`: an evidence entry's `step` is a whole number from 1 to 999.
+5. **`process/factory-runbook.md`:** § 3.5, the registry login takes a GitHub username and a classic token with
+   `read:packages`; § 3.8, a pull-request bypass has merged past a required check that hadn't reported, and is still
+   unproven for one that failed; and with **`process/factory-broker.md`** step 7, the organization must allow deploy keys.
+
+**What changed, elsewhere:**
+6. **`skills/sdlc-design-consult`:** a redesign starts from the running app: new step 2b captures every screen in scope
+   before the designer is dispatched, through the project's verify skill when it has one. A project's own marked block had
+   it, after a consult redesigned a screen nobody had looked at.
+7. **`templates/external-review.sh.template`, `external-review-knowledge.sh.template`:** `--ignore-user-config`, since a
+   review needs none of the tools in the user's Codex configuration and should behave the same on every machine; the
+   prompt has the model treat everything after the rubric as the material under review; and the cleanup trap names `INT`
+   and `TERM`, since a signal to the wrapper alone left Codex running, which wrote its answer back after the cleanup. The
+   wrapper now waits for Codex to end, at most `CODEX_TIMEOUT_SECS`.
+8. **`process/external-review-gate.md`:** whoever builds the payload keeps secrets out of it (the doc said both the caller
+   and the wrapper did, and the wrapper never has); the example payload leaves out `.env*`, `*.pem` and `*.key` files; a
+   provider set only in the user's Codex configuration no longer counts.
+
+**Checked:** the new fetch test fails on the old code and passes now; a dev server with `vite-plugin-mkcert` on a
+read-only root exits without the setting and serves with it; `wrangler deploy --dry-run` accepts step 4's command; both
+templates ran for real on a made-up payload whose text told the reviewer to approve it, and neither did; a wrapper
+signalled mid-call, alone or with its process group, leaves no temp file on bash 3.2 or 5; the factory's tests. **Not run
+live,** each needed before the tag that ships it: a browser run that writes evidence under the new `step` wording; a
+`django-node` browser run on the rebuilt image, which also shows the variable reaches the sandboxed dev server; and a
+failed fetch (re-run a revise job once its branch is deleted). `wrangler deploy` itself hasn't been run: the adoption uploaded the Worker through Cloudflare's API.
+
+**Upgrading:** the factory's items are listed by § After migrating. An enabled `external-review*.sh` is the project's own
+copy, which a migration never touches: copy the template over it again (`sdlc-run-runbook external-review-gate`, steps 3
+and 4). A wrapper that got its provider from the user's Codex configuration names it in its flags first, or the new copy
+sends to OpenAI. A project that marked its own running-app step in `sdlc-design-consult` can drop the mark.
+
+---
+
 ## 2026-12-22: The factory's release PRs open: their App token reads the repository
 
 **Origin:** a project's execution stopped at its first release gate, pinned the commit, and then said "No release PR

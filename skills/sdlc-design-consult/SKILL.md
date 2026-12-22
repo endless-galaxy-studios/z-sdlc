@@ -74,7 +74,16 @@ Before dispatching the designer, YOU gather all relevant context from multiple s
 4. Read related components that the design must integrate with
 5. Check `.claude/agent-memory/ui-ux-designer/` for prior design decisions
 
-#### 2b. Design Theory Research
+#### 2b. The Running App (when redesigning existing UI)
+
+**Look at the app before you redesign it.** Code gives you a screen's structure; only the rendered screen shows what people see. Options drawn from code alone redesign an imagined version of it. Skip this step for net-new UI, or when CD asks for a clean slate.
+
+1. **Capture every screen in scope,** at a phone width (about 390px) and a desktop width (about 1440px), or the sizes the surface really runs at. When the project has a verify skill (`.claude/skills/verify/SKILL.md`), follow it to start the app, and capture with Playwright MCP or another scripted browser. CD's own current screenshots count for the screens they show.
+2. **No way to run it?** Ask CD for screenshots of the screens still missing. In a headless run, don't stop for them: go on from the code, and say in the context brief and the result which screens nobody looked at.
+3. **Give the designer the captures,** as file paths it can read, with the context brief saying for each screen what exists today and what the request changes.
+4. **Build on what's there.** Each option says how it maps onto the current screen and where it departs from it. A departure CD didn't ask for that changes what the screen does or shows is a product decision: name it as one when you present the options, never as a visual choice.
+
+#### 2c. Design Theory Research
 
 Include general design principles in the context brief from your knowledge. Pick the 2-3 most relevant design theory areas based on the user's request:
 
@@ -93,7 +102,7 @@ Include general design principles in the context brief from your knowledge. Pick
 
 **Pre-extract key principles, checklists, and decision trees** and include them in the context brief. The designer needs the actual content.
 
-#### 2c. Web Research
+#### 2d. Web Research
 
 Use WebSearch to research UI/UX patterns relevant to the design task. Frame the search around:
 
@@ -103,7 +112,7 @@ Use WebSearch to research UI/UX patterns relevant to the design task. Frame the 
 
 Research comparable products in your domain area for reference patterns. For specialized surfaces (broadcast overlays, dashboards, data-heavy views), identify the industry-standard reference products for that context.
 
-#### 2d. SDLC Context
+#### 2e. SDLC Context
 
 Check the SDLC knowledge layer for context that should inform the design:
 
@@ -121,10 +130,11 @@ Check the SDLC knowledge layer for context that should inform the design:
    - Read `[sdlc-root]/knowledge/design/visual-design-rules.yaml` for color, typography, and visual hierarchy rules
    - Read `[sdlc-root]/knowledge/design/layout-principles.yaml` for layout grid and spacing systems
 
-#### 2e. Compile the Context Brief
+#### 2f. Compile the Context Brief
 
 Synthesize all research into a structured brief for the designer. This brief IS the designer's world — anything not in it doesn't exist for the agent. Include:
 - User requirements + screenshots described
+- What each screen in scope looks like today: the captures' file paths, and any screen nobody looked at (2b)
 - Codebase context (code, design tokens, domain constraints, agent memory)
 - Design theory content (actual principles and checklists, not just file names)
 - Web research findings (layout patterns, interaction patterns observed)
@@ -132,7 +142,7 @@ Synthesize all research into a structured brief for the designer. This brief IS 
 
 ### 3. Dispatch the Designer
 
-Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the `ui-ux-designer` entry and include the mapped knowledge files in the dispatch prompt. The design knowledge files read in Step 2d supply the theory content; the context-map ensures the agent receives its full knowledge context.
+Consult `[sdlc-root]/knowledge/agent-context-map.yaml` for the `ui-ux-designer` entry and include the mapped knowledge files in the dispatch prompt. The design knowledge files read in Step 2e supply the theory content; the context-map ensures the agent receives its full knowledge context.
 
 Dispatch the `ui-ux-designer` agent with this structure:
 
@@ -140,15 +150,15 @@ Dispatch the `ui-ux-designer` agent with this structure:
 DESIGN CONSULTATION REQUEST
 
 ## Context Brief
-[Full compiled brief from step 2e]
+[Full compiled brief from step 2f]
 
 ## Design Theory Requirement (MANDATORY)
-- For EXISTING UI: Audit current design first. Cite specific principles.
+- For EXISTING UI: Audit current design first, from the captures in the brief. Cite specific principles.
 - For NEW UI: Establish design foundations, then apply design theory systematically.
 - For ALL options: Ground every major decision in a named principle.
 - Design theory context is provided below — use it.
 
-[Paste pre-extracted theory content from step 2b]
+[Paste pre-extracted theory content from step 2c]
 
 ## Output: 2-3 DISTINCT Options
 
@@ -291,6 +301,8 @@ Do NOT start implementing. The design consultation ends with a direction and a h
 | "The agent produced good output without citing theory" | Check for theory references. Good-sounding output without theory backing is the failure mode this skill exists to prevent. |
 | "One concept is obviously right, skip the others" | The user decides. Present 2-3 options even when one seems dominant. |
 | "Skip the audit, we're designing from scratch" | If existing implementation exists, audit it. Understanding what's wrong informs what to build. |
+| "Reading the code is enough, I know what the app looks like" | Code shows structure, not what people see. Capture every screen in scope before the first dispatch (step 2b). |
+| "This option works better if the screen shows something else" | That's a product decision, not a visual one. Name it as one when you present the options. |
 | "Skip web research, I know what looks good" | Research grounds concepts in real-world patterns. Without it, designs are invented from training data. |
 | "The user just wants a quick opinion" | Give a quick opinion AND offer the full consultation. Quick opinions miss what structured analysis catches. |
 | "I'll skip reading the codebase, the designer knows it" | The designer starts fresh each dispatch. YOU gather context and pass it in. |
@@ -305,7 +317,7 @@ Do NOT start implementing. The design consultation ends with a direction and a h
 ## Integration
 
 - **Feeds into:** `sdlc-lite-plan` or `sdlc-plan` (for implementation)
-- **Uses:** `ui-ux-designer` agent, WebSearch (for design research), Playwright MCP (for visual mockups)
+- **Uses:** `ui-ux-designer` agent, WebSearch (for design research), Playwright MCP (for captures of the running app and visual mockups), the project's verify skill when it has one (`.claude/skills/verify/`, to start the app)
 - **Knowledge routing:** `[sdlc-root]/knowledge/agent-context-map.yaml` (dispatch-time injection), all 8 files under `[sdlc-root]/knowledge/design/`, `[sdlc-root]/disciplines/design.md`
 - **Complements:** `sdlc-idea` (conceptual exploration) — `sdlc-design-consult` explores visual direction, `sdlc-idea` explores conceptual direction. An idea brief from `sdlc-idea` can feed into `sdlc-design-consult` when the concept needs visual exploration.
 - **Does NOT replace:** `sdlc-review-code` (code review), `accessibility-auditor` (WCAG compliance on implemented code)

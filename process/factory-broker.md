@@ -215,7 +215,9 @@ written `factory-op`.
    before by a login no agent session uses: setup's first stage is the checkout's own script, so whoever can change
    it before it runs gets root (the factory's runner setup has the same rule). Put a runner registration token in
    `host/reg-token` first (as the factory's runner setup takes one; without it the runner installs but doesn't
-   register). The tier's first run names the repository: `sudo TIER_OWNER=<owner>/<repository> bash
+   register). Setup's first run prints a read-only deploy key and stops: add it to the repository, then run setup again.
+   The organization must allow deploy keys first (its Settings, Member privileges, Deploy keys): GitHub has them off in
+   a new organization, and turning them off later disables this one. The tier's first run names the repository: `sudo TIER_OWNER=<owner>/<repository> bash
    .github/factory/host/setup-production.sh`; later runs don't. Then write each `by: cd` secret where setup's `ACTION NEEDED` lines say. **Check:** setup's acceptance
    checks pass, and `sudo factory-op check` prints `"ok": true`.
 8. **[CD] Record a first `baseline`:** `sudo factory-op baseline NOTE` records the host's state, with the release

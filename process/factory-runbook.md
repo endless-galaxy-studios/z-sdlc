@@ -265,10 +265,13 @@ role, through the real route; an MCP token bound to the reader's connection fail
 2. **The suite's time, for a profile that needs it** (`django-node`'s `stack.suite_minutes`), on CD's go-ahead to
    use the runner host. `verify` won't start the full suite before the value exists, so time the run `verify django`
    makes, by hand, once, in the published job image, as root, in a fresh clone of the default branch. Where `docker`
-   needs `sudo`, give it to both `docker` commands, the login included, or the run can't use the login's credentials:
+   needs `sudo`, give it to both `docker` commands, the login included, or the run can't use the login's credentials.
+   The login's username is a GitHub username, never an email address, and its password is a personal access token
+   (classic) with `read:packages`: the registry takes no account password and no fine-grained token. Afterwards,
+   `docker logout ghcr.io` and delete the token: jobs pull with their own.
 
    ```bash
-   docker login ghcr.io             # a token that can read the image's package
+   docker login ghcr.io -u <GitHub username>    # paste the classic token when asked
    git clone <repository URL> /tmp/suite-time && cd /tmp/suite-time    # a throwaway clone
    docker run --rm -it -v "$PWD":/w -w /w <image.repository>@<image.digest> bash
    # The rest runs inside the container.
@@ -326,7 +329,8 @@ role, through the real route; an MCP token bound to the reader's connection fail
   - a fresh copy of the default branch on the host (`git archive` over SSH when the host has no
     GitHub credential);
   - setup, then `check`. The `factory-broker` bundle's setup prints a read-only deploy key on its
-    first run and stops, for its daily drift fetch: add it, then run setup again.
+    first run and stops, for its daily drift fetch: add it, then run setup again. The organization must allow deploy
+    keys first (its Settings, Member privileges, Deploy keys): GitHub has them off in a new organization.
 
   Re-run setup after any change to a file in the operations digest (`gates.py`, the broker,
   `ops.json`).
@@ -351,9 +355,10 @@ only the default branch.
   host serving it.
 - **A production tier's first `baseline`,** if § 1 C3 chose one, and its drills before the first real release: a restore,
   a rollback, a fix-forward, a hung pre-deploy step. The rollback drill also proves the revert's path:
-  a revert PR can fail a required check (a contract check, for one), and whether a ruleset's
-  pull-request bypass covers a failing required check is to be shown in the drill, not assumed. The
-  fallback is removing the check from the ruleset for that one merge, then restoring it.
+  a revert PR can fail a required check (a contract check, for one). A pull-request bypass has been seen to merge past
+  a required check that hadn't reported yet, so a bypass merge doesn't wait for CI: whoever uses one looks at the
+  checks first. Whether it covers a check that reported a failure hasn't been shown: show it in the drill, never
+  assume it. The fallback is removing the check from the ruleset for that one merge, then restoring it.
 - **Every scheduled alarm has an outside heartbeat** (§ 4.6).
 - **The Enablement record** has nothing open that isn't named as deferred, with its owner.
 - **One real issue has gone through** (§ 3.5).

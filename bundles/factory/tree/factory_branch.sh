@@ -93,10 +93,11 @@ authed() {
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="$auth" "$@"
 }
 
-# fetch <branch> [depth]: print its commit.
+# fetch <branch> [depth]: print its commit. Each step returns its own failure: callers run it inside $(...), where
+# set -e doesn't reach, and a failed fetch would otherwise print FETCH_HEAD as the commit and succeed.
 fetch() {
-  authed git fetch -q ${2:+--depth="$2"} origin "refs/heads/$1"
-  git rev-parse FETCH_HEAD
+  authed git fetch -q ${2:+--depth="$2"} origin "refs/heads/$1" || return 1
+  git rev-parse FETCH_HEAD || return 1
   rm -f .git/FETCH_HEAD
 }
 

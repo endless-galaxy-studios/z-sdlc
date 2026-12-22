@@ -336,7 +336,9 @@ class Verify(Repo):
 
     def with_deadline(self, seconds_from_now, ceiling_ms=7200000):
         lines = [ln for ln in self.recorded() if not ln.startswith(("deadline=", "ceiling="))]
-        self.set_conf(roots=lines + [f"deadline={int(time.time()) + seconds_from_now}", f"ceiling={ceiling_ms}"])
+        deadline = int(time.time()) + seconds_from_now
+        self.set_conf(roots=lines + [f"deadline={deadline}", f"ceiling={ceiling_ms}"])
+        return deadline
 
     def test_a_clean_run_passes(self):
         self.stubs()
@@ -358,13 +360,18 @@ class Verify(Repo):
 
     def test_every_django_run_is_capped_at_the_time_left_before_the_deadline(self):
         self.stubs()
-        self.with_deadline(3600)
         for args in (("django", "shop"), ("django",)):
             with self.subTest(args=args):
                 self.calls.unlink(missing_ok=True)
+                left = self.with_deadline(3600) - 25 * 60
+                # verify reads the clock somewhere in its run, so the cap is bounded by the clock on either side of
+                # it, however slow the machine is.
+                before = int(time.time())
                 r = self.run_verify(*args)
+                after = int(time.time())
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertLessEqual(abs(self.cap() - (3600 - 25 * 60)), 5)
+                self.assertLessEqual(self.cap(), left - before)
+                self.assertGreaterEqual(self.cap(), left - after)
 
     def test_the_cap_never_passes_the_recorded_ceiling_less_two_minutes(self):
         self.stubs()
@@ -520,16 +527,22 @@ class Verify(Repo):
         self.stubs()
         self.with_deadline(3 * 3600)
         write(self.root / "bin/sleep", '#!/usr/bin/env bash\nexec /bin/sleep "$@"\n', 0o755)
-        proc = subprocess.Popen(["bash", str(self.opt / "verify"), "django", "shop"], cwd=self.repo,
-                                env={**self.env, "FORCE_TIMEOUT": "124"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True)
-        time.sleep(4)  # past the run, into the 65 s wait
+        log = self.root / "verify.err"
+        with log.open("w") as err:
+            proc = subprocess.Popen(["bash", str(self.opt / "verify"), "django", "shop"], cwd=self.repo,
+                                    env={**self.env, "FORCE_TIMEOUT": "124"}, stdout=subprocess.DEVNULL, stderr=err)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        # Past the run, into the 65 s wait: verify says when it starts, however long a busy machine takes to get there.
+        limit = time.time() + 60
+        while "waiting 65 s" not in log.read_text():
+            self.assertIsNone(proc.poll(), log.read_text())
+            self.assertLess(time.time(), limit, log.read_text())
+            time.sleep(0.1)
         sent = time.time()
         proc.terminate()
-        out, err = proc.communicate(timeout=15)
-        self.assertEqual(proc.returncode, 143, out + err)
-        self.assertLess(time.time() - sent, 6)
-        self.assertIn("waiting 65 s", err)
+        self.assertEqual(proc.wait(timeout=30), 143, log.read_text())
+        self.assertLess(time.time() - sent, 20)  # well short of the 65 s
 
     def test_print_shows_the_cap_or_refuses_it(self):
         self.with_deadline(3 * 3600)
@@ -697,7 +710,7 @@ class Files(unittest.TestCase):
         text = (PROFILE / "Dockerfile").read_text()
         for part in ("FROM python:3.10-slim-bookworm", "FROM node:22-bookworm-slim", "ge 22.22.2", "pnpm@10.33.0",
                      "postgresql-18 postgresql-18-pgvector", "ge '0.8.0'", "ge '5:7.0.15-1~deb12u6'",
-                     "/opt/factory/mkcert", "sha256sum -c -", "mkcert-v1.4.4-linux-$arch"):
+                     "/opt/factory/mkcert", "sha256sum -c -", "mkcert-v1.4.4-linux-$arch", "ENV TRUST_STORES=nss"):
             self.assertIn(part, text)
         self.assertNotIn("corepack", text.replace("not corepack", ""))
         self.assertNotIn(":latest", text)

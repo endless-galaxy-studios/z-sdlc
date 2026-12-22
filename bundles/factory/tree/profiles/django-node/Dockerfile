@@ -61,6 +61,10 @@ RUN arch="$(dpkg --print-architecture)" \
       "https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-$arch" \
  && echo "$sha  /opt/factory/mkcert" | sha256sum -c - \
  && chmod 755 /opt/factory/mkcert
+# mkcert installs its CA where TRUST_STORES says, every store when it's unset. The sandbox's system store is read-only,
+# so mkcert fails there and the dev server never starts. nss names only a browser's own store, which mkcert skips when
+# there is none: the certificate is made either way, and a factory browser spec ignores who signed it.
+ENV TRUST_STORES=nss
 
 # Redis must carry the 2025 Lua fixes (CVE-2025-49844, -46817, -46818, -46819; DSA-6020-1): EVAL stays
 # enabled for projects that script Redis. Debian backports them without changing 7.0.15, so compare the package.

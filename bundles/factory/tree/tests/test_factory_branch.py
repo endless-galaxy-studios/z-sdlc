@@ -126,6 +126,15 @@ class Check(FactoryBranch):
         self.assertIn(f"::error::{self.BRANCH} is at {self.head}, not {'0' * 40}", r.stderr)
         self.assertEqual(r.stdout, "")
 
+    def test_a_fetch_that_fails_stops_there(self):
+        # Inside $(...), where set -e doesn't reach: the failure has to come back as fetch's own.
+        r = self.run_script("check", "factory/no-such-branch", self.head, "code")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("refs/heads/factory/no-such-branch", r.stderr)  # git's own reason
+        self.assertNotIn("FETCH_HEAD", r.stderr)
+        self.assertNotIn("pushed to since this run started", r.stderr)
+
     def test_what_the_publish_guard_refuses_is_refused(self):
         # Not a lockfile: the guard refuses none for what it is (D2 rule 2, CD 2026-12-21); only a project's own
         # production list can name one (D4 rule 13's fallback), which this test doesn't read.
