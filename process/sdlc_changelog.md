@@ -37,6 +37,25 @@ Each entry contains:
 
 ---
 
+## 2026-12-21: The factory's tests clone as a job's checkout does, and a release runs them
+
+**Origin:** a project that installed the factory bundle. Its CI failed twice in 30 runs, on branches that touched no factory file, in two different tests of `tests/test_factory_branch.py`, each with `fatal: shallow file has changed since we read it`.
+
+**What happened:** after a fetch, git may start `git maintenance` detached, and its repack rewrites `.git/shallow` whenever it gets there. A fetch running at that moment sees the file change under it and stops. The tests fetch twice in a row in a clone one commit deep. A real job does too, but `actions/checkout` sets `gc.auto` to 0 in its checkout, which stops the repack; the tests' clones didn't. With the repack held until the second fetch was under way, 12 of 12 fetches failed without the setting and 0 of 12 with it. The bundle's tests had never run in this repository's CI: they need an installed project, so on GitHub they first ran in the projects that install a release.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/tests/test_factory_branch.py`, `test_open_work.py`, `test_implement_guard.py`** — the shallow clones that stand in for a job's checkout set `gc.auto` to 0, as `actions/checkout` does. A new test fails if the writer's first fetch starts a repack. The factory's runtime code is unchanged.
+2. **`.github/workflows/factory-bundle.yml`, `tests/factory_bundle_project.py`** (source repo only) — install the bundle into an empty project, as the import's proof does, and run the workflow policy and the factory's tests there, on changes to the bundle.
+3. **`.github/workflows/release.yml`** — a release waits for those tests on the tagged commit.
+4. **`CLAUDE.md`** § Versioning — says so.
+
+The incubator takes the test change with `zsdlc-import-factory --to-incubator`.
+
+**Rationale:** the fixture now matches what it stands in for, which removes the race; retrying the fetch would only hide it. A test that fails a few times in a hundred passes most single runs, so the new test checks for the repack itself instead of waiting for the collision.
+
+---
+
 ## 2026-12-21: The public repo names none of the organization's projects, public ones included
 
 **Origin:** the prompt audit found `CLAUDE.md` saying commits name "no project of the organization's" while check 6 covered only private projects, and while `CLAUDE.md` itself named the memory-graph adapter. CD (2026-12-21) settled it: none, public projects included.

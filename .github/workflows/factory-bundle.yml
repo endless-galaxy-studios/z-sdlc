@@ -1,0 +1,50 @@
+name: Factory bundle tests
+
+# The factory's own tests, run in an empty project with the bundle installed, which is where they work
+# (tests/factory_bundle_project.py). Without this they first run on GitHub in the projects that install a release.
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - 'bundles/factory/**'
+      - 'skeleton/manifest.json'
+      - 'tests/factory_bundle_project.py'
+      - '.claude/skills/zsdlc-import-factory/scripts/import_factory.py'
+      - '.github/workflows/factory-bundle.yml'
+  pull_request:
+    paths: *paths
+  workflow_call:  # release.yml, before it publishes a tag
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # The tests alone take 7.5 to 10 minutes on a hosted runner.
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install PyYAML
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check 'PyYAML==6.0.3'
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install the bundle into an empty project
+        run: python tests/factory_bundle_project.py "$RUNNER_TEMP/project"
+
+      - name: Workflow policy
+        working-directory: ${{ runner.temp }}/project
+        run: python .github/factory/workflow_policy.py .github/workflows
+
+      - name: Factory unit tests
+        working-directory: ${{ runner.temp }}/project
+        run: python -m unittest discover -s .github/factory/tests

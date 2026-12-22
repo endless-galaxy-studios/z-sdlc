@@ -9,7 +9,14 @@ permissions:
   contents: write
 
 jobs:
+  # The factory bundle's tests, on the tagged commit: no release goes out with them failing.
+  factory-bundle:
+    uses: ./.github/workflows/factory-bundle.yml
+    permissions:
+      contents: read
+
   release:
+    needs: factory-bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
