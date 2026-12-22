@@ -7,13 +7,14 @@ refuses the call with a reason the agent reads: commit what is done and return u
 (a subagent: hand back to the agent that started it). The agent still makes its own commit and says what's left; the
 prompt stays as the second line of defense, and the step's timeout as the last.
 
-  install <settings file> --pause FILE [--start FILE --minutes N --margin M]
+  install <settings file> [--pause FILE [--start FILE --minutes N --margin M]] [--leftovers STATE --excludes FILE
+          --workspace DIR]
         write Claude Code's managed settings (/etc/claude-code/managed-settings.json in the job's container) with this
         hook on every tool's PreToolUse, run by this interpreter from this file's own path ($CHECKS, frozen before the
         agent), and allowManagedHooksOnly. Managed hooks are the ones the settings file's disableAllHooks leaves on
         (a hook in that file is off with the rest), and allowManagedHooksOnly keeps the repository's own hooks off as
         disableAllHooks does. Refuses to replace a file that's there: the job image ships none.
-  check --pause FILE [--start FILE --minutes N --margin M] [--leftovers STATE --excludes FILE --workspace DIR]
+  check [--pause FILE [--start FILE --minutes N --margin M]] [--leftovers STATE --excludes FILE --workspace DIR]
         the hook: reads the PreToolUse event on stdin; prints a deny decision, or nothing to let the call go on.
         --pause: the file pause_watch.sh keeps there while factory:pause is on the issue. --start: the file touched
         just before the agent step, which is stopped --minutes after it starts; from --margin minutes before that, the
@@ -21,6 +22,9 @@ prompt stays as the second line of defense, and the step's timeout as the last.
         main agent hands in its result (below), remembering what it said in STATE; --excludes, the job's frozen
         excludes, as agent_job.sh bundle reads them; --workspace, the checkout (the job's, whatever directory the
         agent is in).
+
+Implement installs it with both; revise with --leftovers alone, since the pause and the time budget tell the agent to
+return unfinished, which a revision has no status for. One of the two is required.
 
 Before the result (CD, 2026-12-21): when the main agent calls the tool that returns its result (StructuredOutput, the
 pinned Claude Code's) and the checkout has anything it didn't commit, the call is refused once, naming what's left, so
@@ -83,7 +87,7 @@ def new_work(event):
 
 def why(pause, start, minutes, margin, now):
     """The reason new work is refused now, or None."""
-    if pause.exists():
+    if pause is not None and pause.exists():
         return PAUSED
     if start is not None:
         try:
@@ -166,7 +170,7 @@ def arguments(argv):
         s = sub.add_parser(name)
         if name == "install":
             s.add_argument("settings")
-        s.add_argument("--pause", required=True)
+        s.add_argument("--pause")
         s.add_argument("--start")
         s.add_argument("--minutes", type=int, default=0)
         s.add_argument("--margin", type=int, default=0)
@@ -174,13 +178,17 @@ def arguments(argv):
         s.add_argument("--excludes", default="/dev/null")
         s.add_argument("--workspace")
     a = p.parse_args(argv)
+    if a.pause is None and a.leftovers is None:
+        p.error("--pause or --leftovers: a hook with neither does nothing")
     if a.start is not None and not 0 <= a.margin < a.minutes:
         p.error("--start needs --minutes above --margin")
     return a
 
 
 def install(a):
-    command = [sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "check", "--pause", a.pause]
+    command = [sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "check"]
+    if a.pause is not None:
+        command += ["--pause", a.pause]
     if a.start is not None:
         command += ["--start", a.start, "--minutes", str(a.minutes), "--margin", str(a.margin)]
     if a.leftovers is not None:
@@ -206,7 +214,7 @@ def check(a):
         return
     if not isinstance(event, dict):
         return
-    pause, start = pathlib.Path(a.pause), pathlib.Path(a.start) if a.start else None
+    pause, start = pathlib.Path(a.pause) if a.pause else None, pathlib.Path(a.start) if a.start else None
     out = decide(event, pause, start, a.minutes, a.margin)
     # The leftover check only while the agent may still act: not paused, and not past the time budget.
     if out is None and a.leftovers and why(pause, start, a.minutes, a.margin, time.time()) is None:

@@ -400,6 +400,17 @@ jobs:
           [ -s "$CHECKS/mcp-expected.json" ] \
             || { echo "::error::services.py wrote no expected list at $CHECKS/mcp-expected.json, so the MCP check couldn't judge this run; not starting the agent"; exit 1; }
 
+      # The check before the result (pause_hook.py --leftovers; process/factory.md D2 rule 4): when the agent hands
+      # in its result with anything left uncommitted in the checkout, the call is turned back once, naming it, so it
+      # commits what's part of the work and removes what isn't. Only that: implement's pause and time-budget refusals
+      # tell its agent to return unfinished, which a revision has no status for. In Claude Code's managed settings, in
+      # this job's container only, with allowManagedHooksOnly, as implement's.
+      - name: Install the leftover check
+        shell: bash
+        run: |
+          /usr/local/bin/python3 -I "$CHECKS/pause_hook.py" install /etc/claude-code/managed-settings.json \
+            --leftovers "$RUNNER_TEMP/leftovers-told" --excludes "$CHECKS/excludes" --workspace "$GITHUB_WORKSPACE"
+
       # What the agent writes from here on is its own; a step that ends with no result keeps it (session_log.sh).
       - name: Mark the agent's start
         shell: bash

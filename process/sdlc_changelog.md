@@ -37,6 +37,34 @@ Each entry contains:
 
 ---
 
+## 2026-12-22: Revise's agent hears what it left uncommitted before it returns (the factory imported from the incubator, 3170117..36c39fe)
+
+**Origin:** the check before the result (2026-12-21) went into implement alone, since only implement installed the
+factory's hook. CD (2026-12-22): revise, which also writes code, gets it too.
+
+**What changed:**
+1. **`process/factory.md`,** D2 rule 4: implement's and revise's agent hear about leftovers before they return;
+   revise installs the check alone.
+2. **The factory bundle** (imported from the incubator, 3170117..36c39fe):
+   - `factory-revise.yml`: an "Install the leftover check" step before the agent installs `pause_hook.py --leftovers`
+     in the container's managed settings, as implement's stop hook is installed.
+   - `pause_hook.py`: `--pause` is optional, so a job can install the leftover check alone. Implement's pause and
+     time-budget refusals tell its agent to return `unfinished`, which a revision has no status for. A hook with
+     neither is refused.
+   - Tests: `test_pause_hook.py`. The incubator also took this repository's test fix (its gc.auto clones) and
+     `factory.md`'s three wording edits, so its copies match.
+
+**Live run,** in the incubator: scratch issue 442 went through triage (direct fix) and `factory-implement` to draft
+PR 444; a change request asked for a one-line edit and two untracked files made with the Write tool, one to remove
+once told and one never to commit or delete. `factory-revise` run 50965231413: the agent's first `StructuredOutput`
+was turned back naming both files; it removed the first and returned, was told again about the one left, and its
+third return went through. The writer published the edit, its comment said "**Not published:** … `docs/scratch/
+revise-keep.tmp`", and the `revise-leftovers` artifact kept it. PR 444 and the issue were closed after.
+
+**Upgrading:** none required.
+
+---
+
 ## 2026-12-21: The factory's tests clone as a job's checkout does, and a release runs them
 
 **Origin:** a project that installed the factory bundle. Its CI failed twice in 30 runs, on branches that touched no factory file, in two different tests of `tests/test_factory_branch.py`, each with `fatal: shallow file has changed since we read it`.

@@ -254,6 +254,25 @@ class Command(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("refusing to replace it", r.stderr)
 
+    def test_the_leftover_check_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            settings = root / "managed-settings.json"
+            subprocess.run([sys.executable, "-I", str(FACTORY / "pause_hook.py"), "install", str(settings),
+                            "--leftovers", str(root / "told"), "--workspace", str(root)], check=True)
+            [group] = json.loads(settings.read_text())["hooks"]["PreToolUse"]
+            command = shlex.split(group["hooks"][0]["command"])
+            self.assertEqual(command[4:], ["--leftovers", str(root / "told"), "--excludes", "/dev/null", "--workspace",
+                                           str(root)])
+            # No pause: new work goes on, whatever the tool.
+            r = subprocess.run(group["hooks"][0]["command"], shell=True, input=json.dumps(bash("npm test")),
+                               capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, ""))
+        # Neither: a hook that would do nothing is refused.
+        r = self.run_hook("{}")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--pause or --leftovers", r.stderr)
+
     def test_a_budget_needs_more_minutes_than_its_margin(self):
         for minutes, margin in (("20", "20"), ("10", "20"), ("240", "-1")):
             with self.subTest(minutes=minutes, margin=margin):
@@ -304,6 +323,25 @@ class Wiring(unittest.TestCase):
                     self.assertIs(json.loads((FACTORY / settings).read_text())["disableAllHooks"], True)
                     jobs_checked += 1
         self.assertGreater(jobs_checked, 0)
+
+    def test_revise_installs_the_check_before_the_result_alone(self):
+        # Revise has no pause and no unfinished status: the leftover check only, before its agent starts.
+        job = yaml.safe_load((FACTORY.parent / "workflows" / "factory-revise.yml").read_text())["jobs"]["revise"]
+        steps = job["steps"]
+        names = [s.get("name") or s.get("uses", "") for s in steps]
+        hook = names.index("Install the leftover check")
+        agent = next(i for i, s in enumerate(steps) if "claude-code-action" in s.get("uses", ""))
+        self.assertLess(hook, agent)
+        run = " ".join(steps[hook]["run"].replace("\\\n", " ").split())
+        self.assertIn('/usr/local/bin/python3 -I "$CHECKS/pause_hook.py" install /etc/claude-code/managed-settings.json '
+                      '--leftovers "$RUNNER_TEMP/leftovers-told" --excludes "$CHECKS/excludes" '
+                      '--workspace "$GITHUB_WORKSPACE"', run)
+        self.assertNotIn("--pause", run)
+        self.assertNotIn("--start", run)
+        # The settings its agent step loads turn every other hook off, so a managed one is the one that runs.
+        args = steps[agent]["with"]["claude_args"]
+        settings = re.search(r"--settings \$\{\{ env\.CHECKS \}\}/(\S+)", args)[1]
+        self.assertIs(json.loads((FACTORY / settings).read_text())["disableAllHooks"], True)
 
     def test_the_hook_is_frozen_with_the_other_scripts(self):
         # agent_job.sh freeze copies every *.py beside it to $CHECKS, where the installed command runs it from.
