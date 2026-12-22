@@ -795,6 +795,24 @@ class Result(unittest.TestCase):
             with self.assertRaises(guard.Refused, msg=json.dumps(kw)):
                 guard.check_result(self.ok(**kw))
 
+    def test_a_question_after_committed_work_publishes(self):
+        # CD, 2026-12-22: the commits of a needs-input stop are published so CD's answer carries them on.
+        q = [{"found": "", "ask": "Which export?", "why": "", "options": []}]
+        asked = self.ok(status="needs-input", reason="Phase 3 needs your call", questions=q)
+        for stage in ("implement", "execute"):
+            guard.check_result(asked, stage)
+        self.assertIn("**Waiting on your answer:** the run stopped to ask you something, on the issue. This PR holds the "
+                      "work so far, and your answer there carries it on from here. Phase 3 needs your call", self.body(asked))
+        # It needs a question, a title and a full brief, as any code PR does; a document stage never publishes one.
+        for bad in (dict(asked, questions=[]), dict(asked, title=""), dict(asked, brief=brief(summary=""))):
+            with self.assertRaises(guard.Refused):
+                guard.check_result(bad)
+        with self.assertRaises(guard.Refused):
+            guard.check_result(dict(self.plan(status="needs-input"), questions=q), "plan")
+        # Questions still belong to a needs-input stop alone.
+        with self.assertRaises(guard.Refused):
+            guard.check_result(self.ok(questions=q))
+
     def test_gate_stop(self):
         stop = self.ok(status="awaiting-approval", gate="G1")
         guard.check_result(stop, "execute")

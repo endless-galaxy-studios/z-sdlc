@@ -15,6 +15,11 @@ an execution's approved plan, matched whole when it's read. A record from before
 retired may name the comparison's advisor (its PR is on its own branch, factory/<n>-impl-<advisor>): it still reads as
 a record, and nothing carries it on.
 
+A run that stops to ask CD something after it committed work (status needs-input; CD, 2026-12-22) publishes that
+work too, and its question comment carries a record marked `"asked": true`, with the question's reason as left: CD's
+answer, through the question's stage marker (pr=), continues from it, and nothing else does. A halt's lift and a
+carry-on leave such a record alone, since the run is waiting for CD's answer, not for a lift.
+
 Implement's continue_pr carries on from a PR's head when the newest record for that PR names that head, as well as
 from the head the last finished gate ran on: a push since either wasn't part of the stop. A run that continued and
 pushed nothing (it failed early) leaves the head where the record has it, so retrying it is accepted.
@@ -81,11 +86,16 @@ LEFT_MAX = 2000
 
 
 def left(result):
-    """What an unfinished stop left (its reason), or None when the result isn't one."""
-    if not isinstance(result, dict) or result.get("status") != "unfinished":
+    """What an unfinished stop left (its reason), or a question stop's reason, or None when the result is neither."""
+    if not isinstance(result, dict) or result.get("status") not in ("unfinished", "needs-input"):
         return None
     what = result.get("reason")
-    return what.strip() if isinstance(what, str) and what.strip() else None
+    if isinstance(what, str) and what.strip():
+        return what.strip()
+    # A question stop with no reason still leaves a record its answer continues from: its first question says it.
+    asks = result.get("questions") if result.get("status") == "needs-input" else None
+    first = asks[0].get("ask") if isinstance(asks, list) and asks and isinstance(asks[0], dict) else None
+    return first.strip() if isinstance(first, str) and first.strip() else None
 
 
 def record(result, pr, head, run, plan=""):
@@ -98,7 +108,8 @@ def record(result, pr, head, run, plan=""):
     if plan and not PLAN.fullmatch(plan):
         raise ValueError("a record's plan isn't one implement takes")
     data = {"v": 1, "pr": pr, "head": head, "run": run, "left": what if len(what) <= LEFT_MAX else what[:LEFT_MAX - 1] + "…"}
-    return {**data, **({"plan": plan} if plan else {})}
+    # A question stop's record waits for CD's answer (asked): only the answer continues it.
+    return {**data, **({"plan": plan} if plan else {}), **({"asked": True} if result["status"] == "needs-input" else {})}
 
 
 def valid(data):
@@ -107,7 +118,8 @@ def valid(data):
             and isinstance(data.get("head"), str) and bool(SHA.fullmatch(data["head"]))
             and isinstance(data.get("left"), str)
             and (not data.get("plan") or (isinstance(data["plan"], str) and bool(PLAN.fullmatch(data["plan"]))))
-            and (not data.get("advisor") or (isinstance(data["advisor"], str) and bool(ADVISOR.fullmatch(data["advisor"])))))
+            and (not data.get("advisor") or (isinstance(data["advisor"], str) and bool(ADVISOR.fullmatch(data["advisor"]))))
+            and data.get("asked", True) is True)
 
 
 def newest(comments, app_id, pr):
@@ -136,7 +148,8 @@ def result_work(result, gates_left=False):
     unfinished = result.get("status") == "escalated" and any(
         isinstance(f, dict) and f.get("severity") in ("critical", "major") and isinstance(f.get("summary"), str)
         and f["summary"].lstrip().startswith("Unfinished") for f in result.get("findings") or [])
-    if result.get("status") in ("unfinished", "awaiting-approval") or gates_left:
+    # A question stop that published its work left the rest of it for after CD's answer.
+    if result.get("status") in ("unfinished", "awaiting-approval", "needs-input") or gates_left:
         return "execution"
     if unfinished:
         return "revision" if "responses" in result else "execution"

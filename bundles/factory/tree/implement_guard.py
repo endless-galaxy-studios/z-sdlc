@@ -908,8 +908,11 @@ def published_document(text, stage):
 
 def check_result(result, stage="implement", titled=True):
     """The result's own rules. titled=False for a document revision, whose PR keeps its title."""
-    # A code stage that stops before its time limit, or for factory:pause, publishes what it committed (unfinished.py).
-    publishable = ("done", "escalated", "unfinished") if stage in CODE_STAGES else ("split",) if stage == "split" \
+    # A code stage that stops before its time limit, or for factory:pause, publishes what it committed (unfinished.py), and
+    # so does one that stops to ask CD something after it committed work (needs-input; CD, 2026-12-22): its question
+    # goes on the issue, and CD's answer carries the PR on.
+    publishable = ("done", "escalated", "unfinished", "needs-input") if stage in CODE_STAGES else ("split",) \
+        if stage == "split" \
         else ("awaiting-approval", "escalated")
     if stage == "execute":
         # Stopped before a production gate (design rule D4): the work so far opens or extends the PR.
@@ -922,8 +925,10 @@ def check_result(result, stage="implement", titled=True):
             raise Refused("an execution stopped at a gate needs the gate's ID (G1, G2, ...)")
     elif gate:
         raise Refused("only an execution stopped at a production gate names a gate")
-    if result.get("questions"):
+    if result.get("questions") and result["status"] != "needs-input":
         raise Refused(f"a {result['status']} result carries questions")
+    if result["status"] == "needs-input" and not result.get("questions"):
+        raise Refused("a needs-input result asks no question")
     if stage in DOC_STAGES:
         document = result["document"]
         if not document.startswith(DOC_PREFIX) or not document.endswith(".md") \
@@ -2145,6 +2150,9 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     if result.get("status") == "unfinished":
         lines += [f"**Unfinished:** the run stopped before it finished, with this left: {literal(result['reason'])} "
                   f"The issue's comment says how to carry it on.", ""]
+    if result.get("status") == "needs-input":
+        lines += [f"**Waiting on your answer:** the run stopped to ask you something, on the issue. This PR holds the "
+                  f"work so far, and your answer there carries it on from here. {literal(result['reason'])}", ""]
     if serious and code:
         lines += ["**Escalated: findings are open for you to decide.** They are under Review focus.", ""]
     elif serious:

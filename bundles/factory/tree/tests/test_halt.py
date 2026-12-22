@@ -518,6 +518,20 @@ class Pause(Halting):
         self.assertIn("Lifted `factory:pause`. Re-ran `factory-plan.yml` for #7. Carrying on #45 from where it stopped. "
                       "Not carrying on #46: an advisor comparison's PR, which the factory no longer runs.", body)
 
+    def test_lift_leaves_a_question_stop_for_cds_answer(self):
+        # A run that asked CD something after committing work published it with an asked record: the lift doesn't
+        # continue it, since only CD's answer to the question does (CD, 2026-12-22).
+        self.data[f"{R}/issues/7"]["labels"] = [{"name": "factory:needs-input"}]
+        self.data[f"{R}/issues/45"]["labels"] = [{"name": "factory:pause"}]
+        self.data[f"{R}/issues/7/comments?per_page=100"] = [
+            app_comment(1, '<!-- factory-halt: {"v":1,"label":"factory:pause"} -->\nPaused.'),
+            app_comment(2, record(45, "b" * 40, plan=PLAN, asked=True) + "\nImplement stopped for your input.")]
+        r = self.halt("lift", "7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = [w["call"] for w in self.writes() if "call" in w]
+        self.assertFalse(any("factory-implement.yml" in c for c in calls), calls)
+        self.assertIn(f"{R}/issues/45/labels/factory:pause", [w["path"] for w in self.writes() if w["method"] == "DELETE"])
+
     def test_lift_starts_again_a_run_the_pause_stopped_before_its_first_commit(self):
         self.data[f"{R}/issues/7"]["labels"] = []
         self.data[f"{R}/issues/45"]["labels"] = []

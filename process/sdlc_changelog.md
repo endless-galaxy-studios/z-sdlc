@@ -37,6 +37,58 @@ Each entry contains:
 
 ---
 
+## 2026-12-22: A question after committed work keeps it, and CD's answer carries it on (the factory imported from the incubator, 36c39fe..5f00b1c)
+
+**Origin:** a project's execution built and committed Phases 1 and 2 of an approved plan, then stopped with
+`needs-input` at a phase triage, as `sdlc-execute` says to. Only a publishing status was bundled, the job discards its
+workspace, and the question's stage marker named no PR, so CD's answer would have restarted the execution from the
+default branch with both phases gone. Two skills disagreed: `sdlc-implement` said a question commits nothing and a
+restart begins from the base, while `sdlc-execute` said completed phases stay. CD (2026-12-22): fix it. The design was
+checked with Codex, which chose this over routing the question through `escalated` (CD's reply on that draft only
+revises or parks it, never continues the remaining phases), and then the code, whose seven findings are fixed.
+
+**What changed:**
+1. **Skills:** `sdlc-execute` and `sdlc-lite-execute` gain "A question after finished work": a headless run that stops
+   with `needs-input` after a phase finished commits every completed phase first, with the result doc so far, and
+   fills `title` and `brief`; a question before Phase 1 commits nothing. Phase triage's rule points to it.
+   `sdlc-implement` says a direct fix asks before any work, and that one asking after a commit is kept the same way.
+2. **`process/factory.md`,** the unfinished-work record: a question after committed work keeps it, and how.
+3. **The factory bundle** (imported from the incubator, 36c39fe..5f00b1c):
+   - Package: a `needs-input` with commits since the base is bundled; with none, nothing changes. A tracked change it
+     left is a warning, never the question's loss.
+   - Writer: `implement_guard` lets `needs-input` publish for implement and execute (questions, title and brief
+     required), and its PR body says it waits on the answer. The question comment leads with the stage marker naming
+     the PR (`pr=`), an unfinished record marked `"asked": true` (its `left` the reason, or the first question), and
+     the head's stop record (`work: execution`, so nothing marks the draft ready). A failed check, push, download or
+     token never costs the question: it goes up without a PR and names the `implement-bundle` artifact. A continued
+     PR's head is recorded before its description update.
+   - Resume: an `asked` record is continued only by a run CD's answer started (its claim), whose prompt says CD
+     answered and where; a halt's lift and a carry-on leave it alone. A continued execution no longer fails in a project
+     without the production tier's `production/ops.json`.
+   - `pause_hook.py`: the leftover check skips `needs-input`, `rescope` and `failed`, whose skills say not to commit.
+   - Tests: `test_unfinished.py` (records, the comment's markers, the package step's decision run in a repository, the
+     writer's wiring, the continue refusing without a claim), `test_implement_guard.py`, `test_reply_act.py`,
+     `test_halt.py`, `test_agent_job.py`, `test_pause_hook.py`, `test_mcp_check.py`.
+
+**Live runs,** in the incubator, on a real issue (#96, the Models page follow-ups), with CD's comment asking for a two-phase
+plan that stops before its API change:
+- `factory-plan` run 50983757899 wrote the plan (PR 447), which CD approved with 1a and merged.
+- `factory-implement` run 50990243569 built, reviewed and committed Phase 1, then stopped with `needs-input` before
+  Phase 2. It published draft PR 448, and its question comment led with `factory-stage: execute plan=… pr=448`, an
+  unfinished record with `"asked": true` and the head's stop record (`work: execution`); the issue took
+  `factory:needs-input`. CI passed on the draft and the CI watch ran, and it stayed a draft.
+- CD answered 1a on the issue: `factory-resume` (claim 7940630347) restarted execution with `continue_pr=448`, and
+  `factory-implement` run 50996366117 started from the PR's head with "Headless restart after your question", finished
+  on PR 448 with Phase 1's commit kept, and recorded the head done and ready.
+- **Not run live:** an answer posted on the PR rather than the issue, a halt's lift and a carry-on leaving an `asked`
+  record alone, a continue with no claim refused, a question whose commits fail to publish, a direct fix asking after a
+  commit, and a continued execution in a project without the production tier. Each has unit tests; none needs
+  production or a runner failure to produce.
+
+**Upgrading:** none required.
+
+---
+
 ## 2026-12-22: Revise's agent hears what it left uncommitted before it returns (the factory imported from the incubator, 3170117..36c39fe)
 
 **Origin:** the check before the result (2026-12-21) went into implement alone, since only implement installed the

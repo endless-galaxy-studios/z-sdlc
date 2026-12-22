@@ -488,6 +488,10 @@ class Act(unittest.TestCase):
         now = self.code_pr(label="factory:review-capped", row="review-capped", unfinished={"40": rec})
         now["state"]["heads"] = {"40": "execution"}
         self.assertEqual(ra.carry_on_case(now), ("continue", 40))
+        # A question stop's record (asked) waits for CD's answer to the question: carrying on never continues it.
+        now = self.code_pr(label="factory:review-capped", row="review-capped", unfinished={"40": {**rec, "asked": True}})
+        now["state"]["heads"] = {"40": "execution"}
+        self.assertEqual(ra.carry_on_case(now), ("unfinished", 40))
 
     def test_carrying_on_with_kept_requests_revises_them(self):
         # CD never says a thing twice (CD, 2026-12-15): a revision that ran out of time kept CD's requests (the ledger's

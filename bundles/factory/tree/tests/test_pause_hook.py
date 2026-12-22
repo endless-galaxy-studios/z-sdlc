@@ -164,6 +164,21 @@ class BeforeTheResult(unittest.TestCase):
         self.assertIn("changes to tracked files and untracked files you didn't commit: a.txt, scripts/.probe", reason)
         self.assertIsNone(self.result())
 
+    def test_only_a_result_that_publishes(self):
+        # A question, a rescope or a failure commits nothing its skill doesn't say to: the check would only push the
+        # agent to commit, or to undo the edits its skill says to leave.
+        (self.repo / "x.txt").write_text("x")
+        for status in ("needs-input", "rescope", "failed"):
+            with self.subTest(status=status):
+                self.assertIsNone(pause_hook.before_result(call("StructuredOutput", status=status), self.state,
+                                                           str(self.repo), str(self.excludes)))
+        self.assertFalse(self.state.exists())
+        for status in ("done", "escalated", "unfinished", "awaiting-approval"):
+            with self.subTest(status=status):
+                self.state.unlink(missing_ok=True)
+                self.assertIsNotNone(pause_hook.before_result(call("StructuredOutput", status=status), self.state,
+                                                              str(self.repo), str(self.excludes)))
+
     def test_only_the_main_agents_result(self):
         (self.repo / "x.txt").write_text("x")
         self.assertIsNone(self.result(agent="a1"))

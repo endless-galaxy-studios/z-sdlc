@@ -71,6 +71,8 @@ A failed gate stops execution; CD decides whether to roll back, retry or stop. T
 
 **Headless restart.** When the prompt restarts this deliverable at a named stage (an answer to a phase triage, a DECIDE finding, an escalated review, a production gate's result, or an unfinished stop), read the plan, the partial result doc and the earlier result's `notes`. Skip phases already complete, and continue from the stopped phase, or from the review loop at the recorded round with the frozen round-1 roster. Never redo a completed phase or restart the round count. After a gate, the prompt carries the gate's result: if the gate succeeded and every report-back field is present, record it in the result doc's Gates section and continue with the phase after the gate; otherwise stop with `needs-input`, saying what failed or is missing. The review loop after a gate starts at round 1. After an unfinished stop (the earlier run stopped before its time limit, `[sdlc-root]/process/headless-mode.md` § Stop before a time limit), you start from the commit it left, and the prompt says what it left: read what is committed, then carry on at the first step not done. Each headless stop's `notes` carry what a restart needs: completed phases and their commits, the current phase, and during review the round number, frozen roster and open-findings table (`[sdlc-root]/process/headless-mode.md` § Resuming).
 
+**A question after finished work.** Whenever a headless run stops with `needs-input` after a phase has finished (a phase triage, a phase gated on a prerequisite, a decision for CD), first commit every completed phase (each is committed as it finishes) and the result doc so far, and fill `title` and `brief` for the work as it stands. The factory publishes those commits as a draft PR, and CD's answer carries it on from there, so a finished phase is never redone. A question before Phase 1 commits nothing.
+
 ## The Process
 
 ```dot
@@ -198,7 +200,7 @@ Triage: BUILD
 ```
 
 Verbose form (use when any of these triggers fires):
-- **Triage ≠ BUILD** — SKIP or REVISE_PLAN (stop and wait for CD confirmation; document SKIPs in the result doc under 'Skipped Phases'; do not self-modify the approved plan). **Headless run:** stop with status `needs-input`, giving the phase, SKIP or REVISE_PLAN, and the reason; completed phases stay, and the phase is neither skipped nor rewritten until CD answers (`[sdlc-root]/process/headless-mode.md`).
+- **Triage ≠ BUILD** — SKIP or REVISE_PLAN (stop and wait for CD confirmation; document SKIPs in the result doc under 'Skipped Phases'; do not self-modify the approved plan). **Headless run:** stop with status `needs-input`, giving the phase, SKIP or REVISE_PLAN, and the reason, after committing the finished phases (A question after finished work, above). The phase is neither skipped nor rewritten until CD answers (`[sdlc-root]/process/headless-mode.md`).
 - **Pattern found** — LSP `goToImplementation`/`findReferences` or Grep surfaced a precedent that's actively shaping the implementation (cite the path)
 - **External data** — the phase reads from any source other than the codebase (URL, repo, API, document)
 - **Dependency re-check** — the Phase plan table needs amending (mid-execution re-sequencing, late-discovered conflict)

@@ -553,13 +553,33 @@ class Bundle(Repo):
         # revise-doc's two: a resolve publishes only a document ready for approval again; a revision either way.
         self.assertEqual(calls["factory-revise-doc.yml"], [["awaiting-approval"], ["awaiting-approval", "escalated"]])
         calls = {wf: c[-1] for wf, c in calls.items()}
-        self.assertEqual(calls["factory-implement.yml"], ["done", "escalated", "unfinished", "awaiting-approval"])
+        # Implement's list is an array its step sets: the publishing statuses, or needs-input alone when the agent
+        # asked after committing work (CD, 2026-12-22), which a question with nothing committed never bundles.
+        self.assertEqual(calls["factory-implement.yml"], ["${publishing[@]}"])
+        text = (FACTORY.parent / "workflows" / "factory-implement.yml").read_text()
+        self.assertIn("publishing=(done escalated unfinished awaiting-approval)", text)
+        guard = text.split("publishing=(done escalated unfinished awaiting-approval)", 1)[1].split("publishing=(needs-input)", 1)[0]
+        self.assertIn('if [ "$status" = needs-input ]', guard)
+        self.assertIn('rev-list --count "$BASE..HEAD")" -gt 0 ]', guard)
+        calls["factory-implement.yml"] = ["done", "escalated", "unfinished", "awaiting-approval"]
         self.assertEqual([wf for wf, statuses in calls.items() if any(s.endswith("?") for s in statuses)],
                          ["factory-revise.yml"])
         r = self.bundle_run("done", *calls["factory-implement.yml"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("::error::status done but the agent made no commit", r.stdout)
         self.assertFalse(self.bundle.exists())
+
+    def test_a_question_after_committed_work_is_bundled_and_never_refused(self):
+        # needs-input, which implement passes only when the agent committed before asking: the commits are bundled for
+        # the writer, and a tracked change left uncommitted is a warning, never the question's loss.
+        self.commit()
+        (self.repo / "a.txt").write_text("changed\n")
+        r = self.bundle_run("needs-input", "needs-input")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::the agent asked with changes to tracked files uncommitted; they're not published:\n  a.txt",
+                      r.stdout)
+        self.assertTrue(self.bundle.exists())
+        self.assertEqual(self.lines("output"), ["bundle=yes"])
 
     def test_uncommitted_changes_are_refused_after_bundling(self):
         self.commit()

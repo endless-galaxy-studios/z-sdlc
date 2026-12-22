@@ -368,8 +368,12 @@ class Halt:
         records, recorded = {}, set()
         for kind, payload in since:
             if kind == "unfinished" and unfinished.valid(payload):
-                records[payload["pr"]] = payload
                 recorded.add(payload.get("run"))
+                # A question stop's record waits for CD's answer, which continues it; the lift doesn't.
+                if payload.get("asked"):
+                    records.pop(payload["pr"], None)
+                else:
+                    records[payload["pr"]] = payload
         # A run the pause stopped before its first commit failed (nothing to publish) and left no record: start it
         # again, once. One that published (a record, or done) or is still stopping is left as it is.
         for kind, s in since:

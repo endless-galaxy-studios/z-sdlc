@@ -74,6 +74,8 @@
 #                       refuse uncommitted changes, but for $CHECKS/excludes. A publishing status written
 #                       with a trailing ? (quoted, so the shell doesn't glob it: revise's 'done?') may also
 #                       come back with no commit: then there is no bundle, and the same check of the tree.
+#                       needs-input, which implement passes only when the agent committed before asking, never
+#                       fails on a tracked change: the question must reach CD, so it's a warning.
 #   stats               the run's cost, turns and models (from EXEC, the execution file) as the step
 #                       output stats, for the agent record the publish guard checks
 #   knowledge           which knowledge files the run's agents opened (knowledge_record.py record: from EXEC, or
@@ -525,7 +527,11 @@ case "$cmd" in
       echo "::error::status $status but the agent made no commit"; exit 1
     fi
     tracked=$(jq -r '.tracked[] | "  \(.)"' <<< "$leftovers")
-    if [ -n "$tracked" ]; then
+    if [ -n "$tracked" ] && [ "$status" = needs-input ]; then
+      # A question stop publishes its commits so CD's answer can carry them on: an uncommitted change never costs the
+      # question, and goes unpublished, named here.
+      echo "::warning::the agent asked with changes to tracked files uncommitted; they're not published:"; printf '%s\n' "$tracked" | head -20 || true
+    elif [ -n "$tracked" ]; then
       echo "incomplete=yes" >> "$GITHUB_OUTPUT"
       echo "::error::status $status but the agent left changes to tracked files uncommitted:"; printf '%s\n' "$tracked" | head -20 || true
       exit 1

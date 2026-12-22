@@ -26,8 +26,9 @@ prompt stays as the second line of defense, and the step's timeout as the last.
 Implement installs it with both; revise with --leftovers alone, since the pause and the time budget tell the agent to
 return unfinished, which a revision has no status for. One of the two is required.
 
-Before the result (CD, 2026-12-21): when the main agent calls the tool that returns its result (StructuredOutput, the
-pinned Claude Code's) and the checkout has anything it didn't commit, the call is refused once, naming what's left, so
+Before the result (CD, 2026-12-21): when the main agent calls the tool that returns a result that publishes
+(StructuredOutput, the pinned Claude Code's; not needs-input, rescope or failed, which commit nothing their skill
+doesn't say to) and the checkout has anything it didn't commit, the call is refused once, naming what's left, so
 the agent commits what's part of the work and removes what isn't while it still can. The same leftovers a second time
 go through: the agent's Write tool can make a file its sandboxed Bash can't remove, and an untracked file never stops
 the result (agent_job.sh bundle), so a leftover it can't clear never strands the run. Not while paused or past the time
@@ -110,6 +111,7 @@ def decide(event, pause, start=None, minutes=0, margin=0, now=None):
 
 
 RESULT_TOOL = "StructuredOutput"
+QUIET = ("needs-input", "rescope", "failed")
 MAX_LEFTOVERS_TOLD = 20
 LEFTOVERS = ("Before you return: the checkout has {what} you didn't commit: {paths}. Commit what is part of the work, and "
              "remove what isn't (a probe or scratch file), then return again. A change to a tracked file must be "
@@ -139,6 +141,12 @@ def before_result(event, state, workspace, excludes):
     """A deny decision for the main agent's result call while the checkout holds leftovers it hasn't been told about,
     or None. STATE keeps the last set it was told, so the same set goes through the second time."""
     if event.get("tool_name") != RESULT_TOOL or event.get("agent_id"):
+        return None
+    # Only a result that publishes: a question, a rescope or a failure commits nothing it wasn't told to (a question
+    # after committed work publishes that, and anything else is named and left), so the check would only tell the agent
+    # to do what its skill says not to.
+    given = event.get("tool_input")
+    if isinstance(given, dict) and given.get("status") in QUIET:
         return None
     found = leftovers(workspace, excludes)
     if not found or not (found[0] or found[1]):

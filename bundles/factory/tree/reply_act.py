@@ -262,7 +262,8 @@ def carry_on_case(now):
     if any(o["workflow"] == "factory-implement.yml" for o in now["state"].get("owed") or []):
         return "resume", pr["number"]
     rec = (now["state"].get("unfinished") or {}).get(str(pr["number"]))
-    if rec and rec.get("head") == pr.get("head"):
+    # A question stop's record (asked) is continued by CD's answer to the question, never by a carry-on.
+    if rec and rec.get("head") == pr.get("head") and not rec.get("asked"):
         return ("retired" if rec.get("advisor") else "continue"), pr["number"]
     if not pr.get("draft"):
         return "merge", pr["number"]

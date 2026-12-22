@@ -102,8 +102,10 @@ class Record(unittest.TestCase):
     def test_an_unfinished_stop_is_its_status_and_what_is_left_its_reason(self):
         self.assertEqual(unfinished.left(result()), LEFT)
         self.assertEqual(unfinished.left(result(left="  the export  ")), "the export")
-        for status in ("done", "escalated", "awaiting-approval", "needs-input"):
+        for status in ("done", "escalated", "awaiting-approval"):
             self.assertIsNone(unfinished.left(result(status=status)))
+        # A question stop's reason is its record's left (CD, 2026-12-22: a question after committed work keeps it).
+        self.assertEqual(unfinished.left(result(status="needs-input")), LEFT)
         for empty in ("", "   ", None):
             self.assertIsNone(unfinished.left(result(left=empty)))
 
@@ -124,6 +126,25 @@ class Record(unittest.TestCase):
         # A record whose plan isn't one implement takes reads as no record.
         line = markers.marker("unfinished", {"v": 1, "pr": 45, "head": HEAD, "run": 9, "left": LEFT, "plan": "../x"})
         self.assertIsNone(unfinished.newest([by_app(line)], APP, 45))
+
+    def test_a_question_with_no_reason_still_leaves_a_record(self):
+        asked = dict(result(status="needs-input", left="  "),
+                     questions=[{"found": "", "ask": "Which export?", "why": "", "options": []}])
+        self.assertEqual(unfinished.record(asked, 45, HEAD, 9)["left"], "Which export?")
+        self.assertIsNone(unfinished.left(dict(asked, questions=[])))
+
+    def test_a_question_stops_record_waits_for_cds_answer(self):
+        data = unfinished.record(result(status="needs-input", left="Phase 3 needs your call"), 45, HEAD, 9)
+        self.assertEqual(data, {"v": 1, "pr": 45, "head": HEAD, "run": 9, "left": "Phase 3 needs your call", "asked": True})
+        self.assertTrue(unfinished.valid(data))
+        self.assertNotIn("asked", unfinished.record(result(), 45, HEAD, 9))
+        # asked is true or absent: anything else isn't a record.
+        for bad in (False, "yes", 1):
+            with self.subTest(bad=bad):
+                self.assertFalse(unfinished.valid({**data, "asked": bad}))
+        # It's still the newest record for its PR, which implement's continue reads.
+        line = markers.marker("unfinished", data)
+        self.assertEqual(unfinished.newest([by_app(line)], APP, 45), data)
 
     def test_what_is_left_is_cut_in_the_record(self):
         long = "Unfinished: " + "x" * 5000
@@ -176,6 +197,8 @@ class Stopped(unittest.TestCase):
 
     def test_what_the_run_itself_leaves(self):
         self.assertEqual(unfinished.result_work(result()), "execution")
+        # A question stop that published its work: the rest waits for CD's answer.
+        self.assertEqual(unfinished.result_work(result(status="needs-input")), "execution")
         self.assertEqual(unfinished.result_work(dict(result(status="awaiting-approval"), findings=[])), "execution")
         # An execution short of its plan's production gates, whatever its review said.
         self.assertEqual(unfinished.result_work(escalated("A decision for you"), gates_left=True), "execution")
@@ -323,7 +346,8 @@ class Continue(unittest.TestCase):
 
     PLAN = "docs/current_work/sdlc-lite/d7_fix_plan.md"
 
-    def carry_on(self, comments, pr_head=HEAD, plan="", gates=(), pr_ref="factory/7-impl", real_gates=False):
+    def carry_on(self, comments, pr_head=HEAD, plan="", gates=(), pr_ref="factory/7-impl", real_gates=False,
+                 production=True, claim="321"):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             checks = root / "checks"
@@ -342,8 +366,9 @@ class Continue(unittest.TestCase):
             prod = root / ".github" / "factory" / "production"
             prod.mkdir(parents=True)
             # A production tier with an empty catalog: a project's own production/ isn't the bundle's, so the test
-            # never reads one.
-            (prod / "ops.json").write_text('{"operations": {}}\n')
+            # never reads one. Without it, a project with no production tier.
+            if production:
+                (prod / "ops.json").write_text('{"operations": {}}\n')
             (root / "bin").mkdir()
             (root / "bin" / "gh").write_text(GH)
             (root / "bin" / "gh").chmod(0o755)
@@ -359,7 +384,7 @@ class Continue(unittest.TestCase):
                    "FAKE_GH_FIXTURE": str(root / "fixture.json"), "FAKE_GH_LOG": str(root / "gh.log"),
                    "STUB_LOG": str(root / "stub.log"), "AGENT_JOB_LOG": str(root / "agent-job.log"), "GITHUB_OUTPUT": str(root / "output"), "RUNNER_TEMP": str(root / "tmp"),
                    "CHECKS": str(checks), "GITHUB_REPOSITORY": "o/r", "BRANCH": "factory/7-impl", "ISSUE_NUMBER": "7",
-                   "CONTINUE_PR": "45", "PLAN": plan, "FAKE_GATES": json.dumps(list(gates)),
+                   "CONTINUE_PR": "45", "PLAN": plan, "FAKE_GATES": json.dumps(list(gates)), "REPLY_CLAIM": claim,
                    "GITHUB_ENV": str(root / "env"), "GITHUB_WORKSPACE": str(root)}
             r = subprocess.run(["bash", "--noprofile", "--norc", "-c", continue_block()], env=env, cwd=root,
                                capture_output=True, text=True)
@@ -416,6 +441,36 @@ class Continue(unittest.TestCase):
         self.assertEqual(files["gate-results.json"], {"plan": None, "gates": [], "cd_comments": []})
         self.assertEqual(files["unfinished.json"]["head"], HEAD)
 
+    def test_cds_answer_carries_on_a_question_stops_record(self):
+        # The question stop published its work (CD, 2026-12-22): its asked record at the PR's head is continued, and
+        # the restart says CD answered, where the answer is, and to carry on from the step the question was about.
+        rec = record_comment(head=HEAD, plan=self.PLAN, left="Phase 3 needs your call", asked=True)
+        r, outputs, files, _ = self.carry_on([rec], plan=self.PLAN, real_gates=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prompt = outputs["FACTORY_PROMPT"]
+        self.assertIn("Headless restart after your question: the earlier run stopped to ask CD something, and CD's answer "
+                      "restarted this run (the issue context's claimed field holds the reply, and answers the picks of the "
+                      "options). this deliverable's draft PR is #45.", prompt)
+        self.assertIn("carry on from the step the question was about, as CD's answer says: never redo a finished one", prompt)
+        self.assertNotIn("its time budget, or CD's factory:pause", prompt)
+        self.assertEqual(files["unfinished.json"], {"pr": 45, "head": HEAD, "run": 9, "left": "Phase 3 needs your call"})
+
+    def test_a_question_stops_record_needs_cds_answer(self):
+        # Re-running a continue with no claim (no reply restarted it) never goes on as if CD had answered.
+        rec = record_comment(head=HEAD, plan=self.PLAN, left="Phase 3 needs your call", asked=True)
+        r, outputs, files, _ = self.carry_on([rec], plan=self.PLAN, real_gates=True, claim="")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("PR #45 waits for CD's answer to the question its run asked", r.stdout)
+        self.assertNotIn("FACTORY_PROMPT", outputs)
+
+    def test_an_execution_carries_on_in_a_project_without_the_production_tier(self):
+        # No production/ops.json (the production tier is its own bundle): no gates to read, and the continue goes on.
+        r, outputs, files, _ = self.carry_on([record_comment(head=HEAD, plan=self.PLAN)], plan=self.PLAN, real_gates=True,
+                                             production=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Headless restart after an unfinished stop", outputs["FACTORY_PROMPT"])
+        self.assertEqual(files["gate-results.json"]["gates"], [])
+
     def test_a_record_is_carried_on_with_its_own_plan(self):
         # An advisor comparison's record (from before it was retired) is carried on by nothing.
         for record, plan in (({}, self.PLAN), ({"plan": self.PLAN}, ""), ({"advisor": "opus"}, "")):
@@ -453,7 +508,8 @@ def report_step():
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class Report(unittest.TestCase):
-    def comment(self, res, plan="", continue_pr="", paused="", knowledge=None, fixture=None, tier=None):
+    def comment(self, res, plan="", continue_pr="", paused="", knowledge=None, fixture=None, tier=None,
+                pr_url="https://github.com/o/r/pull/45", bundle="yes"):
         """The report step's comment. tier: whether the copy has the production tier (its operations catalog);
         None leaves it as the project has it."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -474,7 +530,7 @@ class Report(unittest.TestCase):
             env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "GH_TOKEN": "t", "READ_TOKEN": "t",
                    "GH_REPO": "o/r", "FAKE_GH_FIXTURE": str(root / "fixture.json"), "FAKE_GH_LOG": str(root / "gh.log"),
                    "GITHUB_STEP_SUMMARY": str(root / "summary"), "RESULT": json.dumps(res),
-                   "PR_URL": "https://github.com/o/r/pull/45", "PUBLISHED_HEAD": HEAD, "FOCUS": "", "PLAN": plan,
+                   "PR_URL": pr_url, "PUBLISHED_HEAD": HEAD if pr_url else "", "FOCUS": "", "PLAN": plan, "BUNDLE": bundle,
                    "DEFAULT_BRANCH": "main", "RUN_ID": "9", "ISSUE_NUMBER": "7", "RUN_URL": "https://run",
                    "CONTINUE_PR": continue_pr, "PAUSED": paused}
             if knowledge is not None:
@@ -596,25 +652,121 @@ class Report(unittest.TestCase):
     def test_a_continued_fix_that_needs_input_resumes_on_its_pr(self):
         ask = dict(result(status="needs-input"), findings=[],
                    questions=[{"found": "", "ask": "Which export format?", "why": "", "options": []}])
-        r, body = self.comment(ask, continue_pr="45")
+        # Nothing committed this segment: no bundle, no push, and the question resumes on the PR it continued.
+        r, body = self.comment(ask, continue_pr="45", pr_url="", bundle="")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(body.startswith("<!-- factory-stage: implement pr=45 -->\n<!-- factory-questions: "), body)
         self.assertEqual(markers.read(by_app(body), "questions", APP)["stage"], "implement")
         self.assertIn("**1. Which export format\\?**", body)
         self.assertIn("_Reply on this issue to restart implement._", body)
 
+    def test_a_question_after_committed_work_publishes_it_and_resumes_on_its_pr(self):
+        # CD, 2026-12-22: an execution that asks at a phase triage after finishing phases keeps them. Its comment leads
+        # with the marker naming the PR it published to, the record the answer continues from (asked) and the head's
+        # stop record (execution work left, so the draft isn't marked ready).
+        ask = dict(result(status="needs-input", left="Phase 3 needs your call"), findings=[],
+                   questions=[{"found": "Two exports exist.", "ask": "Which one?", "why": "", "options": []}])
+        r, body = self.comment(ask, plan=Continue.PLAN)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        top = body.split("\n")
+        self.assertEqual(top[0], f"<!-- factory-stage: execute plan={Continue.PLAN} pr=45 -->")
+        rec = markers.read(by_app(body), "unfinished", APP)
+        self.assertEqual(rec, {"v": 1, "pr": 45, "head": HEAD, "run": 9, "left": "Phase 3 needs your call",
+                               "plan": Continue.PLAN, "asked": True})
+        self.assertEqual(markers.read(by_app(body), "stopped", APP)["work"], "execution")
+        self.assertNotIn('"ready":true', body)
+        self.assertEqual(markers.read(by_app(body), "questions", APP)["stage"], "execute")
+        self.assertIn("The work so far is on https://github.com/o/r/pull/45, a draft. Your answer, here or on the PR, "
+                      "carries it on from there.", body)
+        # Its markers lead the comment, ahead of any prose.
+        self.assertTrue(all(line.startswith("<!-- factory-") for line in top[:4]), top[:4])
+
+    def test_a_question_whose_work_couldnt_be_published_still_reaches_cd(self):
+        ask = dict(result(status="needs-input"), findings=[],
+                   questions=[{"found": "", "ask": "Which one?", "why": "", "options": []}])
+        r, body = self.comment(ask, plan=Continue.PLAN, pr_url="", bundle="yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(body.startswith(f"<!-- factory-stage: execute plan={Continue.PLAN} -->\n"), body)
+        self.assertIn("The work it committed couldn't be published, so your answer starts it again. Its commits are in "
+                      "this run's implement-bundle artifact for 7 days.", body)
+        self.assertNotIn("factory-unfinished", body)
+        # A continued PR's: the answer carries on from the PR as the earlier run left it.
+        r, body = self.comment(ask, plan=Continue.PLAN, continue_pr="45", pr_url="", bundle="yes")
+        self.assertTrue(body.startswith(f"<!-- factory-stage: execute plan={Continue.PLAN} pr=45 -->\n"), body)
+        self.assertIn("starts it again from PR #45 as it was before this run.", body)
+
     def test_an_execution_that_needs_input_resumes_as_execution(self):
         ask = dict(result(status="needs-input"), findings=[],
                    questions=[{"found": "Two exports exist.", "ask": "Which one?", "why": "",
                                "options": [{"label": "CSV", "consequence": "Simple.", "recommended": True},
                                            {"label": "JSON", "consequence": "Nested.", "recommended": False}]}])
-        r, body = self.comment(ask, plan=Continue.PLAN)
+        # Asked before any commit: no PR, so CD's answer starts the execution from the default branch.
+        r, body = self.comment(ask, plan=Continue.PLAN, pr_url="", bundle="")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(body.startswith(f"<!-- factory-stage: execute plan={Continue.PLAN} -->\n"), body)
+        self.assertNotIn("factory-unfinished", body)
+        self.assertNotIn("factory-stopped", body)
         self.assertEqual(markers.read(by_app(body), "questions", APP)["stage"], "execute")
         self.assertIn("- **1a. CSV** (recommended): Simple\\.", body)
         self.assertIn("Your reply restarts implement._", body)
         self.assertTrue(body.rstrip().endswith("<sub>factory implement · [run](https://run)</sub>"), body)
+
+
+
+class QuestionWiring(unittest.TestCase):
+    """The writer publishes a question stop's commits only once they check, and a question whose commits don't check or
+    don't push still reaches CD (CD, 2026-12-22)."""
+
+    def steps(self):
+        writer = yaml.safe_load(WORKFLOW.read_text())["jobs"]["writer"]["steps"]
+        return {s.get("id") or s.get("name"): s for s in writer}
+
+    def test_nothing_unchecked_is_pushed(self):
+        steps = self.steps()
+        for sid in ("publish-token", "pr"):
+            self.assertEqual(steps[sid]["if"], "needs.implement.outputs.bundle == 'yes' && steps.check.outcome == 'success'")
+
+    def test_only_a_question_carries_on_past_a_failed_check_or_push(self):
+        steps = self.steps()
+        for sid in ("check", "pr"):
+            self.assertEqual(steps[sid]["continue-on-error"], "${{ needs.implement.outputs.status == 'needs-input' }}")
+        # The comment step, and the token it posts with, run for a question whatever happened to publishing its work.
+        for name in ("Comment and label", "app"):
+            self.assertEqual(steps[name]["if"],
+                             "${{ !cancelled() && (success() || needs.implement.outputs.status == 'needs-input') }}")
+        self.assertEqual(steps["Comment and label"]["env"]["BUNDLE"], "${{ needs.implement.outputs.bundle }}")
+
+    def test_a_continued_question_rewrites_the_prs_description(self):
+        run = self.steps()["pr"]["run"]
+        self.assertIn('[ "$STATUS" = needs-input ]; then\n    gh api -X PATCH', run)
+        # The head is recorded (url) before the description update, which may fail without losing the question's PR.
+        self.assertLess(run.index('echo "url=$GITHUB_SERVER_URL/$GH_REPO/pull/$CONTINUE_PR"'), run.index("gh api -X PATCH"))
+        # A failed lookup goes on to open the PR, whose failure deletes the branch, rather than leave it behind.
+        self.assertIn("""--json url --jq '.[0].url // ""') || url=\"\"""", run)
+
+    def test_the_package_step_bundles_a_question_only_with_commits(self):
+        # The rendered step's own decision, run in a repository: none past the base bundles nothing, one bundles it.
+        step = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["implement"]["steps"] if s.get("id") == "package"][0]
+        run = step["run"]
+        block = run[run.index("publishing=(done"):run.index('"$CHECKS/agent_job.sh" bundle')]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            g = ["git", "-c", "user.name=t", "-c", "user.email=t@e"]
+            subprocess.run(g + ["init", "-q"], cwd=repo, check=True)
+            subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "base"], cwd=repo, check=True)
+            base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+
+            def publishing(status):
+                r = subprocess.run(["bash", "-euo", "pipefail", "-c", block + 'echo "${publishing[@]}"'], cwd=repo,
+                                   env={**os.environ, "BASE": base, "status": status}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return r.stdout.split()
+
+            for status in ("needs-input", "done"):
+                self.assertEqual(publishing(status), ["done", "escalated", "unfinished", "awaiting-approval"], status)
+            subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "phase 1"], cwd=repo, check=True)
+            self.assertEqual(publishing("needs-input"), ["needs-input"])
+            self.assertEqual(publishing("done"), ["done", "escalated", "unfinished", "awaiting-approval"])
 
 
 if __name__ == "__main__":

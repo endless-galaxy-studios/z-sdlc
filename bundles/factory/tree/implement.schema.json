@@ -39,7 +39,7 @@
       "maxLength": 600
     },
     "title": {
-      "description": "PR title, at most 72 characters; empty for needs-input, rescope and failed",
+      "description": "PR title, at most 72 characters; empty for rescope, failed and a needs-input with nothing committed (one after committed work publishes it as a draft PR, so it has a title)",
       "type": "string",
       "maxLength": 72
     },

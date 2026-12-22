@@ -902,12 +902,17 @@ class PlanningPlacement(unittest.TestCase):
             step = next(s for s in steps if s.get("id") == step_id)
             self.assertIn("soft-save", step["run"], step_id)
             self.assertLess(step["run"].index("soft-save"), step["run"].index("resume_state.py\" save"), step_id)
-        # Every other new step in the four workflows has no condition of its own beyond its job's.
+        # Every other new step in the four workflows has no condition of its own beyond its job's, but implement's comment
+        # step, which only widens it: a question reaches CD even when publishing its work failed (CD, 2026-12-22).
+        widened = "${{ !cancelled() && (success() || needs.implement.outputs.status == 'needs-input') }}"
         for name in ("factory-implement.yml", "factory-revise.yml", "factory-revise-doc.yml"):
             for job in self.flows[name]["jobs"].values():
                 for step in job.get("steps") or []:
                     if "soft-notice" in str(step.get("run", "")):
-                        self.assertNotIn("if", step, name)
+                        if name == "factory-implement.yml" and step.get("name") == "Comment and label":
+                            self.assertEqual(step.get("if"), widened)
+                        else:
+                            self.assertNotIn("if", step, name)
 
     def test_a_session_is_marked_kept_only_after_its_soft_record_is_saved(self):
         # Under `set -e` a failing soft-save would otherwise leave an uploaded session with no work.soft.json, which the
