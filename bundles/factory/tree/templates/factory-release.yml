@@ -31,15 +31,16 @@ permissions: {}
 concurrency:
   group: >-
     ${{ github.event_name == 'workflow_dispatch' && format('factory-release-{0}', inputs.issue_number) ||
-        (github.event.label.name == 'factory:go' && github.event.sender.type != 'Bot')
+        (github.event.label.name == 'factory:go' && (github.event.sender.type != 'Bot' || github.event.sender.login == '%{sessions.login?}'))
         && format('factory-release-{0}', github.event.issue.number) || github.run_id }}
 
 jobs:
   release:
-    # A person, never a bot (the App's own label changes start workflows too); or the reply handler's dispatch.
+    # A person, or CD's sessions (people.py), no other bot (the App's own label changes start workflows too); or the
+    # reply handler's dispatch.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'factory:go' && github.event.sender.type != 'Bot' &&
+      (github.event.label.name == 'factory:go' && (github.event.sender.type != 'Bot' || github.event.sender.login == '%{sessions.login?}') &&
        github.event.issue.state == 'open')
     runs-on: ubuntu-latest
     environment: %{environments.writer}

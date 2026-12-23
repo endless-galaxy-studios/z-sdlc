@@ -20,9 +20,9 @@ factory.json is left alone.
 
 --sessions creates the sessions App instead (process/factory.md, Enablement step 13): the identity Claude Code
 sessions on CD's machine work as in the product's repositories (session_identity.py). It may write contents, pull
-requests and issues and read Actions, checks and statuses; never workflows, administration, secrets or
-environments, which are infra and setup, CD's own login. Its key stays on CD's machine (by default
-~/.config/agent-sessions/<organization>.pem). factory.json is left alone.
+requests, issues and workflow files, start and cancel workflow runs, change a repository's settings, rulesets,
+environments, secrets and variables, and read checks and statuses; nothing of the organization's. Its key stays on CD's
+machine (by default ~/.config/agent-sessions/<organization>.pem). factory.json is left alone.
 """
 import argparse
 import html
@@ -214,13 +214,14 @@ def sessions_done(app, key, org):
         print(f"create_app: the App has {granted}, not {SESSIONS_PERMISSIONS}: fix it in its settings before use")
     print(f"""
 Created {app['slug']}, the App Claude Code sessions on your machine work as in the product's repositories; its
-private key is {key}, readable by you only. Infra and setup stay your own login.
+private key is {key}, readable by you only. The organization's settings stay your own login.
 1. Install it on the organization, for the product's repositories only (Only select repositories), never the
    ones that hold infra or setup: https://github.com/apps/{app['slug']}/installations/new
 2. Record it on this machine, naming the same repositories; new sessions in their clones then work as the App:
      python3 .github/factory/session_identity.py install {org} --client-id {app['client_id']} --key {key} \
        --repo <repository> [--repo <repository> ...]
-   (process/factory.md, Enablement step 13).""")
+3. In each product's .github/factory/factory.json, set sessions.login to {app['slug']}[bot] and run render.py, so the
+   factory takes your sessions' labels, replies and reviews as yours (process/factory.md, Enablement step 13).""")
     return 0
 
 

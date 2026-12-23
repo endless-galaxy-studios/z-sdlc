@@ -11,7 +11,9 @@ Usage: python3 -I people.py is-cd --login <login> --type <User|Bot|...>
 Environment: GH_TOKEN (a read token), GH_REPO or GITHUB_REPOSITORY.
 
 The rule: a reply (or a label) is CD's when its author is a person (`type` "User") whom the repository's collaborator
-permission API says can push: admin, maintain or write. Who counts is who the repository's permissions let push:
+permission API says can push: admin, maintain or write. Or when its author is the sessions App's bot, which CD's own
+Claude Code sessions work as (factory.json `sessions.login`; CD, 2026-12-22): CD speaks through it, under a name of its
+own. No other bot is ever CD, the factory's own App included. Who counts is who the repository's permissions let push:
 one person's own organization, or the people an organization gives write. Never `author_association`: the workflow token can't see private organization membership, so a private member's
 comments read as CONTRIBUTOR, and any collaborator's would count as CD's. The permission call is the one
 revise_gate.sh and factory-release.yml already make with github.token. A 404 means not a collaborator: a plain no.
@@ -20,9 +22,12 @@ revise_gate.sh and factory-release.yml already make with github.token. A 404 mea
 import json
 import os
 import re
+import pathlib
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import settings  # noqa: E402
 
 PUSH = frozenset({"admin", "maintain", "write"})
 # A GitHub login (an Enterprise Managed User's has an underscore; an App's bot user ends in [bot]): anything else
@@ -34,17 +39,33 @@ class Unknown(Exception):
     """The permission check failed: whether this is CD isn't known."""
 
 
+def sessions_login():
+    """The sessions App's bot login, or "" when the project has none. Raises OSError or ValueError when the settings
+    can't be read: never read as none."""
+    login = (settings.load().get("sessions") or {}).get("login") or ""
+    if login and not (isinstance(login, str) and login.endswith("[bot]") and LOGIN.fullmatch(login)):
+        raise ValueError(f"factory.json sessions.login isn't an App's bot user: {login!r}")
+    return login
+
+
 class People:
-    def __init__(self, permission):
-        """permission(login) -> the permission name, or None for a 404 (not a collaborator); raises Unknown."""
+    def __init__(self, permission, sessions=None):
+        """permission(login) -> the permission name, or None for a 404 (not a collaborator); raises Unknown.
+        sessions: the sessions App's bot login, factory.json's by default."""
         self.permission = permission
+        self.sessions = (sessions_login() if sessions is None else sessions).casefold()
         self._seen = {}
 
     def is_cd(self, user):
         """Whether user ({login, type}) is CD. Raises Unknown when the permission check failed."""
-        if not isinstance(user, dict) or user.get("type") != "User":
+        if not isinstance(user, dict):
             return False
         login = user.get("login")
+        if user.get("type") == "Bot":
+            # GitHub keeps [bot] for Apps and App names are unique; its APIs have given a login in another case.
+            return bool(self.sessions) and isinstance(login, str) and login.casefold() == self.sessions
+        if user.get("type") != "User":
+            return False
         if not isinstance(login, str) or not LOGIN.fullmatch(login):
             return False
         if login not in self._seen:

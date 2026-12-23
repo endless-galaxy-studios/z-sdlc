@@ -183,7 +183,7 @@ class PlanAlreadyOpen(OpenFixtures, unittest.TestCase):
         self.assertLess(names.index("Is the issue's plan already open"), names.index("Choose the mode"))
         # A failed check is said as itself, not as a failed reservation; and a failure once the lookup worked is the
         # notice's or the label's.
-        report = yaml.safe_dump(plan["report-failure"], width=1000)
+        report = plan["report-failure"]["steps"][-1]["run"]
         self.assertIn("Checking whether this issue's plan is already open failed", report)
         self.assertIn("This issue's plan is already open, and saying so or clearing its state label failed", report)
         self.assertEqual(plan["claim"]["outputs"]["open-check"], "${{ steps.open.outcome }}")

@@ -21,12 +21,12 @@ env:
 
 jobs:
   start:
-    # A person's start label on an open issue, never a bot's: the App's own label changes (triage's next state,
-    # resume's claim) start workflows too, and what sets them dispatches the stage itself.
+    # A person's start label on an open issue. Of the bots', only CD's sessions' (people.py): the App's own label
+    # changes (triage's next state, resume's claim) start workflows too, and what sets them dispatches the stage itself.
     if: >-
       (github.event.label.name == 'factory:triage' || github.event.label.name == 'factory:ready-to-plan' ||
        github.event.label.name == 'factory:ready-for-dispatch') &&
-      github.event.issue.state == 'open' && github.event.sender.type != 'Bot'
+      github.event.issue.state == 'open' && (github.event.sender.type != 'Bot' || github.event.sender.login == '%{sessions.login?}')
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}

@@ -774,6 +774,24 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("bypass it", out)
 
+    def test_an_app_that_merges_without_the_review_never_skips_the_checks(self):
+        # A bypass skips every rule of its ruleset, so the sessions App may bypass the review only where the checks sit
+        # in a ruleset of their own (Enablement step 9; CD, 2026-12-23).
+        self.gh.set_up()
+        main = self.gh.rulesets[0]
+        main["bypass_actors"].append({"actor_id": 9, "actor_type": "Integration", "bypass_mode": "pull_request"})
+        code, out = self.run_it()
+        self.assertEqual(code, 1, out)
+        self.assertIn("main's ruleset main lets App 9 bypass it, required checks included", out)
+        checks = [r for r in main["rules"] if r["type"] == "required_status_checks"]
+        self.assertTrue(checks)
+        main["rules"] = [r for r in main["rules"] if r["type"] != "required_status_checks"]
+        self.gh.rulesets.append({**main, "id": 3, "name": "main required checks", "rules": checks,
+                                 "bypass_actors": main["bypass_actors"][:1]})
+        code, out = self.run_it()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("bypass it", out)
+
     def test_codeowners_must_own_github_and_claude(self):
         self.gh.set_up()
         (self.root / ".github" / "CODEOWNERS").write_text("/.github/ @cd\n")

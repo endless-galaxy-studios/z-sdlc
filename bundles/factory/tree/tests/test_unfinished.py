@@ -337,7 +337,11 @@ import json, os, sys
 out = sys.argv[sys.argv.index("--out") + 1]
 open(out, "w").write(json.dumps({"plan": None, "gates": json.loads(os.environ.get("FAKE_GATES", "[]"))}))
 """
-PEOPLE_STUB = "#!/usr/bin/env python3\nimport sys, json\nprint(json.dumps([dict(c, cd=False) for c in json.load(sys.stdin)]))\n"
+# report_back.py: CD's replies, which its own tests cover (test_report_back.py); here, what it was asked for.
+REPORT_BACK_STUB = """#!/usr/bin/env python3
+import json, sys
+print(json.dumps([{"author": "cd", "created_at": "2026-12-22T10:00:00Z", "on": 45, "body": " ".join(sys.argv[1:])}]))
+"""
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
@@ -358,7 +362,7 @@ class Continue(unittest.TestCase):
                 # The frozen copies as agent_job.sh freeze lays them out: gates.py reads the settings beside it.
                 for f in [*FACTORY.glob("*.py"), FACTORY / "factory.json", FACTORY / "defaults.json"]:
                     shutil.copy(f, checks / f.name)
-            for name, text in (("factory_branch.sh", BRANCH_STUB), ("gates.py", GATES_STUB), ("people.py", PEOPLE_STUB),
+            for name, text in (("factory_branch.sh", BRANCH_STUB), ("gates.py", GATES_STUB), ("report_back.py", REPORT_BACK_STUB),
                                ("agent_job.sh", AGENT_JOB_STUB)):
                 if not (real_gates and name == "gates.py"):
                     (checks / name).write_text(text)
@@ -438,7 +442,8 @@ class Continue(unittest.TestCase):
         self.assertIn("Headless restart after an unfinished stop", outputs["FACTORY_PROMPT"])
         self.assertIn("and this deliverable's draft PR is #45.", outputs["FACTORY_PROMPT"])
         self.assertIn(".factory/gate-results.json (none before the first gate). Read what is committed", outputs["FACTORY_PROMPT"])
-        self.assertEqual(files["gate-results.json"], {"plan": None, "gates": [], "cd_comments": []})
+        self.assertEqual(files["gate-results.json"], {"plan": None, "gates": [], "cd_comments": [
+            {"author": "cd", "created_at": "2026-12-22T10:00:00Z", "on": 45, "body": "replies 7 45"}]})
         self.assertEqual(files["unfinished.json"]["head"], HEAD)
 
     def test_cds_answer_carries_on_a_question_stops_record(self):

@@ -12,7 +12,7 @@ Usage: python3 -I reply_act.py intake <read.json> <dir> [--handoff] [--releases 
          "shortcut": which shortcut, stop or continue). answer.md: the classifier's checked, unmarked answer; its action
          is $ACTION. Re-reads the item first: when it moved since intake and this isn't $RETRY, it dispatches the
          handler again (once) and stops.
-       python3 -I reply_act.py owe <issue> <workflow> <item> <run> [--from <cutoff>]
+       python3 -I reply_act.py owe <issue> <workflow> <item> <run> [--from <cutoff> | --gate <G1> <words file>]
          a step the factory continued itself, held while CD's replies wait: its factory-owed marker on the issue. With
          --from (reply_state.py waiting's cutoff, on an item with no ledger yet), the ledger's first marker too, so
          the replies that held it stay pending for every later read (the drain's, the sweep's)
@@ -295,6 +295,10 @@ def effects(read):
     held = ", ".join(f"`{o['workflow']}`" for o in st.get("owed") or [])
     then = f", then starts the held {held} (it waited for this reply)" if held else "; nothing moves"
     out = {"answer": "posts your answer" + then, "unclear": "posts your question back" + then}
+    gate = next((o["gate"] for o in st.get("owed") or [] if o.get("gate")), None)
+    if gate:
+        out["answer"] += (f". The held work waits for CD's results from production gate {gate}, which CD did by hand: a "
+                          "reply that gives them, or says there is nothing to report, is this action, never a revision")
     stage = label_stage(st)
     stop = (st.get("conflicted") or {}).get(str(read.get("target")), {})
     last = stop.get("status", "stopped")
@@ -593,16 +597,18 @@ OWED_TEXT = ("Held: `{workflow}` waits until the factory has acted on your reply
              "answered, and a revision or a continue you ask for takes its place.")
 
 
-def owe(gh, issue, workflow, item, run, cutoff=None):
+def owe(gh, issue, workflow, item, run, cutoff=None, gate=None, said=None):
     """A step the factory continued itself, held because CD's replies wait (CD, 2026-12-15): its marker, which the
     handler settles once it acts (re-run after an answer, dropped for CD's other direction). cutoff: the history
     cutoff the hold read with, on an item with no ledger yet; written as the ledger's first marker, so a later read
     (the held run's drain, the sweep) keeps it rather than taking the newest App comment, which may be later than CD's
-    reply, and the reply that held the step is never left behind."""
-    line = markers.marker("owed", {"v": 1, "workflow": workflow, "item": int(item), "run": int(run)})
+    reply, and the reply that held the step is never left behind. gate, said: the hold isn't for a reply CD posted but
+    for one CD hasn't: what a gate CD does by hand asks for (report_back.py), whose words say what to post."""
+    line = markers.marker("owed", {"v": 1, "workflow": workflow, "item": int(item), "run": int(run),
+                                   **({"gate": gate} if gate else {})})
     if cutoff:
         line += "\n" + markers.marker("replies", {"v": 1, "from": cutoff})
-    return post(gh, issue, None, OWED_TEXT.format(workflow=workflow), marker=line)
+    return post(gh, issue, None, said or OWED_TEXT.format(workflow=workflow), marker=line)
 
 
 def settle(now, action):
@@ -1355,6 +1361,12 @@ def main(argv):
                 and (len(argv) == 5 or (argv[5] == "--from" and re.fullmatch(TIME, argv[6]))):
             cutoff = argv[6] if len(argv) == 7 else None
             print(json.dumps({"owed": owe(gh, int(argv[1]), argv[2], int(argv[3]), int(argv[4]), cutoff)}))
+            return 0
+        if argv[:1] == ["owe"] and len(argv) == 8 and "/" in repo and argv[1].isdigit() and argv[3].isdigit() \
+                and argv[4].isdigit() and re.fullmatch(r"factory-[a-z-]+\.yml", argv[2]) and argv[5] == "--gate" \
+                and re.fullmatch(r"G[1-9][0-9]?", argv[6]):
+            print(json.dumps({"owed": owe(gh, int(argv[1]), argv[2], int(argv[3]), int(argv[4]), gate=argv[6],
+                                          said=pathlib.Path(argv[7]).read_text().strip())}))
             return 0
         if argv[:1] == ["finish-carry-on"] and len(argv) >= 3 and "/" in repo and argv[1].isdigit() \
                 and re.fullmatch(r"[1-9][0-9]*", argv[2]):

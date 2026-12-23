@@ -1,0 +1,27 @@
+# Factory smoke waiver (process/factory.md D2 rule 5; CD, 2026-12-22): CD's way past a smoke test that fails for something
+# that doesn't matter. Run it by hand (Run workflow): stages may then start on the factory's files as they are now, and
+# every start held on them goes by itself. smoke_wait.py reads a run of it as a smoke test that passed on the commit it was
+# started with, so the next change to the factory needs a smoke test, or a waiver, of its own.
+name: factory-smoke-waiver
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  waive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Let stages start on this version of the factory
+        env:
+          SHA: ${{ github.sha }}
+          WHO: ${{ github.actor }}
+          REF: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$REF" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::nothing is waived: run this on $DEFAULT_BRANCH, the branch stages run from, not on $REF"; exit 1
+          fi
+          echo "Stages may start on the factory's files at $SHA without a smoke test that passed, by $WHO." >> "$GITHUB_STEP_SUMMARY"

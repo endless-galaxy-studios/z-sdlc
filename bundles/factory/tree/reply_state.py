@@ -70,7 +70,7 @@ grows with the thread: each comment the handler (or, later, a revision) posts st
   started are that run's, so they're not pending; a later one is, and waits for the run like any other. A resolve
   (claim-resolve in its title) reads no reply, so none is its own: the handler acts on them as it works.
 - On an improve report, a reply in the harvest's grammar (`accept 1 3`, `reject 2: why`) is the harvest's.
-A reply counts only when it's CD's (people.py), never the App's or any bot's.
+A reply counts only when it's CD's (people.py), never the App's or any other bot's than CD's sessions'.
 
 The state and the actions (§ Actions by item and state). The first row that matches decides; every row allows
 "answer" and "unclear", and a state no row names allows only those. Slice E adds the rows for a stage that failed
@@ -182,10 +182,15 @@ def id_lists(value):
     return out
 
 
+def posted(comment):
+    """A comment's place in the thread's order."""
+    return comment.get("created_at") or "", comment.get("id") or 0
+
+
 def ledger(app_comments):
     """The handled replies, from the App's comments (oldest first): consumed and deferred IDs, as (kind, id) sets,
     and the history cutoff, the earliest any marker carries (None when there's no marker yet)."""
-    claims, released, deferred, cutoff, listed, settled, redirected = {}, set(), set(), None, [], set(), set()
+    claims, released, deferred, cutoff, listed, settled, redirected = {}, set(), set(), None, [], {}, set()
     for c in app_comments:
         for data in marker_payloads(c, "replies"):
             if data.get("v") != 1:
@@ -193,7 +198,8 @@ def ledger(app_comments):
             # A held step the handler re-ran or dropped once it acted (factory-owed, below).
             if isinstance(data.get("owed"), dict):
                 for k in ("rerun", "dropped"):
-                    settled |= {r for r in data["owed"].get(k) or [] if isinstance(r, int) and not isinstance(r, bool)}
+                    settled.update({r: posted(c) for r in data["owed"].get(k) or []
+                                    if isinstance(r, int) and not isinstance(r, bool)})
             # The earliest cutoff any marker carries (above): never one a later-posted marker would make history.
             mark = data["from"] if isinstance(data.get("from"), str) and data["from"] else c.get("created_at")
             if mark and (cutoff is None or mark < cutoff):
@@ -267,15 +273,22 @@ def ledger(app_comments):
 
 def owed(app_comments, settled):
     """The steps the factory held because CD's replies were waiting (factory-owed, posted by the held run's first
-    job): [{"workflow", "item", "run", "at"}], those no claim has re-run or dropped yet, oldest first."""
-    out = []
+    job): [{"workflow", "item", "run", "at"}], those no claim has re-run or dropped yet, oldest first; with "gate" when
+    what it waits for is CD's results from that gate (report_back.py). settled: {run: when a claim last settled it}. A
+    run re-run after a claim can hold again (another reply, a gate's results still missing), so a hold posted since
+    that claim is open; and a run is listed once, by its newest hold."""
+    out = {}
     for c in app_comments:
         for data in marker_payloads(c, "owed"):
-            if data.get("v") == 1 and isinstance(data.get("run"), int) and data["run"] not in settled \
+            if data.get("v") == 1 and isinstance(data.get("run"), int) \
+                    and not (data["run"] in settled and posted(c) <= settled[data["run"]]) \
                     and isinstance(data.get("workflow"), str) and isinstance(data.get("item"), int):
-                out.append({"workflow": data["workflow"], "item": data["item"], "run": data["run"],
-                            "at": c.get("created_at")})
-    return out
+                out.pop(data["run"], None)
+                out[data["run"]] = ({"workflow": data["workflow"], "item": data["item"], "run": data["run"],
+                            "at": c.get("created_at"),
+                            **({"gate": data["gate"]} if isinstance(data.get("gate"), str)
+                               and re.fullmatch(r"G[1-9][0-9]?", data["gate"]) else {})})
+    return list(out.values())
 
 
 EPOCH = "1970-01-01T00:00:00Z"

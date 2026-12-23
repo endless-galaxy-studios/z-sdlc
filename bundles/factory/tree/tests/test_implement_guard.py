@@ -836,7 +836,7 @@ class Result(unittest.TestCase):
         lines = guard.plan_gate_lines(plan, catalog)
         self.assertEqual(len(lines), 2)
         self.assertIn("`deploy`", lines[0])
-        self.assertIn("You run its runbook", lines[1])
+        self.assertIn("**By hand, not by the runner:** the factory stops here until its steps are done", lines[1])
         self.assertEqual(guard.plan_gate_lines("### Phase 1: Code\n", catalog), [])
         with self.assertRaisesRegex(guard.Refused, "production gates"):
             guard.plan_gate_lines(plan.replace('"op": "health"', '"op": "rm-rf"'), catalog)
@@ -2178,6 +2178,22 @@ class FocusDiffs(unittest.TestCase):
         self.assertIn("**D15 plan, for your approval:** `docs/current_work/sdlc-lite/d15_x_plan.md`", body)
         self.assertIn("\n## The problem\nBad filter values are ignored", body)
         self.assertNotIn("Phase Dependencies", body)
+
+    def test_main_plan_hands_the_notice_the_work_by_hand(self):
+        # The issue's notice lists it before CD merges the plan (approval_text.py by_hand); wording never refuses a plan.
+        import approval_text
+        gates_ = ["- **G1**"]
+        for i, (said, want) in enumerate(((mock.Mock(return_value="- Step 1 of 1: Do it"), "- Step 1 of 1: Do it\n"),
+                           (mock.Mock(return_value=""), None), (mock.Mock(side_effect=KeyError("x")), None))):
+            with self.subTest(want=want), mock.patch.object(guard, "plan_gate_lines", return_value=gates_), \
+                    mock.patch.object(approval_text, "by_hand", said):
+                if i:  # a fresh repository for each
+                    self.tearDown()
+                    self.setUp()
+                body, _ = self.publish(self.base, "plan", self.agent_plans(), env={"DELIVERABLE": "D15"})
+                self.assertIn("- **G1**", body)
+                file = self.root / "out" / "by-hand.md"
+                self.assertEqual(file.read_text() if file.exists() else None, want)
 
     def test_main_plan_moved_onto_a_newer_base_says_so(self):
         # The writer's second pass, after factory_branch.sh onto: MOVED_FROM is the base the agent worked on.

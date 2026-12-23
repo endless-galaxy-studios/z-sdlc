@@ -36,11 +36,92 @@ env:
   REPLY_CLAIM: ${{ inputs.claim }}
 
 jobs:
-  # Every start is a dispatch, and comes here first, never on an agent runner: CD's label goes through
+  # Before anything looks at the item: a stage starts only on a factory its smoke test has passed (smoke_wait.py;
+  # process/factory.md D2 rule 5). While one runs this waits for it, and one that failed holds this run, which goes on by
+  # itself once one passes; the item says so. A job of its own, so the next one reads everything, and makes its tokens,
+  # after the wait.
+  smoke:
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    # Above smoke_wait.py's HAND_OVER_MINUTES, and under GitHub's six hours for a hosted job.
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      # Reads alone: the notice is the App's (its token), never the job's.
+      issues: read
+      pull-requests: read
+      # The smoke runs; and to start this stage again when its workflow file has changed, or a smoke test that's missing.
+      actions: write
+    outputs:
+      go: ${{ steps.state.outputs.go || steps.wait.outputs.go }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      ITEM: ${{ inputs.issue_number }}
+      INPUTS: ${{ toJSON(github.event.inputs) }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Has the factory's smoke test passed
+        id: state
+        run: python3 -I .github/factory/smoke_wait.py state
+
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        if: steps.state.outputs.wait == 'true'
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Wait for the factory's smoke test
+        id: wait
+        if: steps.state.outputs.wait == 'true'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -I .github/factory/smoke_wait.py wait
+
+      # At once: the run it started waits its turn behind this one, where a newer start would take its place. Cancelled,
+      # never passed: the reply sweep reads a claim's runs, and one that passed without doing the work would hide the new
+      # one's failure.
+      - name: Give way to the run it started
+        if: steps.wait.outputs.result == 'handed-over'
+        run: gh run cancel "$RUN_ID" && sleep 120
+
+      # A new token: one lasts an hour, and the wait can be longer.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: after
+        if: always() && steps.state.outputs.wait == 'true'
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Say how the wait ended
+        if: always() && steps.state.outputs.wait == 'true'
+        continue-on-error: true
+        env:
+          APP_TOKEN: ${{ steps.after.outputs.token }}
+          RESULT: ${{ steps.wait.outputs.result || job.status == 'cancelled' && 'cancelled' || 'failed' }}
+        run: python3 -I .github/factory/smoke_wait.py ended "$RESULT"
+
+  # Every start is a dispatch, and comes here next, never on an agent runner: CD's label goes through
   # factory-start.yml, which checks it's CD's. A start for an issue under `factory:stop` or `factory:pause` is held
   # (halt.py), as this run, to be re-run when CD lifts it: a halt that arrived after factory-start looked holds it
   # here. The stage runs only on go.
   start:
+    needs: smoke
+    if: needs.smoke.outputs.go == 'true'
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}
@@ -227,7 +308,7 @@ jobs:
           # Read-only token: without it the action uses the Claude App token, which can write.
           github_token: ${{ github.token }}
           # factory-resume dispatches this workflow as github-actions[bot].
-          allowed_bots: github-actions
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: "/sdlc-triage ${{ env.FACTORY_ISSUE_CONTEXT }}"
           # Tool policy: .github/factory/triage-tools.args (shared with factory-smoke's probe).
           # Read-only built-ins, WebSearch and Context7; no Bash, write or WebFetch tools, so the
@@ -488,7 +569,7 @@ jobs:
           fi
 
   report-failure:
-    needs: [start, triage, apply]
+    needs: [smoke, start, triage, apply]
     if: failure()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -510,12 +591,18 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
+          SMOKE: ${{ needs.smoke.result }}
           START: ${{ needs.start.result }}
           TRIAGE: ${{ needs.triage.result }}
           PREPARED: ${{ needs.triage.outputs.prepared }}
           APPLY: ${{ needs.apply.result }}
           WITHHELD: ${{ needs.apply.outputs.withheld }}
         run: |
+          # Said apart from every other failure: nothing ran, and a re-run keeps the request, a reply's claim with it.
+          if [ "$SMOKE" = failure ]; then
+            gh issue comment "$ISSUE_NUMBER" --body "Factory triage didn't start ([run]($RUN_URL)): its wait for the factory's smoke test failed, and the run page says why. Once a smoke test passes, use **Re-run all jobs** there: it starts with the same request. If a reply of yours started it, look for a newer run here first: the factory may have started it again itself."
+            exit 0
+          fi
           if [ "$START" = failure ]; then
             why="The start check failed: whether the issue is under \`factory:stop\` or \`factory:pause\` couldn't be read, or holding the run failed. Nothing ran; the run page says which."
           elif [ "$TRIAGE" = failure ] && [ "$PREPARED" = failure ]; then
@@ -536,7 +623,7 @@ jobs:
   # key's environment never stands between a run and its drain, and drain stays the run's last job. Only for a run
   # that put the label on; the hourly sweep puts right a label this misses.
   clear-working:
-    needs: [start, triage, apply, report-failure]
+    needs: [smoke, start, triage, apply, report-failure]
     if: always() && needs.start.outputs.go == 'true'
     # Never fails the run, not even outside its steps (setting up, a timeout): a stage that did its work must never
     # read as failed (finish-carry-on's reason).
@@ -582,8 +669,8 @@ jobs:
     # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
     # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
     # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
-    needs: [start, triage, apply, report-failure, clear-working]
-    if: always() && needs.start.result != 'skipped'
+    needs: [smoke, start, triage, apply, report-failure, clear-working]
+    if: always() && needs.smoke.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

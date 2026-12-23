@@ -106,6 +106,38 @@ class OneRule(unittest.TestCase):
         self.assertIn("people.py\" is-cd --login \"$REQUESTER\"", (FACTORY / "revise_gate.sh").read_text())
 
 
+class Sessions(unittest.TestCase):
+    def test_every_listener_that_ignores_bots_lets_cds_sessions_through(self):
+        # The `if` decides before people.py runs: a listener that forgot them would ignore CD's sessions in silence.
+        import settings
+        login = (settings.load().get("sessions") or {}).get("login", "")
+        found = set()
+        for path in sorted(WORKFLOWS.glob("factory-*.yml")):
+            text = re.sub(r"\s+", " ", re.sub(r"(?m)^ *#.*$", "", path.read_text()))
+            for who in re.findall(r"(github\.event\.(?:sender|comment\.user))\.type != 'Bot'(?! \|\|)", text):
+                self.fail(f"{path.name}: {who}.type != 'Bot' alone ignores CD's sessions")
+            for who in re.findall(r"\((github\.event\.(?:sender|comment\.user))\.type != 'Bot' \|\|", text):
+                found.add(path.name)
+                self.assertIn(f"({who}.type != 'Bot' || {who}.login == '{login}')", text, path.name)
+        self.assertEqual(found, {"factory-gate-trigger.yml", "factory-pause-stop.yml", "factory-release.yml",
+                                 "factory-reply.yml", "factory-revise-trigger.yml", "factory-start.yml"})
+
+    def test_without_the_setting_no_bot_gets_through(self):
+        # GitHub gives every sender a login, so an empty one matches none; the agent's action drops an empty name.
+        import render
+        values = {k: v for k, v in render.settings(FACTORY).items() if k != "sessions"}
+        for path in sorted((FACTORY / "templates").glob("factory-*.yml")):
+            text = path.read_text()
+            if "sessions.login" in text:
+                with self.subTest(template=path.name):
+                    out = render.render(text, values)
+                    conditions = text.count(".login == '%{sessions.login?}'")
+                    agents = text.count('allowed_bots: "github-actions, %{sessions.login?}"')
+                    self.assertEqual(conditions + agents, text.count("%{sessions.login?}"), "used some other way")
+                    self.assertEqual(out.count(".login == ''"), conditions)
+                    self.assertEqual(out.count('allowed_bots: "github-actions, "'), agents)
+
+
 class LabelStarts(Steps):
     """factory-start.yml: CD's start label dispatches its stage; and each stage's start job, which every dispatch
     meets first, holds it under a halt."""
@@ -121,7 +153,7 @@ class LabelStarts(Steps):
                 on = yaml.safe_load((WORKFLOWS / workflow).read_text())[True]
                 self.assertEqual(list(on), ["workflow_dispatch"], "a label reaches the stage through factory-start")
                 j = jobs(workflow)
-                self.assertNotIn("needs", j["start"])
+                self.assertEqual(j["start"]["needs"], "smoke", "only the factory's smoke test comes before it")
                 self.assertEqual(j["start"]["runs-on"], "ubuntu-latest", "never an agent runner")
                 for name in first:
                     needs = j[name]["needs"]

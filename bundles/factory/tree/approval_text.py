@@ -16,6 +16,8 @@ Usage: python3 -I approval_text.py <command> ... (each command's --help)
   result           a gate's result comment, from gates.py's own
   gate-done        the issue's one line when a gate is done
   gate-title       a gate's title, for a line that names it
+  stopped-before   the issue's line when execution stops at a gate: whose work it is, and where the request is
+  by-hand          what a plan leaves to do by hand, and whose it is, for the notice that asks CD to approve it
   release-gate-pr  a release gate's release PR: title and description
   release-pr       a finished deliverable's release PR: title and description
   release-joined   the comment on an open release PR another deliverable joins
@@ -215,6 +217,34 @@ def section(heading, text):
     return [f"## {heading}", "", text, ""] if text else []
 
 
+NOTHING = re.compile(r"[`*_\s]*(?:none|nothing|n/a)\b", re.I)
+APPENDIX = re.compile(r"\bAppendix ([A-Z])\b")
+
+
+def appendices(plan_text, *texts):
+    """The plan's appendices these fields send CD to, whole, each in its own dropdown: a request never sends its reader
+    to a name that only the plan explains (CD, 2026-12-22: a gate's real work was in an appendix its request only
+    named, so it was approved undone). One the plan doesn't have is left as the name."""
+    names, out = [], []
+    for text in texts:
+        names += [n for n in APPENDIX.findall(text or "") if n not in names]
+    for name in names:
+        title, level, body = None, 0, []
+        for line, code in lines_outside(plan_text):
+            m = None if code else re.match(r"^(#{1,4})\s+(.+?)\s*$", line)
+            if m and title is not None and len(m.group(1)) <= level:
+                break
+            if m and title is None and re.match(rf"Appendix {name}\b", m.group(2)):
+                title, level = m.group(2), len(m.group(1))
+            elif title is not None:
+                body.append(line)
+        text = "\n".join(body).strip("\n")
+        if title is not None and text:
+            out += [f"<details><summary>{safe(title)} ({len(text.split())} words)</summary>", "",
+                    safe(text), "", "</details>", ""]
+    return out
+
+
 def one_level_down(lines):
     """Sections for a comment, whose title is its `##`: a PR's title is its own, so there they stay `##`."""
     return [re.sub(r"^## ", "### ", line) for line in lines]
@@ -258,40 +288,119 @@ def why_it_exists(plan_text):
 
 # Who does the step, then what approving does.
 LEADS = {
-    "cd": ("done by you", "Approving only records that you've done it. Nothing runs in production."),
     "ops": ("run by the production runner", "Approving starts it: the runner does what's listed below, in order."),
     "release": ("a check of the release you merged",
                 "That release is already live. Approving checks that production really serves it."),
 }
 
 
+def reports(fields):
+    """Whether a gate's Report back asks for anything: the field is there, and doesn't open with "none"."""
+    return bool(fields.get("Report back")) and not NOTHING.match(fields["Report back"])
+
+
+def operator():
+    """Who makes a production change the runner has no operation for, and how to ask them (factory.json's
+    production.operator); None when the project names nobody, which makes it CD's."""
+    try:
+        named = settings.lookup(settings.load(), "production.operator") or {}
+    except KeyError:
+        return None
+    if not named.get("name") or not named.get("repo"):
+        return None
+    return named["name"], f"open an issue in `{named['repo']}`" + (f" labelled `{named['label']}`" if named.get("label") else "")
+
+
+def by_hand_work(fields):
+    """A gate the runner doesn't do, as (title, who, what approving is, CD's part, whose it is in a list). One that only
+    reads is a session's to make; a change is the operator's, or CD's when the project names none (CD, 2026-12-22: "an
+    organization where everybody has their responsibilities")."""
+    then = ", posts the results here and approves" if reports(fields) else ", then approves"
+    own = "the steps below yourself" + (", post what it asks for in a comment here" if reports(fields) else "")
+    if re.match(r"no\b", fields.get("Changes production") or "", re.I):
+        return ("Checks to make on", "checks the runner can't make",
+                "They change nothing. Approving doesn't make them: it only records that they were made.",
+                "**Your part: these checks have to be made before you approve.** Tell a Claude session to handle this "
+                f"gate: it makes them{then}. Or do {own}, then approve.", "checks a Claude session can make")
+    named = operator()
+    if named:
+        name, ask = named
+        return (f"Work for {name} on", f"a change for {name}",
+                "The runner doesn't make this one. Approving doesn't either: it only records that it's done.",
+                f"**Your part: {name} have to do this before you approve.** Tell a Claude session to handle this gate: "
+                f"it asks them{then}. To ask them yourself, {ask}, then approve once it's done"
+                + (" and its results are posted here." if reports(fields) else "."), f"a change for {name}")
+    return ("Work for you on", "done by you",
+            "The runner doesn't do this one, and approving doesn't either: it only records that it's done.",
+            f"**Your part: there is work to do before you approve.** Do {own}, then approve. A Claude session can do it "
+            "when you tell it to.", "yours to do")
+
+
+def your_part(kind, fields):
+    """What this gate needs from CD, in one line at the top of every request: approving is all of it, or it isn't."""
+    if kind == "cd":
+        return by_hand_work(fields)[3]
+    if fields.get("Preconditions"):
+        return "**Your part:** check what must be true first (below), then approve or reject."
+    return "**Your part:** approve or reject. There is nothing else for you to do."
+
+
 def request_text(request, run_url, catalog, plan_text, pr):
-    """A gate's request: the comment on its PR, and its run's page. Leads with the marker gates.py's readers use."""
+    """A gate's request: the comment on its PR, and its run's page. An appendix that can't be shown (too long, or it
+    holds what may be a credential) costs only itself: the request then links it, and still says what CD has to do."""
+    try:
+        return written_request(request, run_url, catalog, plan_text, pr)
+    except Unreadable:
+        return written_request(request, run_url, catalog, plan_text, pr, whole=False)
+
+
+def written_request(request, run_url, catalog, plan_text, pr, whole=True):
+    """The request, with the appendices it sends CD to (whole), or links to them. Leads with the marker gates.py's
+    readers use."""
     gate_id, kind = request["gate"], request["kind"]
     fields = gate_fields(plan_text, gate_id)
     here, base = pr_link(request["repo"], request["pr"]), pr["base"]["ref"]
     shown = {k: request[k] for k in ("gate", "attempt", "kind", "digest")}
-    who, does = LEADS[kind]
+    what, who, does = by_hand_work(fields)[:3] if kind == "cd" else ("Production approval for", *LEADS[kind])
     again = f" This is request {request['attempt']} for this step." if request["attempt"] > 1 else ""
     top = [gates.marker(gates.REQUEST, {"request": shown, "run_url": run_url}).rstrip("\n"), "",
-           f"## Production approval for {here}: {guard.literal(plain_title(pr.get('title')))}", "",
-           f"**{step(plan_text, gate_id)}, {who}: {guard.literal(request['title'])}.** {does}{again}", ""]
-    lines = why_it_exists(plan_text) + approving(request, catalog, fields) + risk(request, fields)
+           f"## {what} {here}: {guard.literal(plain_title(pr.get('title')))}", "",
+           f"**{step(plan_text, gate_id)}, {who}: {guard.literal(request['title'])}.** {does}{again}", "",
+           your_part(kind, fields), ""]
+    about = why_it_exists(plan_text) + approving(request, catalog, fields) + risk(request, fields)
 
-    lines += ["## What you need to do", ""]
+    todo = ["## What you need to do", ""]
     if fields.get("Preconditions"):
-        lines += ["**First, check that this is true:**", ""] + folded("What must be true first", fields["Preconditions"])
+        todo += (["**First, this must be true.** What isn't yet has to be done before the steps:", ""] if kind == "cd"
+                 else ["**First, check that this is true.** If it isn't, don't approve yet:", ""])
+        todo += folded("What must be true first", fields["Preconditions"])
     if kind == "cd":
-        lines += ["**Then do this:**", ""] + (folded("What to do", fields["Runbook"]) if fields.get("Runbook") else
-                                              [f"The plan gives no steps for it: see {plan_link(request, base)}.", ""])
-        if fields.get("Report back"):
-            lines += [f"**Post these in a comment on {here},** since later work uses them:", ""]
-            lines += folded("What to post", fields["Report back"])
-    lines += [f"**Then approve or reject:** [the gate run]({run_url}) → **Review deployments** → "
-              f"`{production_environment()}`.", "",
-              f"- **Once it's done,** {after(plan_text, gate_id)}.",
-              f"- **If you reject it,** nothing runs, and a comment on {here} says how to try again, change the code or "
-              "stop.", ""]
+        todo += ["**Then do this:**", ""] + (folded("What to do", fields["Runbook"]) if fields.get("Runbook") else
+                                             [f"The plan gives no steps for it: see {plan_link(request, base)}.", ""])
+    sent_to = [fields.get("Preconditions"), fields.get("Runbook") if kind == "cd" else ""]
+    if kind != "cd":
+        # The runner's steps are the block's: an appendix named here is only cited. Shown whole, it read as work to do,
+        # and it had been done already (#401's G2, 2026-12-22).
+        names = sorted(set(APPENDIX.findall(sent_to[0] or "")))
+        todo += [f"Appendix {' and '.join(names)}, named above, is in {plan_link(request, base)}. It isn't work for "
+                 "this step.", ""] if names else []
+    elif whole:
+        todo += appendices(plan_text, *sent_to)
+    else:
+        names = sorted({n for t in sent_to for n in APPENDIX.findall(t or "")})
+        todo += [f"**Read Appendix {' and '.join(names)} in {plan_link(request, base)} too:** it can't be shown here.", ""] \
+            if names else []
+    if kind == "cd" and reports(fields):
+        todo += [f"**Post these in a comment on {here}.** The factory doesn't go on until you have; if there is nothing "
+                 "to report, say so:", ""]
+        todo += folded("What to post", fields["Report back"])
+    todo += [f"**Then approve or reject:** [the gate run]({run_url}) → **Review deployments** → "
+             f"`{production_environment()}`.", "",
+             f"- **Once it's done,** {after(plan_text, gate_id)}.",
+             f"- **If you reject it,** nothing runs, and a comment on {here} says how to try again, change the code or "
+             "stop.", ""]
+    # A gate that is CD's work leads with the work: under the problem and the risk it read as one more thing to approve.
+    lines = todo + about if kind == "cd" else about + todo
     record = ["<details><summary>Commit, plan and digest</summary>", "",
               f"- **Gate:** {gate_id}, request {request['attempt']}",
               f"- **Code:** `{request['head']}`",
@@ -361,9 +470,10 @@ OUTCOMES = {"done": "is done", "failed": "failed", "rolled-back": "failed and wa
             "error": "sent back no result"}
 
 
-def result_text(plain, request, plan_text, pr):
+def result_text(plain, request, plan_text, pr, unreported=False):
     """gates.py's own result comment, named in words: what the gate was, how it ended, and what comes next. Its
-    marker, reasons, step table and advice stay as gates.py wrote them."""
+    marker, reasons, step table and advice stay as gates.py wrote them. unreported: CD approved it and hasn't posted
+    what it asks for (report_back.py), so the work waits."""
     parsed = gates.parse_marker(plain)
     if not parsed or parsed[0] != gates.RESULT:
         raise Unreadable("not a gate's result")
@@ -376,9 +486,39 @@ def result_text(plain, request, plan_text, pr):
             f"{guard.literal(plain_title(pr.get('title')))}", "",
             f"**{step(plan_text, request['gate'])} {OUTCOMES.get(status, guard.literal(status))}: "
             f"{guard.literal(request['title'])}.** (Gate {request['gate']}, request {request['attempt']}.)"]
-    rest = [f"**Next:** {after(plan_text, request['gate'])}." if line == "Execution continues on this PR." else line
+    nxt = f"{after(plan_text, request['gate'])}."
+    if unreported:
+        nxt = (f"the factory waits for the values this step asks for, which aren't posted yet. Post them in a comment "
+               f"here (or say there is nothing to report), and then {nxt}")
+    rest = [f"**Next:** {nxt}" if line == "Execution continues on this PR." else line
             for line in lines[at + 1:]]
     return sized("\n".join(lines[:at] + head + rest))
+
+
+def stopped_before(plan_text, gate_id, pr_url):
+    """The issue's line when execution stops at a gate: whose it is, first."""
+    g = gates.gate(plan_text, gate_id)
+    if g["block"] is None and not g["release"]:
+        whose = by_hand_work(gate_fields(plan_text, gate_id))[4]
+        return (f"**There is work to do before {step(plan_text, gate_id).lower()} can be approved** ({whose}): "
+                f"{guard.literal(g['title'])}, on {pr_url} (production gate {gate_id}). The factory's work before it is "
+                "done, and neither the factory nor its runner does this step. Tell a Claude session to handle the gate, "
+                "or see the request on that PR: it says what to do, what to post, and where to approve.")
+    return (f"**Stopped before production gate {gate_id}** on {pr_url}: {guard.literal(g['title'])}. The work before it "
+            "is done. The request on that PR says what the gate is for, what approving it does and what you need to do; "
+            "nothing happens in production until you approve it.")
+
+
+def by_hand(plan_text):
+    """What a plan leaves to do by hand, and whose it is, for the notice that asks CD to approve it; empty when
+    nothing."""
+    mine = [g for g in gates.parse_gates(plan_text) if g["block"] is None and not g["release"]]
+    if not mine:
+        return ""
+    return "\n".join(["**Merging also leaves work to do by hand, later.** The factory stops at each of these and "
+                      "asks, and doesn't go on until it's done:", ""]
+                     + [f"- {step(plan_text, g['id'])}: {guard.literal(g['title'])} "
+                        f"({by_hand_work(gate_fields(plan_text, g['id']))[4]})" for g in mine])
 
 
 def gate_done(request, plan_text):
@@ -566,9 +706,11 @@ def cli(argv):
         for opt, default in optional.items():
             s.add_argument(f"--{opt.replace('_', '-')}", default=default)
     command("request", "request", "pr-json", "plan-meta", "factory-dir", "run-url", "out")
-    command("result", "request", "pr-json", "plan-meta", "result", "out")
+    command("result", "request", "pr-json", "plan-meta", "result", "out", unreported="")
     command("gate-done", "request", "plan-meta")
     command("gate-title", "plan-meta", "gate")
+    command("stopped-before", "plan-meta", "gate", "pr-url")
+    command("by-hand", "plan")
     command("release-gate-pr", "repo", "pr-json", "plan-meta", "gate", "release-branch", "compare-release",
             "compare-default", "run-url", "out", "title-out")
     command("release-pr", "repo", "pr-json", "commits", "compare", "release-branch", "run-url", "out", "title-out")
@@ -581,11 +723,15 @@ def cli(argv):
         out(a.out, request_text(read_json(a.request), a.run_url, catalog, read_plan(a.plan_meta), read_json(a.pr_json)))
     elif a.cmd == "result":
         out(a.out, result_text(pathlib.Path(a.result).read_text(), read_json(a.request), read_plan(a.plan_meta),
-                               read_json(a.pr_json)))
+                               read_json(a.pr_json), unreported=bool(a.unreported)))
     elif a.cmd == "gate-done":
         print(gate_done(read_json(a.request), read_plan(a.plan_meta)))
     elif a.cmd == "gate-title":
         print(guard.literal(gates.gate(read_plan(a.plan_meta), a.gate)["title"]))
+    elif a.cmd == "stopped-before":
+        print(stopped_before(read_plan(a.plan_meta), a.gate, a.pr_url))
+    elif a.cmd == "by-hand":
+        print(by_hand(pathlib.Path(a.plan).read_text()))
     elif a.cmd == "release-gate-pr":
         pr = read_json(a.pr_json)
         own, others, total, complete = gates.release_commits(read_json(a.compare_release), read_json(a.compare_default))

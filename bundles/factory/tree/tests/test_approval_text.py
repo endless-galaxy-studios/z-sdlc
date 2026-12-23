@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
@@ -118,18 +119,20 @@ class Requests(unittest.TestCase):
         # the risk, what to do, where to approve, and what comes next.
         for gate_id, title, lead, nxt in (
                 ("G1", "Deploy the version page", "run by the production runner", "step 2 of 3, **Confirm the page by hand**"),
-                ("G2", "Confirm the page by hand", "done by you", "**Release the API**"),
+                ("G2", "Confirm the page by hand", "checks the runner can't make", "**Release the API**"),
                 ("G3", "The API reaches production", "a check of the release you merged", "**Records**")):
             with self.subTest(gate=gate_id):
                 body = shown(gate_id)
                 # The PR's name is the heading, and the gate's is labelled as one of its steps: on its own, a gate's
                 # title read as the PR's (CD, 2026-12-22).
-                self.assertIn(f"\n## Production approval for [#{PR}](https://github.com/{REPO}/pull/{PR}): "
+                what = "Checks to make on" if gate_id == "G2" else "Production approval for"
+                self.assertIn(f"\n## {what} [#{PR}](https://github.com/{REPO}/pull/{PR}): "
                               f"Show the running `version`\n\n**Step {gate_id[1]} of 3, {lead}: {title}.** ", body)
                 self.assertIn("### The problem\n\nNobody can see which version is running", body)
                 self.assertIn(f"### {USERS}\n\n- **Version page** (major): shows the running version.", body)
-                order = [body.index(h) for h in ("### The problem", f"### {USERS}",
-                                                 "### What you're approving", "### Risk", "### What you need to do")]
+                about, todo = ["### The problem", f"### {USERS}", "### What you're approving", "### Risk"], ["### What you need to do"]
+                # CD's own work comes before everything about it: last, it read as one more thing to approve.
+                order = [body.index(h) for h in (todo + about if gate_id == "G2" else about + todo)]
                 self.assertEqual(order, sorted(order))
                 self.assertIn(f"[the gate run]({RUN}) → **Review deployments** → `{PRODUCTION}`", body)
                 self.assertIn(nxt, body)
@@ -168,8 +171,106 @@ class Requests(unittest.TestCase):
         self.assertIn("**Then do this:**\n\nCD, on the host:\n\n- [ ] 1. Read it:\n  ```\n  # not a heading\n"
                       "  ssh me@host 'curl -s localhost/version'   # see #12\n  ```", body)
         self.assertIn("**Post these in a comment on [#8]", body)
+        self.assertIn("The factory doesn't go on until you have", body)
         for live in ("#12 by", "@someone"):
             self.assertNotIn(live, body)
+
+    def test_every_request_says_at_the_top_what_cd_has_to_do(self):
+        # CD approved a gate without knowing there was work in it (CD, 2026-12-22).
+        top = lambda body: body.split("\n### ")[0]  # noqa: E731
+        self.assertIn("**Your part: these checks have to be made before you approve.** Tell a Claude session to handle this "
+                      "gate: it makes them, posts the results here and approves. Or do the steps below yourself, post what "
+                      "it asks for in a comment here, then approve.", top(shown("G2")))
+        self.assertIn("**Your part:** check what must be true first (below), then approve or reject.", top(shown("G1")))
+        self.assertIn("**Your part:** approve or reject. There is nothing else for you to do.", top(shown("G3")))
+        # Nothing to post: neither the line nor the section asks for it.
+        none = shown("G2", PLAN.replace("`version`: what it printed.", "none: nothing reads it."))
+        self.assertIn("it makes them, then approves. Or do the steps below yourself, then approve.", top(none))
+        self.assertNotIn("Post these in a comment", none)
+
+    def test_an_appendix_a_gate_sends_cd_to_is_in_the_request(self):
+        # The work behind a precondition that only says "Appendix A is done" lived in the plan (CD, 2026-12-22).
+        plan = PLAN.replace("**Runbook** (CD, on the host):", "**Preconditions:** Appendix A is done; see Appendix C too.\n\n"
+                            "**Runbook** (CD, on the host):") + (
+            "\n## Appendix A: Rollout by hand (CD)\n\n### Before\n\n1. Merge the compose change.\n```\n# not a heading\n```\n"
+            "2. Restart.\n\n## Appendix B: Notes\n\nNot for this gate.\n")
+        body = shown("G2", plan)
+        self.assertRegex(body, r"<details><summary>Appendix A: Rollout by hand \(CD\) \([0-9]+ words\)</summary>\n\n### Before\n\n"
+                               r"1\. Merge the compose change\.\n```\n# not a heading\n```\n2\. Restart\.\n\n</details>")
+        self.assertNotIn("Not for this gate.", body)
+        self.assertIn("**First, this must be true.** What isn't yet has to be done before the steps:", body)
+        self.assertLess(body.index("Merge the compose change."), body.index("Then approve or reject"))
+
+    def test_an_appendix_a_runners_gate_only_cites_is_a_link(self):
+        # Shown whole, it read as work to do, and CD had done it already (#401's G2, 2026-12-22).
+        plan = PLAN.replace("The nightly backup finished.", "The nightly backup finished (Appendix A step 4's rule).") + (
+            "\n## Appendix A: Rollout by hand\n\nMerge the compose change.\n")
+        body = shown("G1", plan)
+        self.assertIn("Appendix A, named above, is in [the plan](", body)
+        self.assertIn("It isn't work for this step.", body)
+        self.assertNotIn("Merge the compose change.", body)
+
+    def test_who_does_a_gate_the_runner_doesnt(self):
+        # CD, 2026-12-22: "an organization where everybody has their responsibilities". Only what CD decides is CD's.
+        changes = PLAN.replace("**Changes production:** no.", "**Changes production:** yes. The api restarts.")
+        named = ("the sysadmins", "open an issue in `acme/hosts`")
+        for operator, plan, title, part, whose in (
+                (named, PLAN, "Checks to make on", "it makes them, posts the results here and approves", "checks a Claude session can make"),
+                (None, PLAN, "Checks to make on", "it makes them, posts the results here and approves", "checks a Claude session can make"),
+                (named, changes, "Work for the sysadmins on", "it asks them, posts the results here and approves. To ask them "
+                 "yourself, open an issue in `acme/hosts`, then approve once it's done and its results are posted here.",
+                 "a change for the sysadmins"),
+                (None, changes, "Work for you on", "A Claude session can do it when you tell it to.", "yours to do")):
+            with self.subTest(title=title, operator=operator), mock.patch.object(text, "operator", return_value=operator):
+                body = shown("G2", plan)
+                self.assertIn(f"\n## {title} [#{PR}](", body)
+                self.assertIn(part, body[:body.index("### What you need to do")])
+                self.assertIn(f"\n- Step 2 of 3: Confirm the page by hand ({whose})", text.by_hand(plan))
+                self.assertIn(f" can be approved** ({whose}): Confirm the page by hand", text.stopped_before(plan, "G2", "https://pr"))
+
+    def test_the_operator_is_the_projects_setting(self):
+        for found, want in (({"operator": {"name": "ops", "repo": "a/b", "label": "ask"}}, ("ops", "open an issue in `a/b` labelled `ask`")),
+                            ({"operator": {"name": "ops", "repo": "a/b", "label": ""}}, ("ops", "open an issue in `a/b`")),
+                            ({"operator": {"name": "", "repo": "", "label": ""}}, None),
+                            ({"operator": {"name": "ops", "repo": "", "label": ""}}, None), ({}, None)):
+            with self.subTest(found=found), mock.patch.object(text.settings, "load", return_value={"production": found}):
+                self.assertEqual(text.operator(), want)
+        self.assertEqual(text.settings.defaults()["production"]["operator"], {"name": "", "repo": "", "label": ""})  # none named: CD's
+
+    def test_an_appendix_that_cant_be_shown_costs_only_itself(self):
+        plan = PLAN.replace("**Runbook** (CD, on the host):", "**Preconditions:** Appendix A is done.\n\n**Runbook** (CD, on the host):")
+        for what, text_ in (("too long", "x" * markers.MAX_POST), ("a credential", "ghp_" + "a" * 36)):
+            with self.subTest(what):
+                body = shown("G2", plan + f"\n## Appendix A: Rollout\n\n{text_}\n")
+                self.assertIn("**Your part: these checks have to be made before you approve.**", body)
+                self.assertIn("**Read Appendix A in [the plan](", body)
+                self.assertNotIn(text_, body)
+
+    def test_the_plan_notice_lists_the_work_by_hand(self):
+        from test_starts import step
+        script = step("factory-plan.yml", "Comment and label")["run"]
+        block = script[script.index("  if [ -s \"$RUNNER_TEMP/out/by-hand.md\" ]"):].split(";;")[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out"
+            out.mkdir()
+            run = lambda: subprocess.run(["bash", "-euo", "pipefail", "-c", block], env={"RUNNER_TEMP": tmp, "PATH": "/usr/bin:/bin"},  # noqa: E731
+                                         capture_output=True, text=True)
+            self.assertEqual((run().returncode, run().stdout), (0, ""))
+            (out / "by-hand.md").write_text(text.by_hand(PLAN) + "\n")
+            self.assertIn("\n- Step 2 of 3: Confirm the page by hand (checks a Claude session can make)\n", run().stdout)
+
+    def test_the_notices_say_whose_work_a_gate_is(self):
+        mine = text.stopped_before(PLAN, "G2", "https://pr")
+        self.assertTrue(mine.startswith("**There is work to do before step 2 of 3 can be approved** (checks a Claude session can make): "
+                                        "Confirm the page by hand"), mine)
+        self.assertTrue(text.stopped_before(PLAN, "G1", "https://pr").startswith("**Stopped before production gate G1** on https://pr"))
+        self.assertTrue(text.stopped_before(PLAN, "G3", "https://pr").startswith("**Stopped before production gate G3**"))
+        # Before CD approves the plan: only what the runner doesn't do.
+        told = text.by_hand(PLAN)
+        self.assertIn("**Merging also leaves work to do by hand, later.**", told)
+        self.assertEqual([line for line in told.split("\n") if line.startswith("- ")],
+                         ["- Step 2 of 3: Confirm the page by hand (checks a Claude session can make)"])
+        self.assertEqual(text.by_hand(PLAN[:PLAN.index("### Gate G2")] + "### Phase 2: Records\n\nWrite.\n"), "")
 
     def test_an_unclosed_fence_or_a_marker_cant_swallow_the_rest(self):
         self.assertEqual(text.safe("a\n```\nb"), "a\n```\nb\n```")
@@ -192,7 +293,7 @@ class Requests(unittest.TestCase):
     def test_a_plan_without_a_brief_still_gets_a_request(self):
         bare = shown("G2", PLAN.replace("## Approval Brief", "## Notes"))
         self.assertNotIn("### The problem", bare)
-        self.assertIn("**Step 2 of 3, done by you: ", bare)
+        self.assertIn("**Step 2 of 3, checks the runner can't make: ", bare)
 
     def test_what_cant_be_shown_is_refused_for_the_plain_text(self):
         with self.assertRaises(text.Unreadable):
@@ -349,7 +450,8 @@ class InTheWorkflows(fixtures.FakeGhCase):
         code, calls, err = self.run_step(whole=True)
         self.assertEqual(code, 0, err)
         posted, page = (self.root / "request-comment.md").read_text(), (self.root / "summary").read_text()
-        self.assertIn("**Step 2 of 3, done by you: ", posted)
+        # A change by hand: the project's operator's, or CD's (factory.json's production.operator).
+        self.assertRegex(posted, r"\*\*Step 2 of 3, (a change for [^:*]+|done by you): ")
         self.assertIn(posted.split("\n", 1)[1].strip(), page)
         self.assertNotIn("(attempt 1), PR", page)
         self.assertIn('"digest"', page)

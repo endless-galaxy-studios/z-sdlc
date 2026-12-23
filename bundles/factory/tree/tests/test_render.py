@@ -67,6 +67,7 @@ def this_projects_values():
     """This project's settings as they appear in its rendered workflows (values too short to be telling left out)."""
     c, db = THIS, THIS_PLANNING.get("database") or {}
     values = [str(c["app"]["user_id"]), c["app"]["login"].removesuffix("[bot]"), *c["environments"].values(),
+              ((c.get("sessions") or {}).get("login") or "").removesuffix("[bot]"),
               c["image"]["repository"], c["image"]["digest"].removeprefix("sha256:")[:8],
               *(f"[self-hosted, {c['runners'][tier]}]" for tier in ("strict", "planning", "production")),
               *strings(c["models"]), f'"{c["improve"]["cron"]}"', f'AGENT_MINUTES: "{c["limits"]["agent_minutes"]}"',

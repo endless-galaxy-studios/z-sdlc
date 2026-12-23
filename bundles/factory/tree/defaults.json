@@ -16,6 +16,9 @@
     "planning": "factory-planning",
     "production": "factory-production"
   },
+  "production": {
+    "operator": {"name": "", "repo": "", "label": ""}
+  },
   "models": {
     "triage": {"default": "claude-sonnet-5-5", "options": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]},
     "implement": {"default": "claude-sonnet-5-5", "options": ["claude-sonnet-5-5", "claude-opus-5-5"]},

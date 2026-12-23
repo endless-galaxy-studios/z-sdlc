@@ -400,8 +400,9 @@ case "$cmd" in
     # What this revision answers, by reply ID (R4): the gate's list (REQUESTS, kind:id words, and CLAIM when the reply
     # handler started it), read again here with their bodies through reply_state.py, the one reader: people.py's CD
     # (never author_association, which the workflow token reads as CONTRIBUTOR for a private organization member),
-    # never bots, oldest first. A failed permission check fails the step rather than drop CD's words. A reply posted
-    # since the gate read them isn't here: it stays pending, and the reply handler acts on it after this run.
+    # no other bot's than CD's sessions', oldest first. A failed permission check fails the step rather than drop CD's
+    # words. A reply posted since the gate read them isn't here: it stays pending, and the reply handler acts on it
+    # after this run.
     [ -n "${REQUESTS:-}" ] || { echo "::error::the gate gave this revision no requests"; exit 1; }
     python3 -I "$here/reply_state.py" requests "$PR" ${CLAIM:+--claim "$CLAIM"} --only "$REQUESTS" \
       > "$RUNNER_TEMP/request-read.json"

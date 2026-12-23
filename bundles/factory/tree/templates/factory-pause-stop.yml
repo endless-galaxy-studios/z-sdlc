@@ -19,11 +19,11 @@ permissions: {}
 
 jobs:
   halt:
-    # A person, never a bot: the App's own copies and removals start workflows too. On a PR, a factory PR into the
-    # default branch: the App key's environment takes only that branch's runs.
+    # A person, or CD's sessions (people.py), no other bot: the App's own copies and removals start workflows too. On a
+    # PR, a factory PR into the default branch: the App key's environment takes only that branch's runs.
     if: >-
       (github.event.label.name == 'factory:stop' || github.event.label.name == 'factory:pause') &&
-      github.event.sender.type != 'Bot' &&
+      (github.event.sender.type != 'Bot' || github.event.sender.login == '%{sessions.login?}') &&
       (github.event_name == 'issues' ||
        (github.event.pull_request.head.repo.full_name == github.repository &&
         startsWith(github.event.pull_request.head.ref, 'factory/') &&

@@ -147,6 +147,8 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Read-only token: without it the action uses the Claude App token, which can write.
           github_token: ${{ github.token }}
+          # A session of CD's may start this too, as the sessions App.
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: |
             /sdlc-audit improve ${{ env.FACTORY_DIGEST }}
             This is the factory's weekly improve loop, and it is report only. The digest is the factory's GitHub record for one window: what CD reviewed, asked for, answered, overrode, closed and decided, the failed runs, the metrics records, the commits that changed the factory or the SDLC, and the ledger of earlier proposals with CD's decisions. Follow sdlc-audit, Improvement with a Factory Digest.

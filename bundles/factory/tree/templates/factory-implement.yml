@@ -82,11 +82,92 @@ env:
   AGENT_MINUTES: "%{limits.agent_minutes}"
 
 jobs:
-  # Every start is a dispatch, and comes here first, never on an agent runner: CD's label goes through
+  # Before anything looks at the item: a stage starts only on a factory its smoke test has passed (smoke_wait.py;
+  # process/factory.md D2 rule 5). While one runs this waits for it, and one that failed holds this run, which goes on by
+  # itself once one passes; the item says so. A job of its own, so the next one reads everything, and makes its tokens,
+  # after the wait.
+  smoke:
+    runs-on: ubuntu-latest
+    # The App key is in this environment, which only the default branch may use.
+    environment: %{environments.writer}
+    # Above smoke_wait.py's HAND_OVER_MINUTES, and under GitHub's six hours for a hosted job.
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      # Reads alone: the notice is the App's (its token), never the job's.
+      issues: read
+      pull-requests: read
+      # The smoke runs; and to start this stage again when its workflow file has changed, or a smoke test that's missing.
+      actions: write
+    outputs:
+      go: ${{ steps.state.outputs.go || steps.wait.outputs.go }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      ITEM: ${{ inputs.issue_number }}
+      INPUTS: ${{ toJSON(github.event.inputs) }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Has the factory's smoke test passed
+        id: state
+        run: python3 -I .github/factory/smoke_wait.py state
+
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        if: steps.state.outputs.wait == 'true'
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Wait for the factory's smoke test
+        id: wait
+        if: steps.state.outputs.wait == 'true'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -I .github/factory/smoke_wait.py wait
+
+      # At once: the run it started waits its turn behind this one, where a newer start would take its place. Cancelled,
+      # never passed: the reply sweep reads a claim's runs, and one that passed without doing the work would hide the new
+      # one's failure.
+      - name: Give way to the run it started
+        if: steps.wait.outputs.result == 'handed-over'
+        run: gh run cancel "$RUN_ID" && sleep 120
+
+      # A new token: one lasts an hour, and the wait can be longer.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: after
+        if: always() && steps.state.outputs.wait == 'true'
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Say how the wait ended
+        if: always() && steps.state.outputs.wait == 'true'
+        continue-on-error: true
+        env:
+          APP_TOKEN: ${{ steps.after.outputs.token }}
+          RESULT: ${{ steps.wait.outputs.result || job.status == 'cancelled' && 'cancelled' || 'failed' }}
+        run: python3 -I .github/factory/smoke_wait.py ended "$RESULT"
+
+  # Every start is a dispatch, and comes here next, never on an agent runner: CD's label goes through
   # factory-start.yml, which checks it's CD's. A start for an issue under `factory:stop` or `factory:pause` is held
   # (halt.py), as this run, to be re-run when CD lifts it: a halt that arrived after factory-start looked holds it
   # here. The stage runs only on go.
   start:
+    needs: smoke
+    if: needs.smoke.outputs.go == 'true'
     runs-on: ubuntu-latest
     # The App key is in this environment, which only the default branch may use.
     environment: %{environments.writer}
@@ -145,6 +226,24 @@ jobs:
           echo "waiting=$waiting" >> "$GITHUB_OUTPUT"
           echo "cutoff=$(cat "$RUNNER_TEMP/cutoff")" >> "$GITHUB_OUTPUT"
 
+      # A gate CD does by hand, approved with nothing posted (CD, 2026-12-22): its approval only records CD's word, so
+      # the segment after it waits for the values the gate asks for, or for CD to say there are none. Any reply from CD
+      # on the PR or the issue ends the wait: the reply handler answers it and re-runs this run, which looks again.
+      - name: Did CD post what the last gate asks for
+        id: values
+        if: >-
+          inputs.continuation != '' && inputs.continue_pr != '' && inputs.plan != '' &&
+          steps.halt.outputs.halted == '' && steps.replies.outputs.waiting == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CONTINUE_PR: ${{ inputs.continue_pr }}
+          PLAN: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          gate=$(python3 -I .github/factory/report_back.py missing "$ISSUE_NUMBER" "$CONTINUE_PR" "$PLAN" --words "$RUNNER_TEMP/values.md")
+          echo "gate=$gate" >> "$GITHUB_OUTPUT"
+
       # No work twice (CD, 2026-12-16): a fresh implementation or execution while the issue's own code PR is still
       # open (a re-triage, CD's start label, a reply's release) starts nothing, where it failed on the PR's existing
       # branch. A held run checks when it's re-run; a continued PR (continue_pr) and a reproduction are this PR's own
@@ -168,7 +267,7 @@ jobs:
       # Issues only, scoped to this repository: the held marker shows as the factory App.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app
-        if: steps.halt.outputs.halted != '' || steps.replies.outputs.waiting != '' || steps.code.outputs.pr != ''
+        if: steps.halt.outputs.halted != '' || steps.replies.outputs.waiting != '' || steps.values.outputs.gate != '' || steps.code.outputs.pr != ''
         continue-on-error: true
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
@@ -186,6 +285,7 @@ jobs:
           HALTED: ${{ steps.halt.outputs.halted }}
           WAITING: ${{ steps.replies.outputs.waiting }}
           CUTOFF: ${{ steps.replies.outputs.cutoff }}
+          VALUES_GATE: ${{ steps.values.outputs.gate }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           RUN_ID: ${{ github.run_id }}
           CODE_PR: ${{ steps.code.outputs.pr }}
@@ -193,8 +293,8 @@ jobs:
         run: |
           set -euo pipefail
           # Empty when its check was skipped (a held run, a continued PR, a reproduction) or found none.
-          CODE_PR=${CODE_PR:-} CODE_WAYS=${CODE_WAYS:-}
-          if [ -n "$HALTED" ] || [ -n "$WAITING" ] || [ -n "$CODE_PR" ]; then
+          CODE_PR=${CODE_PR:-} CODE_WAYS=${CODE_WAYS:-} VALUES_GATE=${VALUES_GATE:-}
+          if [ -n "$HALTED" ] || [ -n "$WAITING" ] || [ -n "$VALUES_GATE" ] || [ -n "$CODE_PR" ]; then
             [ -n "$GH_TOKEN" ] || { echo "::error::the App's token couldn't be made, so this run can't be held where the handler or the lift reads it"; exit 1; }
           fi
           if [ -n "$CODE_PR" ]; then
@@ -217,6 +317,11 @@ jobs:
               ${CUTOFF:+--from "$CUTOFF"} > /dev/null
             echo "go=false" >> "$GITHUB_OUTPUT"
             echo "Held for CD's replies ($WAITING): the reply handler acts on them first." >> "$GITHUB_STEP_SUMMARY"
+          elif [ -z "$HALTED" ] && [ -n "$VALUES_GATE" ]; then
+            python3 -I .github/factory/reply_act.py owe "$ISSUE_NUMBER" factory-implement.yml "$ISSUE_NUMBER" "$RUN_ID" \
+              --gate "$VALUES_GATE" "$RUNNER_TEMP/values.md" > /dev/null
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "Held for what gate $VALUES_GATE asks CD to post: CD's reply starts this run again." >> "$GITHUB_STEP_SUMMARY"
           elif [ -z "$HALTED" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
@@ -402,10 +507,9 @@ jobs:
             "$CHECKS/factory_branch.sh" switch "$base"
             install -d .factory
             if [ -n "$PLAN" ]; then
-              # CD's report-back for CD gates: CD's comments on the PR (people.py; never bots), oldest first.
-              jq -s '[.[] | {author: .user.login, created_at, body, user: (.user | {login, type})}]' "$RUNNER_TEMP/comments.ndjson" \
-                | GH_REPO="$GITHUB_REPOSITORY" python3 -I "$CHECKS/people.py" annotate \
-                | jq '[.[] | select(.cd) | del(.user, .cd)]' > "$RUNNER_TEMP/cd.json"
+              # CD's report-back for CD gates: what CD wrote on the PR, its reviews and the issue (report_back.py, by
+              # people.py's rule), oldest first.
+              GH_REPO="$GITHUB_REPOSITORY" python3 -I "$CHECKS/report_back.py" replies "$ISSUE_NUMBER" "$CONTINUE_PR" > "$RUNNER_TEMP/cd.json"
               jq --slurpfile cd "$RUNNER_TEMP/cd.json" '. + {cd_comments: $cd[0]}' "$RUNNER_TEMP/gates.json" > .factory/gate-results.json
             fi
             if [ "$continued" = unfinished ]; then
@@ -440,7 +544,7 @@ jobs:
             gate_results="Every gate result so far is in $GITHUB_WORKSPACE/.factory/gate-results.json (none before the first gate). "
           fi
           case "$continued" in
-            gate) restart="Headless restart after a production gate: this deliverable's draft PR is #$CONTINUE_PR and you start from its head. Every gate result so far is in $GITHUB_WORKSPACE/.factory/gate-results.json (the latest done one is the gate just passed; cd_comments holds CD's report-back for CD gates). Record them in the result doc's Gates section, then continue with the phase after that gate. " ;;
+            gate) restart="Headless restart after a production gate: this deliverable's draft PR is #$CONTINUE_PR and you start from its head. Every gate result so far is in $GITHUB_WORKSPACE/.factory/gate-results.json (the latest done one is the gate just passed; cd_comments holds everything CD wrote on the PR and the issue, where CD reports back for a gate CD does by hand). If that gate has report-back fields and any is missing, or what came back says its step wasn't done or failed, stop with needs-input, saying what is missing or what failed: an approval alone is not a result. Never write down a check as passed that no result or value shows. Otherwise record them in the result doc's Gates section, then continue with the phase after that gate. " ;;
             unfinished)
               if jq -e '.asked == true' "$RUNNER_TEMP/unfinished.json" > /dev/null; then
                 # A question stop's record: CD's answer restarted this run (the issue context's claimed and answers).
@@ -541,7 +645,7 @@ jobs:
           # Read-only token: without it the action uses the Claude App token, which can write.
           github_token: ${{ github.token }}
           # factory-resume dispatches this workflow as github-actions[bot].
-          allowed_bots: github-actions
+          allowed_bots: "github-actions, %{sessions.login?}"
           # Post nothing from the agent's /tmp after it ends (the token is read-only anyway).
           classify_inline_comments: "false"
           # The action sets git's user to this; commits carry the factory's identity, not claude[bot].
@@ -1093,8 +1197,9 @@ jobs:
                   elif [ -n "$CONTINUE_PR" ]; then printf '**Fix finished on** %s: the work the earlier run left is done. The factory marks it ready for review once CI passes on it, or reports what failed.\n' "$PR_URL"
                   else printf '**PR opened:** %s. It is a draft until CI passes on it: the factory marks it ready for review then, or reports what failed.\n' "$PR_URL"; fi ;;
                 awaiting-approval)
-                  what=$(python3 -I .github/factory/approval_text.py gate-title --plan-meta plan.json --gate "$gate" 2> /dev/null) || what=""
-                  printf '**Stopped before production gate %s** on %s%s. The work before it is done. The request on that PR says what the gate is for, what approving it does and what you need to do; nothing happens in production until you approve it.\n' "$gate" "$PR_URL" "${what:+: $what}"
+                  # Whose work the gate is comes first (approval_text.py): one CD does by hand isn't only an approval.
+                  python3 -I .github/factory/approval_text.py stopped-before --plan-meta plan.json --gate "$gate" --pr-url "$PR_URL" 2> /dev/null \
+                    || printf '**Stopped before production gate %s** on %s. The work before it is done. The request on that PR says what the gate is for, what approving it does and what you need to do.\n' "$gate" "$PR_URL"
                   # A continued execution's description waits for the end: this segment's flags come here (and
                   # in an escalated or unfinished stop's comment).
                   if [ -n "$CONTINUE_PR" ] && [ -n "$FOCUS" ]; then
@@ -1185,7 +1290,7 @@ jobs:
           echo "Implement #$ISSUE_NUMBER: $status ${new:-(no factory label)}" >> "$GITHUB_STEP_SUMMARY"
 
   report-failure:
-    needs: [start, implement, writer]
+    needs: [smoke, start, implement, writer]
     # Reproduce mode reports its own failures (reproduce-failure).
     if: failure() && !inputs.reproduce
     runs-on: ubuntu-latest
@@ -1208,6 +1313,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
+          SMOKE: ${{ needs.smoke.result }}
           START: ${{ needs.start.result }}
           CODE_CHECK: ${{ needs.start.outputs.code-check }}
           CODE_PR: ${{ needs.start.outputs.code-pr }}
@@ -1228,6 +1334,11 @@ jobs:
           PR_URL: ${{ needs.writer.outputs.url }}
           PAUSED: ${{ needs.implement.outputs.paused }}
         run: |
+          # Said apart from every other failure: nothing ran, and a re-run keeps the request, a reply's claim with it.
+          if [ "$SMOKE" = failure ]; then
+            gh issue comment "$ISSUE_NUMBER" --body "Factory implement didn't start ([run]($RUN_URL)): its wait for the factory's smoke test failed, and the run page says why. Once a smoke test passes, use **Re-run all jobs** there: it starts with the same request. If a reply of yours started it, look for a newer run here first: the factory may have started it again itself."
+            exit 0
+          fi
           next="Check the labels, then re-run the workflow."
           if [ "$PAUSED" = yes ] && [ "$PACKAGED" = failure ]; then
             # A pause before the agent's first commit leaves nothing to publish; halt.py lift starts the run again.
@@ -1370,7 +1481,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
-          allowed_bots: github-actions
+          allowed_bots: "github-actions, %{sessions.login?}"
           classify_inline_comments: "false"
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
@@ -1577,7 +1688,7 @@ jobs:
           fi
 
   reproduce-failure:
-    needs: [reproduce, reproduce-report]
+    needs: [smoke, reproduce, reproduce-report]
     if: failure() && inputs.reproduce
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1598,8 +1709,14 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
+          SMOKE: ${{ needs.smoke.result }}
           REPRODUCE: ${{ needs.reproduce.result }}
         run: |
+          # Said apart from every other failure: nothing ran, and a re-run keeps the request, a reply's claim with it.
+          if [ "$SMOKE" = failure ]; then
+            gh issue comment "$ISSUE_NUMBER" --body "Factory reproduce didn't start ([run]($RUN_URL)): its wait for the factory's smoke test failed, and the run page says why. Once a smoke test passes, use **Re-run all jobs** there: it starts with the same request. If a reply of yours started it, look for a newer run here first: the factory may have started it again itself."
+            exit 0
+          fi
           if [ "$REPRODUCE" = failure ]; then
             why="The reproduce agent failed: it may have hit its time or turn limit, or returned no result."
           else
@@ -1612,7 +1729,7 @@ jobs:
   # key's environment never stands between a run and its drain, and drain stays the run's last job. Only for a run
   # that put the label on; the hourly sweep puts right a label this misses.
   clear-working:
-    needs: [start, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure]
+    needs: [smoke, start, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure]
     if: always() && needs.start.outputs.go == 'true'
     # Never fails the run, not even outside its steps (setting up, a timeout): a stage that did its work must never
     # read as failed (finish-carry-on's reason).
@@ -1658,8 +1775,8 @@ jobs:
     # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it
     # worked was acknowledged and waits for it (factory-reply.yml). Not for a run whose first job was skipped, which
     # started nothing. Hosted, with only the dispatch: the handler reads everything itself.
-    needs: [start, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure, clear-working]
-    if: always() && needs.start.result != 'skipped'
+    needs: [smoke, start, implement, writer, report-failure, reproduce, reproduce-report, reproduce-failure, clear-working]
+    if: always() && needs.smoke.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

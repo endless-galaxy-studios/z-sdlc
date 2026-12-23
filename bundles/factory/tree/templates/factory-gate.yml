@@ -668,9 +668,16 @@ jobs:
               -f body="**Gate $GATE: the runner's result doesn't answer this request**, so nothing was posted as its result and execution doesn't continue. Check the run and the host ledger. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
             exit 1
           fi
+          # A gate CD does by hand, approved with nothing posted: the next segment's start holds for it and says so
+          # (factory-implement.yml), so neither line below says the work goes on. Unreadable here is only wording.
+          issue=$(jq -r '.head.ref | capture("^factory/(?<n>[0-9]+)-impl$").n' pr.json)
+          unreported=""
+          if [ "$status" = done ]; then
+            unreported=$(python3 -I .github/factory/report_back.py missing "$issue" "$PR" "$plan" --gate "$GATE" 2> /dev/null) || unreported=""
+          fi
           # Named in words, with what comes next (approval_text.py), or as gates.py wrote it when that can't be built.
           if python3 -I .github/factory/approval_text.py result --request request.json --pr-json pr.json \
-               --plan-meta plan.json --result result.md --out approval.md 2> approval-why.txt; then
+               --plan-meta plan.json --result result.md --unreported "$unreported" --out approval.md 2> approval-why.txt; then
             mv approval.md result.md
           else
             echo "::warning::the result is in its plain form: $(head -c 300 approval-why.txt | tr '\n' ' ')"
@@ -692,10 +699,10 @@ jobs:
           tracker=$(jq -r "select(.user.id == $APP_ID and (.body | startswith(\"<!-- factory-gate-tracker: \"))) | .id" comments.ndjson | head -1)
           GH_TOKEN="$APP_TOKEN" gh api -X PATCH "repos/$GH_REPO/issues/comments/$tracker" -F body=@tracker.md > /dev/null
           [ "$continue_" = yes ] || exit 0
-          issue=$(jq -r '.head.ref | capture("^factory/(?<n>[0-9]+)-impl$").n' pr.json)
           GH_TOKEN="$APP_TOKEN" gh issue edit "$issue" --remove-label factory:gate > /dev/null 2>&1 || true
           gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue" -f plan="$plan" -f continue_pr="$PR" \
             -f continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          [ -z "$unreported" ] || exit 0
           told=$(python3 -I .github/factory/approval_text.py gate-done --request request.json --plan-meta plan.json 2> /dev/null) \
             || told="Gate $GATE done on #$PR: execution continues."
           GH_TOKEN="$APP_TOKEN" gh issue comment "$issue" --body "$told <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null

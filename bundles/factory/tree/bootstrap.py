@@ -576,7 +576,7 @@ class Bootstrap:
                 and "*" in patterns and not any(p.strip().startswith("!") for p in patterns))
 
     def check_branch_rules(self):
-        owner_review, team_review, checks, merge_methods, bypass = False, None, set(), None, []
+        owner_review, team_review, checks, merge_methods, bypass, unchecked = False, None, set(), None, [], []
         approvals, stale_dismissed, last_push = 0, False, False
         for rs in self.list_all(f"repos/{self.repo}/rulesets?includes_parents=true", None) or []:
             status, full = self.api("GET", f"repos/{self.repo}/rulesets/{rs['id']}")
@@ -592,6 +592,12 @@ class Bootstrap:
                     who = f"{actor.get('actor_type', '?')} {actor.get('actor_id') or ''}".strip()
                     bypass.append(f"{full.get('name') or full.get('id')} lets {who} bypass it "
                                   f"{actor.get('bypass_mode', 'always')}")
+                # The sessions App may merge a PR CD tells a session to merge, without the review. A bypass skips every
+                # rule of its ruleset, so the checks sit in another, or that merge could be of a red PR.
+                if actor.get("actor_type") == "Integration" and any(r.get("type") == "required_status_checks"
+                                                                    for r in full.get("rules") or []):
+                    unchecked.append(f"{full.get('name') or full.get('id')} lets App {actor.get('actor_id') or '?'} "
+                                     "bypass it, required checks included")
             for rule in full.get("rules") or []:
                 params = rule.get("parameters") or {}
                 if rule.get("type") == "pull_request" and params.get("require_code_owner_review"):
@@ -633,6 +639,9 @@ class Bootstrap:
         for text in dict.fromkeys(bypass):
             self.note("problem", "branch rules", f"{self.default}'s ruleset {text}: set it to pull requests only, so "
                       "nothing reaches it but a PR (Enablement step 9)")
+        for text in dict.fromkeys(unchecked):
+            self.note("problem", "branch rules", f"{self.default}'s ruleset {text}: move them to a ruleset of their own "
+                      "that no App bypasses, or an App can merge a PR whose checks fail (Enablement step 9)")
         # Every factory project's default branch takes the same review (CD, 2026-11-12): one approval, which a push
         # dismisses, and no last-push approval. Without the dismissal, a push after CD approves keeps the approval,
         # so the App could merge commits CD never saw. With it, every push needs a fresh approval already, and

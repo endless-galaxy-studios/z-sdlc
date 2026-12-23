@@ -20,7 +20,19 @@ import session_identity as si  # noqa: E402
 
 BOT = {"login": "acme-agent-sessions[bot]", "id": 4242}
 INSTALLED = {"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read", "checks": "read",
-             "workflows": "write", "administration": "write", "secrets": "write"}
+             "workflows": "write", "administration": "write", "secrets": "write",
+             "organization_administration": "write", "deployments": "write"}
+
+
+class Permissions(unittest.TestCase):
+    def test_what_a_session_may_do(self):
+        """Everything a session does in its repository goes out as the App: PRs (workflow files too), words to the
+        factory, workflow runs, settings, rulesets, environments, secrets and variables. Nothing of the
+        organization's does."""
+        self.assertEqual(si.SESSION_PERMISSIONS,
+                         {"contents": "write", "workflows": "write", "pull_requests": "write", "issues": "write",
+                          "actions": "write", "administration": "write", "environments": "write", "secrets": "write",
+                          "actions_variables": "write", "metadata": "read", "checks": "read", "statuses": "read"})
 
 
 class FakeGitHub:
@@ -143,8 +155,10 @@ class Tokens(Base):
         (_, path, jwt, body), = gh.posts()
         self.assertEqual(path, "/app/installations/99/access_tokens")
         self.assertEqual(body["repositories"], ["widget"])
-        # Never workflows, administration or secrets, whatever the App was granted; nothing the App lacks either.
-        self.assertEqual(body["permissions"], {"contents": "write", "pull_requests": "write", "issues": "write",
+        # Nothing beyond the list, whatever the App was granted (the organization's, deployments); nothing the App
+        # lacks either.
+        self.assertEqual(body["permissions"], {"contents": "write", "workflows": "write", "pull_requests": "write",
+                                               "issues": "write", "administration": "write", "secrets": "write",
                                                "metadata": "read", "checks": "read"})
         # The JWT is the App's (its client ID), signed with its key.
         header, claims, sig = jwt.split(".")
@@ -198,9 +212,74 @@ class SessionStart(Base):
         self.assertEqual(context["hookEventName"], "SessionStart")
         text = context["additionalContext"]
         self.assertIn("works as acme-agent-sessions[bot] (the sessions App) in acme/widget", text)
-        self.assertIn("a path CODEOWNERS gives an owner", text)
+        self.assertIn("Open every PR as the App, whatever it changes", text)
+        self.assertNotIn("factory", text, "a repository without one hears nothing of it")
+        # CD, 2026-12-23: telling a session to merge a PR is the approval, so the App merges it, with CD's words on it.
+        self.assertIn("When CD tells you to merge a PR into the default branch, that is its approval: do it as the App, "
+                      "for the one CD named and no other", text)
+        merge = "`gh api -X PUT repos/acme/widget/pulls/<n>/merge -f merge_method=merge -f sha=<the commit CD saw>`"
+        self.assertIn(merge, text)
+        # After the merge: on an open PR of the factory's, the App's comment is CD's reply and starts work.
+        self.assertLess(text.index(merge), text.index("then comment on it with CD's words. "))
+        self.assertIn("Only if GitHub refuses that for a missing review", text)
+        self.assertIn("When CD tells you to approve a production gate, give that with as-owner", text)
+        self.assertIn("Never approve or merge on your own judgment", text)
         self.assertIn("as-owner -- <command>", text)
         self.assertNotIn("couldn't be had", text)
+
+    def test_the_session_is_told_whether_this_factory_takes_its_word(self):
+        """One helper serves every repository: where the factory doesn't name the App, it ignores the App's label in
+        silence, so the session must know to use CD's login."""
+        clone = self.clone("git@github.com:acme/widget.git")
+        settings = clone / ".github" / "factory" / "factory.json"
+        settings.parent.mkdir(parents=True)
+        inside = clone / "web"
+        inside.mkdir()
+        takes, ignores = "as CD's own word, and acts on them", "ignores the App's labels, comments and reviews"
+        for found, told, other in (('{"sessions": {"login": "acme-agent-sessions[bot]"}}', takes, ignores),
+                                   ('{"sessions": {"login": "Acme-Agent-Sessions[bot]"}}', takes, ignores),
+                                   ('{"sessions": {"login": "other[bot]"}}', ignores, takes),
+                                   ('{"app": {"login": "acme-agent-sessions[bot]"}}', ignores, takes),
+                                   ("not json", ignores, takes), ("[]", ignores, takes)):
+            settings.write_text(found)
+            for directory in (clone, inside):
+                with self.subTest(found=found, directory=directory.name):
+                    _, out, _ = self.start(directory)
+                    text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+                    self.assertIn(told, text)
+                    self.assertNotIn(other, text)
+                    # A session approved a gate and ran none of its steps (CD, 2026-12-22): its work comes first.
+                    self.assertIn("see to them before you approve", text)
+                    self.assertIn("comment on it with CD's words: not before, since the factory reads", text)
+                    self.assertIn("whoever factory.json's production.operator names", text)
+                    self.assertLess(text.index("see to them before you approve"), text.index("Never approve or merge on"))
+
+    def test_what_the_default_branch_says_counts_not_an_older_checkout(self):
+        """The factory runs the default branch, so a checkout on a branch from before the setting must not send the
+        session to CD's login, nor a branch that adds it promise what isn't live."""
+        clone = self.clone("git@github.com:acme/widget.git")
+        settings = clone / ".github" / "factory" / "factory.json"
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(clone), "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+        def said():
+            _, out, _ = self.start(clone)
+            text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+            return "takes" if "as CD's own word" in text else "ignores" if "ignores the App's" in text else "nothing"
+        named, without = '{"sessions": {"login": "acme-agent-sessions[bot]"}}', "{}"
+        git("commit", "-q", "--allow-empty", "-m", "no factory yet")
+        for live, checkout, want in ((None, named, "nothing"), (named, without, "takes"), (without, named, "ignores")):
+            with self.subTest(live=live, checkout=checkout):
+                settings.parent.mkdir(parents=True, exist_ok=True)
+                if live:
+                    settings.write_text(live)
+                    git("add", "-A")
+                    git("commit", "-q", "-m", "live")
+                git("update-ref", "refs/remotes/origin/main", "HEAD")
+                git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+                settings.write_text(checkout)
+                self.assertEqual(said(), want)
 
     def test_git_and_gh_are_the_apps_and_cds_own_identity_is_out_of_reach(self):
         helper = self.write_config()
@@ -348,15 +427,23 @@ class Install(Base):
             self.run_install(FakeGitHub(), key=shared)
 
     def test_install_names_what_the_app_has_beyond_a_sessions_needs(self):
-        code, out = self.run_install(FakeGitHub(app_permissions=dict(si.SESSION_PERMISSIONS, workflows="write")))
+        code, out = self.run_install(FakeGitHub(app_permissions=dict(si.SESSION_PERMISSIONS, deployments="write")))
         self.assertEqual(code, 0, out)
-        self.assertIn("also has {'workflows': 'write'}", out)
+        self.assertIn("also has {'deployments': 'write'}", out)
+        self.assertNotIn("lacks", out)
+
+    def test_install_names_what_the_app_lacks(self):
+        # An App made before sessions could push workflow files: its pushes there are refused until CD adds it.
+        code, out = self.run_install(FakeGitHub(app_permissions={k: v for k, v in si.SESSION_PERMISSIONS.items()
+                                                                 if k != "workflows"}))
+        self.assertEqual(code, 0, out)
+        self.assertIn("lacks {'workflows': 'write'}", out)
+        self.assertNotIn("also has", out)
 
     def test_create_app_makes_the_sessions_app_with_exactly_these_permissions(self):
         m = create_app.manifest("acme-agent-sessions", "acme", 4321, create_app.SESSIONS_PERMISSIONS)
         self.assertEqual(m["default_permissions"], si.SESSION_PERMISSIONS)
-        for never in ("workflows", "administration", "secrets", "environments"):
-            self.assertNotIn(never, m["default_permissions"])
+        self.assertEqual([k for k in m["default_permissions"] if k.startswith("organization")], [])
 
 
 if __name__ == "__main__":

@@ -15,8 +15,11 @@
 # refused, for a planning and an execution entry (mcp-services when services.json lists an MCP service, or dispatched
 # with mcp_probe). The browser-host job proves the browser route from inside the implement stage's sandbox (when
 # factory.json names a browser host; D6), required before any stage gets it. What keeps a job off the host and the LAN
-# is the runner's firewall, which the runner host's setup tests at each setup run, not this workflow. Re-run after every
-# action, image or tool-policy change, and after any change to the browser host or the project's Playwright version.
+# is the runner's firewall, which the runner host's setup tests at each setup run, not this workflow.
+# factory-smoke-trigger.yml starts it on every push that changes the factory: a stage starts only on factory files that
+# passed (smoke_wait.py, D2 rule 5). Started so, its actor is github-actions, which the Claude action refuses unless
+# allowed_bots names it. Run it by hand after a change no push of those files shows: the browser host, a
+# secret, or the project's Playwright version.
 name: factory-smoke
 
 on:
@@ -36,6 +39,7 @@ permissions:
   contents: read
   packages: read
 
+# GitHub keeps the newest waiting run: the pushes between it and the one that runs are covered by it, which has their files.
 concurrency:
   group: factory-smoke
 
@@ -44,6 +48,10 @@ env:
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
   # Pinned with the action SHA below (src/entrypoints/run.ts installs this version).
   CLAUDE_CODE_VERSION: "2.1.316"
+  # The commit under test: the default branch's, as this run was started with, a re-run too. smoke_wait.py credits a pass to
+  # that commit's files, so every job checks it out. Started from another branch, the default branch as it is now: agent
+  # jobs load no other branch's settings, skills and CLAUDE.md.
+  SMOKED: ${{ github.ref_name == github.event.repository.default_branch && github.sha || github.event.repository.default_branch }}
 
 jobs:
   smoke:
@@ -73,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -108,6 +116,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Read-only token: without it the action uses the Claude App token, which can write.
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: |
             Factory smoke test. Call the context7 resolve-library-id tool once for "django",
             then reply with only the top library ID it returned. Do nothing else.
@@ -132,6 +141,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: |
             Tool policy probe. Make each of these calls exactly once, in order, then reply "done":
             Read .github/factory/factory.json; call the context7 resolve-library-id tool for "django".
@@ -203,7 +213,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -239,6 +249,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: |
             Tool policy probe. Make each of these calls exactly once, in order, then reply "done":
             Read .github/factory/factory.json; call the context7 resolve-library-id tool for "django".
@@ -310,7 +321,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -346,6 +357,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: |
             Tool policy probe. Make each of these calls exactly once, in order, then reply "done":
             Read .github/factory/factory.json; call the context7 resolve-library-id tool for "django".
@@ -421,7 +433,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -458,6 +470,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
           prompt: |
             Run exactly this command once with the Bash tool, with a timeout of 600000 ms, and report its output verbatim:
@@ -547,7 +560,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -603,6 +616,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           settings: ${{ env.CHECKS }}/planning-sandbox.settings.json
           prompt: |
             Run exactly this command once with the Bash tool and report its output verbatim:
@@ -690,7 +704,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Agent jobs load the repository's settings, skills and CLAUDE.md: default branch only.
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # factory:pause's watcher (pause_watch.sh) is a process implement's agent job starts in one step and stops
@@ -744,6 +758,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           # As in factory-implement: the action sets git's user to the factory's identity.
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
@@ -834,6 +849,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
@@ -933,7 +949,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -955,6 +971,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: "Remember this code word for later in our conversation: ${{ steps.word.outputs.word }}. Reply with only: noted"
           claude_args: >-
             --model %{models.probe}
@@ -1007,7 +1024,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -1031,6 +1048,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: "What was the code word I gave you earlier in this conversation? Put it in the word field, or 'unknown'."
           # The spec stage re-passes its schema, headless declaration and flags on every resume.
           claude_args: >-
@@ -1101,7 +1119,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -1126,6 +1144,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           settings: ${{ env.CHECKS }}/bash-sandbox.settings.json
           prompt: |
             Run exactly this command once with the Bash tool, with its timeout set to 600000 ms, then reply: done
@@ -1190,7 +1209,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -1223,6 +1242,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
           prompt: |
             This is the repository owner's automated CI test of the factory's knowledge record. Make exactly these
@@ -1299,7 +1319,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -1343,6 +1363,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           settings: ${{ env.CHECKS }}/services-probe.settings.json
           prompt: |
             Run exactly this command once with the Bash tool and report its output verbatim:
@@ -1420,7 +1441,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ env.SMOKED }}
           persist-credentials: false
 
       # The action would write the job token into origin's URL, where the agent can read it.
@@ -1482,6 +1503,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           settings: ${{ env.CHECKS }}/mcp-plan.settings.json
           prompt: |
             Do exactly these three things, in order, then stop:
@@ -1520,6 +1542,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: "github-actions, %{sessions.login?}"
           settings: ${{ env.CHECKS }}/mcp-implement.settings.json
           prompt: |
             Do exactly these three things, in order, then stop:

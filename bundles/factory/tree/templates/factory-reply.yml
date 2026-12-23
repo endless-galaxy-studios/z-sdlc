@@ -54,10 +54,12 @@ env:
 
 jobs:
   intake:
-    # A person's comment on an open issue or PR (never a bot's: the App's own comments fire this too), or a dispatch.
+    # A person's comment on an open issue or PR, or a dispatch. Of the bots', only CD's sessions' (factory.json
+    # sessions.login; people.py): the App's own comments fire this too.
     if: >-
       github.event_name != 'schedule' && (github.event_name == 'workflow_dispatch' && inputs.item != 'all' ||
-      (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot' &&
+      (github.event_name == 'issue_comment' && (github.event.comment.user.type != 'Bot' ||
+        github.event.comment.user.login == '%{sessions.login?}') &&
        github.event.issue.state == 'open'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -208,8 +210,9 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Read-only token: without it the action uses the Claude App token, which can write.
           github_token: ${{ github.token }}
-          # The drain and act's own re-read dispatch this workflow as github-actions[bot].
-          allowed_bots: github-actions
+          # The drain and act's own re-read dispatch this workflow as github-actions[bot]; a reply CD's session posts
+          # runs it as the sessions App.
+          allowed_bots: "github-actions, %{sessions.login?}"
           prompt: "/sdlc-reply ${{ env.FACTORY_REPLY_CONTEXT }}"
           claude_args: >-
             --model %{models.triage.default}

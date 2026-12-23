@@ -4,6 +4,10 @@
     "user_id": 0,
     "login": "your-factory-app[bot]"
   },
+  "sessions": {
+    "_doc": "The sessions App's bot user (<app>[bot]), when CD's own Claude Code sessions work as one (session_identity.py; process/factory.md, Enablement step 13): its labels, replies and reviews count as CD's (people.py). Empty, the default: no bot's do.",
+    "login": ""
+  },
   "image": {
     "repository": "ghcr.io/your-org/factory-job",
     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"

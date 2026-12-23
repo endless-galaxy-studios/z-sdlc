@@ -1,0 +1,26 @@
+# Factory smoke trigger (process/factory.md D2 rule 5; CD, 2026-12-22). A push to the default branch that changes the
+# factory's files starts a smoke test of them, which every stage's start waits for (smoke_wait.py). This job only
+# dispatches factory-smoke.yml: claude-code-action refuses a push event, so smoke can't run on the push itself.
+name: factory-smoke-trigger
+
+on:
+  push:
+    branches: [main]
+    # The files smoke_wait.py's live() names, in its words (tests/test_smoke_wait.py holds the two together).
+    paths: [".github/factory/**", ".github/workflows/factory-*.yml", "!.github/factory/tests/**", "!.github/factory/README.md"]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the smoke test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: gh workflow run factory-smoke.yml --ref "$DEFAULT_BRANCH"

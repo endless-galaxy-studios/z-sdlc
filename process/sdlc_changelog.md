@@ -37,6 +37,65 @@ Each entry contains:
 
 ---
 
+## 2026-12-23: A factory change is smoke tested on its merge, and CD's sessions speak and merge as their own App (the factory imported from the incubator, ac6bb98..2ae7796)
+
+**Origin:** four things CD said while running the factory in the incubator. On sessions: "i do work as my session and would
+like to separate what i do as myself from what i do with my sessions". On merges: "i should not have to use my admin bypass
+for any merges except where a reviewer other than myself is required", then "if I'm operating a session and I tell a session
+to merge a PR, then that is pretty much my approval". On gates: "an organization where everybody has their
+responsibilities". And the smoke test, run by hand after a factory change, was easy to forget.
+
+**What changed:**
+1. **A push that changes the factory's files runs its smoke test,** and triage, plan, implement and revise wait until those
+   files have passed (`smoke_wait.py`, `factory-smoke-trigger.yml`; `factory-smoke-waiver.yml` lets CD waive a failed one).
+   D2 rule 5.
+2. **The sessions App counts as CD,** where a project's `factory.json` names it in the new `sessions.login`: its labels, replies
+   and reviews start work as CD's own do (`people.py`, the listeners, every agent step's `allowed_bots`). No other bot does.
+   The seed leaves it empty. D5 rule 4.
+3. **Sessions do everything in the repository as their App:** every PR, workflow files, and settings, secrets and rulesets when
+   CD asks (`session_identity.py`, `create_app.py`). So CD approves and merges their PRs without the bypass.
+4. **A session merges the PR CD tells it to, as the App.** The App bypasses the review rule, in pull-request mode, and the
+   required checks sit in a ruleset it can't bypass; `bootstrap.py` reports one that could. A session approves a production
+   gate through CD's login, with a comment: a gate's reviewers are people and teams. D2 rule 6, Enablement steps 9 and 13.
+5. **A gate says whose work it is,** and one CD approved isn't done until its results are posted (`report_back.py`,
+   `approval_text.py`; `production.operator` in `defaults.json` names who makes a change the runner can't). D4 rules 5 and 8.
+6. **`skills/sdlc-triage`:** who counts as CD. `process/factory-runbook.md`: § 1 A3, § 3.3.
+
+**Run live in the incubator** (run or PR):
+- **The smoke wait:** a merge starts it (51154836702); a start on passed files goes at once (51161072684); starts during a run
+  and after a red one wait and say so (51164995130, 51165476792); a stop cancels a waiting start and its lift re-runs it
+  (51165897251, 51166223480); a pass releases every held start (51177203847), one whose own workflow changed included
+  (51177563679); a missing test is started by the start that needs it (51191999388); the waiver (51192043374).
+- **The sessions App:** each start label (51199624533, 51202296096, 51203135096), stop and lift (51201356838, 51201698299), an
+  answer to a question (51200638579), changes requested, a comment and a plain review (51201977751, 51203488562,
+  51204511707), `factory:revise` (51203285158), a stage it dispatched (51199626769); the factory's own App still ignored
+  (51203634443).
+- **Merges:** refused with no check, a red check and a direct push, and merged once green, on a scratch branch (rule suites
+  6030855739, 6030858220, 6030859025, 6030861330), then on two real PRs (6030883857 the first).
+- **A gate approved by a session** on CD's word (51203385842).
+
+**Not run live yet,** so no tag ships this before CD has heard it:
+- the smoke wait's three slow paths: handing over at 5 hours, failing at 5 hours with a run queued behind, and the 3-day
+  limit; and the two no trial can produce: GitHub unreadable for 15 minutes, and a notice that can't be posted;
+- `factory:go` and `factory:gate-retry` from the App were accepted as CD's, with nothing there to release or retry;
+- a gate's new request texts for a session's checks and for the operator's work, and the hold when nothing is posted.
+
+**Checked:** the import's proof at 2ae7796: the incubator takes the bundle with nothing changed, and an empty project renders all 27
+templates, passes the policy and passes every test.
+
+**Known limit, there before this:** `factory:stop` can miss a run that changes state during both of its reads (`halt.py`,
+`runs()`). Seen once, harmlessly: the run was publishing.
+
+**Upgrading:**
+- Nothing changes for a project that sets neither `sessions.login` nor `production.operator`, except that its stages now wait
+  for the smoke test after a factory change.
+- To let sessions speak and merge as CD: install the sessions App with its new permissions, set `sessions.login`, and split
+  the default branch's ruleset in two (the runbook's § 3.3 step 6), the checks' first.
+
+**Also:** two fixes z-sdlc had made first went back to the incubator, with both sides' edits to the two factory documents.
+
+---
+
 ## 2026-12-22: a gate's steps go to whoever should do them, and CD decides and approves
 
 **Origin:** CD, after doing a gate's read-only checks by hand: "Why am I performing steps here instead of an agent or you?" Then a session told to approve a gate approved it and ran none of its steps. CD's rule for whose they are: "an organization where everybody has their responsibilities".

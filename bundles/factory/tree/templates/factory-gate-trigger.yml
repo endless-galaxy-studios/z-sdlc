@@ -13,10 +13,10 @@ permissions: {}
 
 jobs:
   dispatch:
-    # A person (never a bot) on an open factory execution PR from this repository.
+    # A person (or CD's sessions, people.py; no other bot) on an open factory execution PR from this repository.
     if: >-
       github.event.label.name == 'factory:gate-retry' &&
-      github.event.sender.type != 'Bot' &&
+      (github.event.sender.type != 'Bot' || github.event.sender.login == '%{sessions.login?}') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'factory/') &&
       endsWith(github.event.pull_request.head.ref, '-impl') &&

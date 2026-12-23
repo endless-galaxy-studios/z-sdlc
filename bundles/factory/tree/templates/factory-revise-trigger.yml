@@ -21,9 +21,9 @@ permissions: {}
 
 jobs:
   dispatch:
-    # A person (never a bot) on a factory code, spec or plan PR from this repository.
+    # A person (or CD's sessions, people.py; no other bot) on a factory code, spec or plan PR from this repository.
     if: >-
-      github.event.sender.type != 'Bot' &&
+      (github.event.sender.type != 'Bot' || github.event.sender.login == '%{sessions.login?}') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'factory/') &&
       (endsWith(github.event.pull_request.head.ref, '-impl') || endsWith(github.event.pull_request.head.ref, '-spec') ||
@@ -61,10 +61,11 @@ jobs:
             || echo "::warning::couldn't start factory-waiting.yml: the hourly sweep says when the revision waits"
 
   handler:
-    # A review that isn't "Request changes", by a person (never a bot), on an open factory PR from this repository.
+    # A review that isn't "Request changes", by a person (or CD's sessions, no other bot), on an open factory PR from
+    # this repository.
     if: >-
       github.event_name == 'pull_request_review' && github.event.review.state != 'changes_requested' &&
-      github.event.sender.type != 'Bot' &&
+      (github.event.sender.type != 'Bot' || github.event.sender.login == '%{sessions.login?}') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'factory/') &&
       github.event.pull_request.state == 'open'

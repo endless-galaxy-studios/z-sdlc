@@ -81,7 +81,7 @@ what the next project starts from, not what earlier projects did.
 |---|---|---|---|---|---|---|
 | A1 | How is the install tracked? | An SDLC deliverable; direct dispatch | Direct dispatch, with the Enablement record | Low | CD | Organization |
 | A2 | What may the agent do without asking? | Everything but credentials and host root; ask per step | Everything but credentials, root and dashboards | Low | CD | Organization |
-| A3 | Whose GitHub identity do agent sessions use? | The sessions App for the product's code, CD's login for infra and setup (factory.md step 13: no seat; its key on CD's machine mints a token for one repository; CD reviews and approves the App's PRs and merges CD's own with the bypass); CD's login for everything (every agent PR is CD's, so CD merges with the ruleset bypass and can't approve); a second account's fine-grained token (a paid seat; CD reviews and approves). An identity of their own names who acted; it contains nothing while a session can still reach CD's login | The sessions App, with infra and setup on CD's login (CD, 2026-11-12). Whichever is chosen, step 9's team of required reviewers is needed: without it, an App's approval merges CD's own PRs | Medium | CD | Organization |
+| A3 | Whose GitHub identity do agent sessions use? | The sessions App for everything a session does in the repository: PRs, what it tells the factory, workflow runs, settings, rulesets and secrets; CD's login for the organization's settings (factory.md step 13: no seat; its key on CD's machine mints a token for one repository; CD approves and merges the App's PRs without the bypass, or tells a session to merge one, which the App does under a bypass of the review alone, step 9); CD's login for everything (every agent PR is CD's, so CD merges with the ruleset bypass and can't approve); a second account's fine-grained token (a paid seat; CD reviews and approves). An identity of their own names who acted; it contains nothing while a session can still reach CD's login | The sessions App, for every PR (CD, 2026-12-22). Whichever is chosen, step 9's team of required reviewers is needed: without it, an App's approval merges CD's own PRs | Medium | CD | Organization |
 | A4 | Who runs root steps on hosts, and who writes host tokens? | CD; the agent with temporary sudo, removed after | CD writes every token; root steps by CD, or by the agent under temporary sudo CD grants and removes | Low | CD | Organization |
 | A5 | What may be pushed to the default branch during the install, and when may a push that deploys go out? | Hold; allow; a window | Name what may ship, and the project's deploy windows | Low | CD | Organization: the policy. Project: what may ship and its windows |
 | B2 | What does a job's `verify` have to pass? | CI's checks; plus integration; plus the migration round trip | CI's checks plus integration, plus the migration round trip if the project migrates | Low | CD | Organization |
@@ -228,6 +228,11 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
    actors merge, so every merge there, approved and green, needs the bypass. The runner host's
    repository takes the same default-branch ruleset, without the aggregate check, since it runs no
    workflows (factory.md step 8).
+   With § 1 A3 answered "the sessions App", the default branch's rules are two rulesets: the review's, whose
+   bypass actors include the sessions App in pull-request mode, and the required checks', whose don't. A
+   session then merges the PR CD tells it to, once its checks pass (factory.md steps 9 and 13). To split an
+   existing ruleset, create the checks' first, then take them out of the other, so nothing merges unchecked in
+   between.
    Prove a bypass mode on a scratch branch before trusting it: mode "always" skips every rule.
    The team holds only people CD trusts as reviewers (CD alone, usually) and has write access to the
    repository; the rule's file pattern is `*`, with one approval. Code-owner review alone lets an App
@@ -246,7 +251,9 @@ batching). Check: the migration's tests pass in the project, and `render.py --ch
    sessions App's installation (selected repositories), then runs `session_identity.py install` on
    CD's machine with every repository whose sessions work as the App, this one included. Check with
    `session_identity.py status <the clone>`, then in a new session: its first commit is the App's bot's
-   and unsigned, and `gh api user` fails (an App's token has no user).
+   and unsigned, and `gh api user` fails (an App's token has no user). Then set `factory.json`'s
+   `sessions.login` to the App's bot user and render, so the factory takes a session's labels, replies and
+   reviews as CD's.
 
 **Check:** `bootstrap.py` (read-only) reports nothing missing, and the audit's next run passes.
 
@@ -486,7 +493,7 @@ organization's record (a page in its own docs; never a secret).
 | Code-owner review required, but no CODEOWNERS file: it asks nothing | `* @<CD>` in a repository with no owners of its own | § 3.3 |
 | An App installed on all of the organization's repositories (a sessions App, a coding assistant's) can write the infra repositories and the runner audit's | Selected repositories: the product's only | step 12; step 13 |
 | A session working as an App signs its commits with CD's key, and GitHub shows them unverified | `session_identity.py` turns signing off for the App's commits | step 13 |
-| A renamed sessions App: new sessions still commit under its old login | Run `session_identity.py install` again with the same repositories | step 13 |
+| A renamed sessions App: new sessions still commit under its old login, and the factory ignores its labels and replies | Run `session_identity.py install` again with the same repositories, and set each project's `factory.json` `sessions.login` to the new login | step 13 |
 | Squash or rebase merges where provenance is checked | Merge commits only | D4 rule 13 |
 | A service's "read-only" mode running as a superuser | Verify as the role | § 4.2; D3 rule 3 |
 | A public database without TLS | TLS, or another route | § 4.2; `planning-services.sh` |

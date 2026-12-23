@@ -1,5 +1,5 @@
-"""Tests for people.py: who counts as CD. CD's user ID when factory.json sets it, else the repository's permission
-check (admin, maintain or write); never a bot; never author_association; a failed check is never read as "not CD"."""
+"""Tests for people.py: who counts as CD. The repository's permission check (admin, maintain or write), or the App CD's
+sessions work as; no other bot; never author_association; a failed check is never read as "not CD"."""
 
 import importlib.util
 import json
@@ -49,12 +49,34 @@ class Rule(unittest.TestCase):
         permission, _ = perms({"cd": "admin"})
         self.assertTrue(people.People(permission).is_cd({**CD, "author_association": "CONTRIBUTOR"}))
 
-    def test_never_a_bot(self):
+    def test_no_bot_without_the_setting(self):
         permission, _ = perms({"app[bot]": "admin"})
-        p = people.People(permission)
+        p = people.People(permission, sessions="")
         self.assertFalse(p.is_cd({"login": "app[bot]", "type": "Bot"}))
+        self.assertFalse(p.is_cd({"login": "", "type": "Bot"}))
         self.assertFalse(p.is_cd(None))
         self.assertFalse(p.is_cd({"login": "cd"}), "no type: not a person")
+
+    def test_the_sessions_app_is_cd_and_no_other_bot(self):
+        permission, calls = perms({})
+        p = people.People(permission, sessions="acme-agent-sessions[bot]")
+        for login, kind, want in (("acme-agent-sessions[bot]", "Bot", True), ("Acme-Agent-Sessions[bot]", "Bot", True),
+                                  ("acme-factory[bot]", "Bot", False), ("acme-agent-sessions", "Bot", False),
+                                  ("acme-agent-sessions[bot]", "User", False), (None, "Bot", False)):
+            with self.subTest(login=login, kind=kind):
+                self.assertEqual(p.is_cd({"login": login, "type": kind}), want)
+        self.assertEqual(calls, ["acme-agent-sessions[bot]"], "a bot's is no permission check")
+
+    def test_the_sessions_app_is_factory_jsons(self):
+        for found, want in (({}, ""), ({"sessions": {}}, ""), ({"sessions": {"login": "s[bot]"}}, "s[bot]")):
+            with self.subTest(found=found), mock.patch.object(people.settings, "load", return_value=found):
+                self.assertEqual(people.sessions_login(), want)
+        # Never the wrong one quietly: a person's login there would make every bot of that name CD.
+        for wrong in ("cd", ["s[bot]"], "a/b[bot]"):
+            found = {"sessions": {"login": wrong}}
+            with self.subTest(wrong=wrong), mock.patch.object(people.settings, "load", return_value=found):
+                with self.assertRaises(ValueError):
+                    people.sessions_login()
 
     def test_a_failed_check_is_not_a_no(self):
         permission, _ = perms({"cd": people.Unknown("HTTP 502")})
@@ -93,6 +115,12 @@ class Command(unittest.TestCase):
         self.assertEqual(self.run_people("is-cd", "--login", "r", "--type", "User").returncode, 1)
         self.assertEqual(self.run_people("is-cd", "--login", "stranger", "--type", "User").returncode, 1, "a 404: no")
         self.assertEqual(self.run_people("is-cd", "--login", "cd", "--type", "Bot").returncode, 1)
+        # This repository's own settings: its sessions App is CD, its factory App never is.
+        own = people.settings.load()
+        sessions = (own.get("sessions") or {}).get("login")
+        if sessions:
+            self.assertEqual(self.run_people("is-cd", "--login", sessions, "--type", "Bot").returncode, 0)
+        self.assertEqual(self.run_people("is-cd", "--login", own["app"]["login"], "--type", "Bot").returncode, 1)
 
     def test_a_login_alone_is_looked_up(self):
         # A dispatch's requester (revise, the gate retry) is a login: its type comes from the users API.

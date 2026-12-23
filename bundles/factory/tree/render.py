@@ -125,10 +125,11 @@ def render_all(factory_dir, templates_dir):
             raise Invalid(f"{template}: {e}")
     # planning.json and the stack block are read at run time too (planning-services.sh, agent_job.sh), the policy
     # block by workflow_policy.py, the review block and the evidence block by implement_guard.py, the browser block by
-    # browser.py (and smoke's browser-host job), and the CI tier's label and the runner groups by host/setup.sh and bootstrap.py, so a setting
+    # browser.py (and smoke's browser-host job), the production operator by approval_text.py, and the CI tier's label and the runner groups by host/setup.sh and bootstrap.py, so a setting
     # there no template names isn't dead.
     # Only the project's own settings: a default no template uses is the bundle's to catch (test_settings.py).
-    run_time = ("planning.", "stack.", "policy.", "review.", "browser.", "evidence.", "ci.", "runners.groups.")
+    run_time = ("planning.", "stack.", "policy.", "review.", "browser.", "evidence.", "ci.", "runners.groups.",
+                "production.operator.")
     own = json.loads((pathlib.Path(factory_dir) / "factory.json").read_text())
     planning = pathlib.Path(factory_dir) / "planning.json"
     if planning.exists():

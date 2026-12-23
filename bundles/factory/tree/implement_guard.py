@@ -239,7 +239,9 @@ def plan_gate_lines(plan_text, catalog_text, release_branch=""):
                          f"Why: {literal(g['release'])}")
             continue
         if g["block"] is None:
-            lines.append(f"- **{g['id']}: {literal(g['title'])}.** You run its runbook, then approve the gate run.")
+            lines.append(f"- **{g['id']}: {literal(g['title'])}.** **By hand, not by the runner:** the factory stops here until its "
+                         "steps are done, what it asks for is posted and you've approved the gate run. The request says whose "
+                         "work it is.")
             continue
         ops = ", ".join(f"`{s['op']}`" for s in g["block"]["steps"])
         rb = ", ".join(f"`{s['op']}`" for s in g["block"].get("rollback", [])) or "none"
@@ -2432,6 +2434,17 @@ def main():
     if parts is not None:
         # For the issue's summary (the writer job's comment): the parts as the PR lists them.
         (out / "parts.json").write_text(json.dumps([{k: p[k] for k in ("part", "tier", "name")} for p in parts]) + "\n")
+    if stage == "plan" and plan_gates:
+        # For the issue's notice too: what merging the plan leaves CD to do by hand (approval_text.py).
+        # Wording never refuses a plan: when it can't be built the notice goes without, and the PR still says it.
+        try:
+            import approval_text  # noqa: E402 (beside this file; it imports this one)
+            mine = approval_text.by_hand(doc_text)
+        except Exception as e:
+            print(f"::warning::the notice won't list the work by hand: {type(e).__name__}: {str(e)[:200]}")
+            mine = ""
+        if mine:
+            (out / "by-hand.md").write_text(mine + "\n")
     if stage in CODE_STAGES:
         (out / "focus.md").write_text("\n".join(segment) + ("\n" if segment else ""))
     print(f"{stage} output accepted: {head[:12]}, {len(paths)} files")

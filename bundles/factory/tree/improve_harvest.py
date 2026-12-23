@@ -192,7 +192,7 @@ class Harvest:
         return self._permission[login]
 
     def is_cd(self, user):
-        """CD, by people.py's rule: a person the repository lets push. Bots never count."""
+        """CD, by people.py's rule: a person the repository lets push, or CD's sessions. No other bot counts."""
         return self._people.is_cd(user)
 
     @staticmethod
