@@ -56,6 +56,14 @@ def first_asked(on_pr, app_id, gate_id):
     return None
 
 
+def asked_back(plan_text, gate_id):
+    """The gate's fields; where a code block hides them, what it asks for in general: an answer is owed all the same."""
+    try:
+        return text.gate_fields(plan_text, gate_id)
+    except text.Unreadable:
+        return {"Report back": "This step's results, as its section in the plan asks for them: it couldn't be shown here."}
+
+
 def missing(on_pr, written, plan_text, app_id, pr, is_cd, gate_id=None):
     """The gate CD hasn't answered, as gates.parse_gates gives it, or None. on_pr: the PR's comments, which hold its
     requests and results; written: everything on the PR and the issue."""
@@ -64,7 +72,7 @@ def missing(on_pr, written, plan_text, app_id, pr, is_cd, gate_id=None):
         return None
     g = gates.gate(plan_text, gate_id)
     # Only a gate CD does by hand: the runner's own results carry its values, and a release gate is a check it makes.
-    if g["block"] is not None or g["release"] or not text.reports(text.gate_fields(plan_text, gate_id)):
+    if g["block"] is not None or g["release"] or not text.reports(asked_back(plan_text, gate_id)):
         return None
     since = first_asked(on_pr, app_id, gate_id)
     answered = any((c.get("body") or "").strip() and (since is None or c["created_at"] > since) and is_cd(c.get("user"))
@@ -74,7 +82,7 @@ def missing(on_pr, written, plan_text, app_id, pr, is_cd, gate_id=None):
 
 def words(repo, pr, plan_text, g):
     """What the hold says: what's missing, where it goes, and what happens then."""
-    asks = text.safe(text.gate_fields(plan_text, g["id"])["Report back"])
+    asks = text.safe(asked_back(plan_text, g["id"])["Report back"])
     return "\n".join([
         f"**Waiting for you: {text.step(plan_text, g['id']).lower()} is approved, but what it asks for isn't posted.** "
         f"{guard.literal(g['title'])} is a step the runner doesn't do, on {text.pr_link(repo, pr)}, and the work after "

@@ -213,13 +213,16 @@ class Requests(unittest.TestCase):
     def test_who_does_a_gate_the_runner_doesnt(self):
         # CD, 2026-12-22: "an organization where everybody has their responsibilities". Only what CD decides is CD's.
         changes = PLAN.replace("**Changes production:** no.", "**Changes production:** yes. The api restarts.")
-        named = ("the sysadmins", "open an issue in `acme/hosts`")
+        named = {"name": "the sysadmins", "repo": "acme/hosts", "label": "", "contact": "", "people": [], "problems": []}
+        reached = {**named, "repo": "", "contact": "ops@example.com"}
         for operator, plan, title, part, whose in (
                 (named, PLAN, "Checks to make on", "it makes them, posts the results here and approves", "checks a Claude session can make"),
                 (None, PLAN, "Checks to make on", "it makes them, posts the results here and approves", "checks a Claude session can make"),
-                (named, changes, "Work for the sysadmins on", "it asks them, posts the results here and approves. To ask them "
-                 "yourself, open an issue in `acme/hosts`, then approve once it's done and its results are posted here.",
-                 "a change for the sysadmins"),
+                (named, changes, "Work for the sysadmins on", "The factory asks them itself, in a minute or two, and says in a "
+                 "comment here where. Then tell a Claude session to handle this gate: it works with them there, posts the results here "
+                 "and approves. If that comment says they couldn't be asked, it says what to do.", "a change for the sysadmins"),
+                (reached, changes, "Work for the sysadmins on", "The factory can't ask them itself. Reach them this way: ` ops@example.com `. "
+                 "Then approve once it's done and its results are posted here.", "a change for the sysadmins"),
                 (None, changes, "Work for you on", "A Claude session can do it when you tell it to.", "yours to do")):
             with self.subTest(title=title, operator=operator), mock.patch.object(text, "operator", return_value=operator):
                 body = shown("G2", plan)
@@ -228,14 +231,36 @@ class Requests(unittest.TestCase):
                 self.assertIn(f"\n- Step 2 of 3: Confirm the page by hand ({whose})", text.by_hand(plan))
                 self.assertIn(f" can be approved** ({whose}): Confirm the page by hand", text.stopped_before(plan, "G2", "https://pr"))
 
+    def operator(self, **setting):
+        with mock.patch.object(text.settings, "load", return_value={"production": {"operator": setting}}):
+            return text.operator()
+
     def test_the_operator_is_the_projects_setting(self):
-        for found, want in (({"operator": {"name": "ops", "repo": "a/b", "label": "ask"}}, ("ops", "open an issue in `a/b` labelled `ask`")),
-                            ({"operator": {"name": "ops", "repo": "a/b", "label": ""}}, ("ops", "open an issue in `a/b`")),
-                            ({"operator": {"name": "", "repo": "", "label": ""}}, None),
-                            ({"operator": {"name": "ops", "repo": "", "label": ""}}, None), ({}, None)):
-            with self.subTest(found=found), mock.patch.object(text.settings, "load", return_value={"production": found}):
-                self.assertEqual(text.operator(), want)
-        self.assertEqual(text.settings.defaults()["production"]["operator"], {"name": "", "repo": "", "label": ""})  # none named: CD's
+        op = self.operator(_doc="Who.", name="ops", repo="a/b", label="ask", people=["octocat", "@mona-cat_octo"])
+        self.assertEqual(op, {"name": "ops", "repo": "a/b", "label": "ask", "contact": "", "people": ["octocat", "mona-cat_octo"],
+                              "problems": []})
+        for one in ({"repo": "a/b"}, {"people": ["octocat"]}, {"people": ["octocat"], "label": "x"}, {"contact": "the ops channel"}):
+            self.assertEqual(self.operator(name="ops", **one)["problems"], [])
+        # Nothing set, or no setting at all: CD's.
+        blank = text.settings.defaults()["production"]["operator"]
+        self.assertEqual(blank, {"name": "", "repo": "", "label": "", "people": [], "contact": ""})
+        self.assertIsNone(self.operator(**blank))
+        with mock.patch.object(text.settings, "load", return_value={}):
+            self.assertIsNone(text.operator())
+
+    def test_an_operator_who_cant_be_asked_as_set_is_never_cd_in_silence(self):
+        for setting, said in (({"repo": "a/b"}, "`name` is missing"), ({"name": "ops"}, "not how to reach them"),
+                              ({"name": "ops", "repo": "ab"}, "`repo` has to be an"), ({"name": "ops", "people": "octocat"}, "has to be a list"),
+                              ({"name": "ops", "people": ["a b"]}, "isn't a login"), ({"name": "ops", "people": ["acme/devops"]}, "to a team"),
+                              ({"name": "ops", "repo": [], "people": ["octocat"]}, "`repo` has to be text"), ({"repo": []}, "`repo` has to be text"),
+                              ({"name": "ops", "label": "x", "contact": "y"}, "`label` needs"), ({"name": "ops", "repo": "a/b", "assignees": ["x"]}, "`assignees` isn't"),
+                              ({"name": "ops", "repo": "a/b", "contact": "y"}, "goes without `repo`")):
+            with self.subTest(setting=setting):
+                op = self.operator(**setting)
+                self.assertIn(said, "; ".join(op["problems"]))
+                self.assertEqual(op["contact"], "", "said by the job that would ask, so it has to run")
+        with mock.patch.object(text.settings, "load", return_value={"production": {"operator": []}}):
+            self.assertIn("it has to hold", text.operator()["problems"][0])
 
     def test_an_appendix_that_cant_be_shown_costs_only_itself(self):
         plan = PLAN.replace("**Runbook** (CD, on the host):", "**Preconditions:** Appendix A is done.\n\n**Runbook** (CD, on the host):")
@@ -464,6 +489,8 @@ class InTheWorkflows(fixtures.FakeGhCase):
         self.assertIn("**You run this gate.**", (self.root / "request-comment.md").read_text())
         self.assertIn(f"## Gate G2 (attempt 1), PR #{PR}", (self.root / "summary").read_text())
         self.assertIn("@request-comment.md", self.said(calls))
+        # The short form leaves out what has to be true first, so it says where that is.
+        self.assertIn("**Read gate G2 in the plan before you approve.**", (self.root / "request-comment.md").read_text())
 
     def test_the_release_gates_pr_is_the_readable_one_or_the_plain_one(self):
         for plain, title in ((False, f"Release: The thing (#{PR}, step 3 of 3)"), (True, f"Release G3 of #{PR}")):

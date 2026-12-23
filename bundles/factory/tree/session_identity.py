@@ -251,8 +251,11 @@ FACTORY = {
 GATES = ("Approving a gate that has steps to do first (its request lists them) says they're done, so see to them before "
          "you approve. Results already posted on the PR: read them against what the request expects. Not posted: make "
          "the checks that only read yourself, and post what the request asks for, saying a session made them. A step "
-         "that changes production is for whoever factory.json's production.operator names: open an issue in its repo "
-         "with its label, through as-owner, with the exact steps and what to report back, and post what they answer. "
+         "that changes production is for whoever factory.json's production.operator names. "
+         "The factory asks them itself, with an issue it links on the PR a minute or two after the request: wait for it, "
+         "make each check marked `Session:` when its turn comes, say on that issue when they can go on, and post their "
+         "answer on the PR. If the PR says they couldn't be asked, fix what it names and add factory:gate-retry, or tell CD. "
+         "If the request says how to reach them, do that. "
          "With no operator named, ask CD "
          "before you run it. A result that's missing or not as expected: tell CD, and don't approve. ")
 

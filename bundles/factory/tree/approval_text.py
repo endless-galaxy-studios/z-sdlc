@@ -45,7 +45,7 @@ CHANGES = re.compile(r"\*\*Changes production:\*\*\s*(\S.*)$")
 ITEM = re.compile(r"^###\s+(?:(Phase|Step)\s+([0-9]+[a-z]?)|Gate\s+(G[1-9][0-9]?))\s*:\s*(.+?)\s*$")
 SECTION = re.compile(r"^#{1,3}\s")
 HEADING = re.compile(r"^## (.+?)\s*$")
-FENCE = re.compile(r"^\s*(?:```|~~~)")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 # A conventional commit's prefix, which a PR title starts with: `feat[D12](api): `.
 PREFIX = re.compile(r"^[a-z]+(?:\[[^\]]*\])?(?:\([^)]*\))?!?:\s*")
 MERGE_SUBJECT = re.compile(r"^Merge pull request #([0-9]+) from ")
@@ -63,15 +63,21 @@ class Unreadable(Exception):
 
 # ---------------------------------------------------------------- text from the plan
 
+def fence_after(line, fence):
+    """The code fence still open after this line, or None. One closes at a fence of its own kind, at least as long: a
+    heredoc can hold another."""
+    m = FENCE.match(line)
+    if fence is None:
+        return m.group(1) if m and not ("`" in m.group(1) and "`" in m.group(2)) else None
+    return None if m and m.group(1).startswith(fence) and not m.group(2).strip() else fence
+
+
 def lines_outside(text):
     """(line, whether it's inside a code fence or is one) for each line."""
-    fenced = False
+    fence = None
     for line in text.split("\n"):
-        if FENCE.match(line):
-            yield line, True
-            fenced = not fenced
-        else:
-            yield line, fenced
+        was, fence = fence, fence_after(line, fence)
+        yield line, bool(was or fence)
 
 
 def safe(text):
@@ -80,9 +86,9 @@ def safe(text):
     is the command the plan gives (`ssh me@host`, `#1`). A credential-like string is refused, as a document PR's is."""
     if guard.TOKEN.search(text):
         raise Unreadable("the text holds a credential-like string")
-    out, fences = [], 0
+    out, fence = [], None
     for line, code in lines_outside(guard.INVISIBLE.sub("", text)):
-        fences += bool(FENCE.match(line))
+        fence = fence_after(line, fence)
         if code:
             out.append(line.replace("<!--", "<\u200b!--"))
             continue
@@ -91,8 +97,8 @@ def safe(text):
             done += [guard.escape(line[pos:m.start()]), m.group(0).replace("<!--", "<\u200b!--")]
             pos = m.end()
         out.append("".join(done + [guard.escape(line[pos:])]))
-    if fences % 2:
-        out.append("```")  # an unclosed fence would swallow everything after it
+    if fence:
+        out.append(fence)  # an unclosed fence would swallow everything after it
     return "\n".join(out).strip("\n")
 
 
@@ -113,11 +119,19 @@ def brief(plan_text):
     return {k: "\n".join(v).strip("\n") for k, v in out.items() if "\n".join(v).strip()}
 
 
+def starts_another(line):
+    """Whether the line is a phase's, a step's or a gate's heading, as either reader of a plan takes one."""
+    return bool(gates.GATE_HEAD.match(line) or gates.ITEM_HEAD.match(line) or ITEM.match(line))
+
+
 def gate_fields(plan_text, gate_id):
     """A gate section's fields as the plan writes them, {label: text}, with `Changes production` from its line. Reads
     past a `#` comment inside a code fence, and leaves the gate-ops block out."""
     inside, name, out, ops, asides = False, None, {}, False, []
     for line, code in lines_outside(plan_text):
+        head = gates.GATE_HEAD.match(line) if code else None
+        if code and (inside and starts_another(line) or head and head.group(1) == gate_id):
+            raise Unreadable(f"a code block in or before gate {gate_id} never closes before the next phase or gate starts")
         if gates.FENCE_OPEN.match(line):
             ops = True
         if ops:
@@ -299,16 +313,55 @@ def reports(fields):
     return bool(fields.get("Report back")) and not NOTHING.match(fields["Report back"])
 
 
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}")
+# A login as GitHub makes them; a managed user's has an underscore.
+LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
+
+
 def operator():
-    """Who makes a production change the runner has no operation for, and how to ask them (factory.json's
-    production.operator); None when the project names nobody, which makes it CD's."""
+    """Who makes a production change the runner has no operation for (factory.json's production.operator): their name,
+    and how they're asked. repo (with label) or people (logins) is an issue the factory opens itself (operator_request.py);
+    contact is how to reach someone it can't ask. None when the project sets nothing, which makes it CD's. What's wrong
+    with a setting that can't be used is in problems, in words: a project that meant to name someone never gets its own
+    owner in silence."""
     try:
-        named = settings.lookup(settings.load(), "production.operator") or {}
+        named = settings.lookup(settings.load(), "production.operator")
     except KeyError:
         return None
-    if not named.get("name") or not named.get("repo"):
+    problems, op = [], {}
+    if not isinstance(named, dict):
+        named, problems = {}, ["it has to hold `name`, and `repo`, `people` or `contact`"]
+    for key in ("name", "repo", "label", "contact"):
+        op[key] = named.get(key, "")
+        if not isinstance(op[key], str):
+            problems.append(f"`{key}` has to be text")
+            op[key] = ""
+        op[key] = op[key].strip()
+    people = named.get("people", [])
+    if not isinstance(people, list) or not all(isinstance(p, str) for p in people):
+        problems.append('`people` has to be a list of logins, such as `["octocat"]`')
+        people = []
+    op["people"] = [p.strip().removeprefix("@") for p in people]
+    problems += [f"`{guard.literal(k)}` isn't one of its settings" for k in named if k not in (*op, "_doc")]
+    problems += [f"`{guard.literal(p)}` in `people` isn't a login" + (": GitHub assigns no issue to a team, so use a `label` it "
+                 "watches" if "/" in p else "") for p in op["people"] if not LOGIN.fullmatch(p)]
+    if not problems and not any(op.values()):
         return None
-    return named["name"], f"open an issue in `{named['repo']}`" + (f" labelled `{named['label']}`" if named.get("label") else "")
+    if op["repo"] and not REPOSITORY.fullmatch(op["repo"]):
+        problems.append("`repo` has to be an `owner/repository`")
+    if op["label"] and not op["repo"] and not people:
+        problems.append("`label` needs a `repo` or `people`")
+    if not op["name"]:
+        op["name"] = "the production operator"
+        problems.append("`name` is missing")
+    if not problems and not (op["repo"] or people or op["contact"]):
+        problems.append("it names someone, and not how to reach them: `repo`, `people` or `contact`")
+    if op["contact"] and (op["repo"] or people):
+        problems.append("`contact` is for someone the factory can't ask, so it goes without `repo` and `people`")
+    if problems:
+        op["contact"] = ""  # said on the PR by the job that would ask
+    op["problems"] = problems
+    return op
 
 
 def by_hand_work(fields):
@@ -322,14 +375,20 @@ def by_hand_work(fields):
                 "They change nothing. Approving doesn't make them: it only records that they were made.",
                 "**Your part: these checks have to be made before you approve.** Tell a Claude session to handle this "
                 f"gate: it makes them{then}. Or do {own}, then approve.", "checks a Claude session can make")
-    named = operator()
-    if named:
-        name, ask = named
+    op = operator()
+    if op:
+        name = guard.literal(op["name"])
+        if op["contact"]:
+            ticks = "`" * (1 + max([0] + [len(m) for m in re.findall(r"`+", op["contact"])]))
+            how = (f"The factory can't ask them itself. Reach them this way: {ticks} {' '.join(op['contact'].split())} {ticks}. "
+                   "Then approve once it's done" + (" and its results are posted here." if reports(fields) else "."))
+        else:
+            how = ("The factory asks them itself, in a minute or two, and says in a comment here where. Then tell a Claude "
+                   f"session to handle this gate: it works with them there{then}. If that comment says they couldn't be asked, it "
+                   "says what to do.")
         return (f"Work for {name} on", f"a change for {name}",
                 "The runner doesn't make this one. Approving doesn't either: it only records that it's done.",
-                f"**Your part: {name} have to do this before you approve.** Tell a Claude session to handle this gate: "
-                f"it asks them{then}. To ask them yourself, {ask}, then approve once it's done"
-                + (" and its results are posted here." if reports(fields) else "."), f"a change for {name}")
+                f"**Your part: {name} have to do this before you approve.** {how}", f"a change for {name}")
     return ("Work for you on", "done by you",
             "The runner doesn't do this one, and approving doesn't either: it only records that it's done.",
             f"**Your part: there is work to do before you approve.** Do {own}, then approve. A Claude session can do it "

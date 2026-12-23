@@ -37,6 +37,85 @@ Each entry contains:
 
 ---
 
+## 2026-12-23: the production operator is told when their request is off (the factory imported from the incubator, da6d87f..67e2d14)
+
+**Origin:** the live trial of the entry below, where a session had to put the operator's waiting change on hold by hand. CD: "fix 1&2".
+
+**What happened:** once CD had rejected a gate, the operator's issue still carried the request, and they could have carried it out. The same when the gate's steps had changed and the new request couldn't be sent.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/operator_request.py`** and its tests: a command, `call-off`, comments on the gate's issue that the request is off, and what to do when any of it is done. `file` does it too for the request before one it can't send. A replacement CD rejects before it was sent calls off the one before it. A request that still counts is left alone. The PR says they've been told, or that somebody has to tell them.
+2. **`templates/factory-gate.yml`**: a job, `call-off`, after the result of a gate CD rejected. Its failure isn't the gate's.
+3. **`process/factory.md`** D4 rule 5: this, and the three things that don't call a request off, with why and who tells the operator then (CD: "That's fine, let's just make sure it's documented as such"): closing the PR, a gate run cancelled by hand or timed out, and a revision that ends without asking for its gate again.
+
+**Reviewed by Codex,** one round: four small fixes.
+
+**Run live** in the incubator, through one trial with a harmless change (2026-12-23):
+- **Rejected:** the operator was told on their issue 43 seconds later, and the PR said so (51371624411). They withdrew the change they had waiting, with nothing run.
+- **Asked again after that:** a comment on the same issue (51373104245).
+- **Rejected, then asked again within a second of the result:** "it's off" first, the new request 39 seconds later (51373495888).
+- **The PR's steps differ from the approved ones by one word:** nobody asked, the earlier request called off, and the PR says both (51374651192).
+- **Rejected when nothing stands with the operator:** nobody told (51374651192).
+- **Approved:** the job didn't run, and the operator heard nothing more (51376169922).
+- **A gate that only reads, rejected:** the job didn't run, and the operator heard nothing (51379052970).
+
+**Not run live,** so CD hears it before a tag ships this:
+- **A replacement rejected before it was sent:** the result has to land in the seconds before the `ask` job looks.
+- **What stops the call-off:** the App missing from the operator's repository, GitHub refusing it, and the job's last line, for a run that fails before it can say why.
+- **A failed retry of a request that still counts:** it calls nothing off, and says nothing of it.
+
+**Known limit:** when CD rejects a gate and asks again at once, the new request can reach the issue in the second between the call-off's look and its comment. The issue then ends with "it's off", so nobody does the work, and `factory:gate-retry` asks again.
+
+**Checked:** the import's proof: the incubator takes the bundle with nothing changed, and an empty project renders all 27 templates, passes the policy and passes every test.
+
+---
+
+## 2026-12-23: the factory asks the production operator itself, and any project can say who that is (the factory imported from the incubator, 7b681eb..da6d87f)
+
+**Origin:** CD: "the factory should be configured to allow it to ask anyone to complete - because remember, this is a publicly usable sdlc", then "build it".
+
+**What happened:** at a gate whose change is the operator's, the factory said whose work it was, and a session had to open the request. The setting could name only an issue in a repository.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/operator_request.py`** and its tests: new. Opens one issue per PR and gate where the project says, with the gate's section as CD approved it, whole and word for word, and links it on the PR. A new request for the gate is a comment on the same issue. Nobody is asked when the PR's copy of the section differs from the approved plan's, or when the section can't be read for certain: the PR says why.
+2. **`templates/factory-gate.yml`**: a job, `ask`, which the gate's approval doesn't wait for and which a request asked for again runs too. Its token writes issues in the operator's one repository. A gate run whose result is on the PR no longer counts as under way.
+3. **`defaults.json`**: `production.operator` gains `people` (logins to assign) and `contact` (how to reach someone the factory can't ask). All blank is CD, as before. A setting that can't be used is said on the PR, never read as CD.
+4. **`approval_text.py`**, **`report_back.py`**: one reader of code fences for every request. A gate whose code block runs into the next gate used to be shown with that gate's steps in it; now CD gets the short request, which says to read the gate in the plan.
+5. **`session_identity.py`**: a session follows the factory's request, makes the checks marked `Session:`, and posts the operator's answer.
+6. **`process/factory.md`** D4 rule 5 and Enablement step 13; **`process/production-gates.md`** § Who Does a Gate's Steps.
+
+**Reviewed by Codex,** ten rounds. A first version cut the operator's steps out of the plan and kept its own record on the PR, and each round of fixes found about as much as the one before. The version kept does neither.
+
+**Run live** in the incubator, through one trial issue with a harmless change (2026-12-23):
+- **A gate that's the operator's:** the factory opened the request itself, 24 seconds after CD's own, and linked it on the PR (51308757710). The operator's first plan ran the session's checks as well as their own step, and their reviewer turned it down for that. The second ran the approved command alone.
+- **Asked for again while it waits:** no second request (51309481815).
+- **Rejected, then asked for again:** a comment on the same issue (51309940739). **At a new commit:** the same (51314821579).
+- **The PR's steps differ from the approved ones, by one word:** nobody asked, and the PR says why (51311132412).
+- **The whole handoff:** a session said the first check passed, the operator did the step and answered on the issue, and the session made the last check and posted the answer on the PR.
+- **A gate that only reads:** nobody asked, and the job didn't run (51318130845).
+- **New sessions** hear the new instructions, installed on CD's machine.
+
+**Not run live,** so CD hears it before a tag ships this:
+- **Who is asked:** `people`, `contact`, and a blank setting (the incubator names a repository); a setting that can't be used.
+- **What stops it:** the App missing from the operator's repository; a section refused for a code block that never closes, a missing appendix, a credential-like string or its length; a PR whose head has moved; a request that is over by the time the job runs; GitHub giving no answer to an opening, or dropping a label or a person; and the job's last line, for a run that fails before it can say why.
+- **For a gate whose fields can't be read:** the short request's line that says to read the gate in the plan, and `report_back.py` still waiting for an answer and taking one.
+- **A gate asked for again while an earlier run, whose result is already posted, still has jobs going.**
+
+The review stopped at CD's cap of ten rounds, with one minor finding left: for a gate whose code block is broken, the hold says the PR's request "has the steps", where the request points to the plan.
+
+**Known limits:**
+- The operator's issue wasn't told when CD rejected the gate or its steps changed. In the trial, a session put the operator's waiting change on hold by hand. Fixed the same day (the entry above).
+- A revision whose agent reports itself done, where a gate comes next, asks for no gate, and the earlier request keeps waiting at the old commit (51311401246; there before this). `factory:gate-retry` asks again.
+- The operator's answer comes back through a session or CD, who posts it on the PR.
+
+**Checked:** the import's proof: the incubator takes the bundle with nothing changed, and an empty project renders all 27 templates, passes the policy and passes every test.
+
+**Upgrading:** nothing to do. A project that sets `production.operator.repo` already needs the factory's App installed there, with Issues read and write. Run `session_identity.py install` again on CD's machine, so new sessions hear the new instructions. The broker's files didn't change, so a production host needs nothing.
+
+---
+
 ## 2026-12-23: a PR whose own last push conflicts is found when its stage ends (the factory imported from the incubator, 60e26f2..7b681eb)
 
 **Origin:** the live trials of the gate changes. CD: "apparently there's an issue with 38?", then "fix both" and "import it into z-sdlc".
@@ -64,6 +143,23 @@ The first fix started the sweep on GitHub's `workflow_run` event, and never ran:
 **Checked:** the import's proof at 7b681eb: the incubator takes the bundle with nothing changed, and an empty project renders all 27 templates, passes the policy and passes every test.
 
 **Upgrading:** nothing to do. The migration delivers the bundle's files, and the broker's files didn't change, so a production host needs nothing.
+
+---
+
+## 2026-12-23: the operator's steps in a gate are only the change
+
+**Origin:** the live trials of the gate rules this release adds, in the incubator. CD: "fix both".
+
+**What happened:** a plan needed a 3 GB folder copied to a second machine, and gave the project's operator the whole gate: 270 lines, mostly checks. The operator's own plan for it was rejected three times in review, each time for a new bug in the checks' reporting. A session then made the checks, which only read, in 37 seconds. The operator got the copy alone, in 15 lines, and it was approved and done on the first try. "The work by hand is the runbook, all of it" said where to write the work, and read as saying one party does it all.
+
+**Changes made:**
+
+1. **`process/production-gates.md`** § Who Does a Gate's Steps: the operator's steps are only the change; every check around it is a session's. § The Gate Section: each step of a gate done by hand starts with whose it is, `Session:` or `Operator:`. One Red Flags row.
+2. **`skills/sdlc-plan/SKILL.md`**, **`skills/sdlc-lite-plan/SKILL.md`**: the same, where they say what a gate's runbook holds.
+
+**Rationale:** Whoever makes a change reviews every line they run. Checks they don't need are lines that can be wrong, and hold up the change.
+
+**Not run live yet:** no plan has been written under this wording. The split itself ran live, by hand, in the gate it came from.
 
 ---
 
@@ -154,7 +250,18 @@ responsibilities". And the smoke test, run by hand after a factory change, was e
 - the smoke wait's three slow paths: handing over at 5 hours, failing at 5 hours with a run queued behind, and the 3-day
   limit; and the two no trial can produce: GitHub unreadable for 15 minutes, and a notice that can't be posted;
 - `factory:go` and `factory:gate-retry` from the App were accepted as CD's, with nothing there to release or retry;
-- a gate's new request texts for a session's checks and for the operator's work, and the hold when nothing is posted.
+
+**Run live since** (2026-12-23, in the incubator, through two real issues):
+- **The plan's notice** lists the work by hand and whose it is: a session's on one issue, the operator's on the other.
+- **A gate the runner does:** its request, and its result (51244474573 a deploy, 51251686202 a check that only reads).
+- **A by-hand check a session can make:** its request and the issue's line (51252540668).
+- **Approved with nothing posted:** held, with what's missing listed (51253038800). **A reply without the values:** the work started,
+  and the agent stopped and asked for them, recording nothing as checked. **The values:** recorded, and the plan finished (51254417594).
+- **The operator's work:** its request and the issue's line (51254414930). A fresh agent that heard only what a new session hears asked
+  the operator, posted its own checks and approved nothing. The operator made the change, and with the results posted before the
+  approval, the next phase started by itself once the reply handler had read them.
+- **A change by hand that a deploy waited for:** the deploy's own precondition caught a file the runner refuses, and the operator
+  rolled it out first.
 
 **Checked:** the import's proof at 2ae7796: the incubator takes the bundle with nothing changed, and an empty project renders all 27
 templates, passes the policy and passes every test.
@@ -286,8 +393,6 @@ passes the policy and passes every test), and the requests of all 36 gates found
 the real plans. The incubator's waiting gate, rebuilt with this code, has the digest it was asked with.
 
 **Not run live yet,** so no tag ships this before CD has heard it:
-- the incubator's next gate shows a request for a gate CD does by hand and one the runner runs, both kinds' results,
-  and the issue's two lines;
 - a release gate's request and its PR, a finished deliverable's release PR, and the comment on an open one need a
   project with a release branch, which the incubator isn't. They ran only as the workflows' own steps against a fake `gh`.
 

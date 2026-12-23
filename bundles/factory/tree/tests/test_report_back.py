@@ -57,6 +57,15 @@ class Missing(unittest.TestCase):
             with self.subTest(what):
                 self.assertIsNone(missing(thread + on_pr, on_issue))
 
+    def test_a_gate_whose_fields_cant_be_read_still_waits_for_an_answer_and_takes_one(self):
+        # An unclosed code block hides them: the next segment failed on every retry, answered or not.
+        plan = PLAN.replace("### Gate G2:", "```\n### Gate G2:")
+        thread = [asked("G2", 1), done("G2", 2)]
+        self.assertEqual(missing(thread, plan=plan), "G2")
+        self.assertIsNone(missing(thread + [said("All as expected.", 3)], plan=plan))
+        self.assertIn("This step's results, as its section in the plan asks for them",
+                      rb.words("o/r", PR, plan, rb.gates.gate(plan, "G2")))
+
     def test_only_cds_words_since_it_was_first_asked_count(self):
         thread = [asked("G2", 10), done("G2", 15)]
         self.assertEqual(missing(thread + [said("looks good", 2)]), "G2")

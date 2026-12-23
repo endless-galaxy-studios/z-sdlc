@@ -24,9 +24,11 @@ CD decides and approves. Each step goes to the first of these that can do it:
 
 1. **The project's production runner,** for every step its operations catalog covers (§ Operations Catalog).
 2. **A Claude session CD is working with, for steps that only read.** It checks the system itself, posts what the gate asks for, and says a session made the check.
-3. **The project's production operator, for steps that change production:** the person or team the project names for it, who knows what a change can affect. The session sends them the exact steps and what to report back. In a software factory project that's `factory.json`'s `production.operator`; elsewhere, the project's `CLAUDE.md` names them. With nobody named, it's CD, and a session runs such a step only when CD tells it to.
+3. **The project's production operator, for steps that change production:** the person or team the project names for it, who knows what a change can affect. In a software factory project that's `factory.json`'s `production.operator`, and the factory sends them the gate's section itself, whole; elsewhere, the project's `CLAUDE.md` names them, and a session sends it, with what to report back. So the section has to stand on its own: every step marked `Session:` or `Operator:`, every code block closed before the next gate or phase, and every appendix it names in the plan. With nobody named, it's CD, and a session runs such a step only when CD tells it to.
 
 **Told to approve a gate, a session sees to its steps first.** It approves once every result is posted and as the gate expects; otherwise it says what's missing or wrong, and doesn't approve. An unattended run never does a gate's steps (§ At a Gate).
+
+**The operator's steps are only the change.** Every check around it is a step that only reads, so it's a session's: what must be true first, what the change is measured against, and whether it worked. The operator's part is the change itself, in as few commands as do it, with what shows it worked, its undo, and what must not be touched. The operator plans and reviews for themselves what they run, so each line a plan adds is one more to get wrong and reject. If their part runs past about 20 lines, a check has slipped into it.
 
 **A plan gives CD only what needs CD:** a decision, or a step nobody else has the access for. A read-only check the catalog has an operation for is the runner's.
 
@@ -44,7 +46,7 @@ A gate is its own section in the plan, between the phases it separates, and its 
 **Why here:** [why this happens between these phases and not later]
 **Preconditions:** [what must be true first: a backup within 24 hours, no deploy in flight]
 **Runbook:**
-- [ ] [each step, with the exact command or operation, in order]
+- [ ] [each step, with the exact command or operation, in order. In a gate done by hand, each starts with whose it is: `Session:` (only reads) or `Operator:` (the change)]
 **Report back:** `field`: [what it is and which phase uses it]; ...
 **Rollback:** [how to undo it, or "none: read-only"]
 
@@ -57,7 +59,7 @@ A gate is its own section in the plan, between the phases it separates, and its 
 - **CD reads the gate, not the plan.** The request CD approves is built from this section and the plan's Approval Brief (`[sdlc-root]/process/writing-for-cd.md` § Approval Requests), often days after CD approved the plan. So the title, What you're approving, Why here, Preconditions, Report back and Rollback are written for someone who hasn't opened the plan: say what a thing is before using its name, and never lean on another phase's or appendix's label alone ("Appendix A is done" says nothing; "the new mount is in place (Appendix A)" does).
 - **What you're approving:** the decision in plain words. A gate the runner doesn't do says what CD is confirming. No commit, path or operation name: the request adds those itself.
 - **Runbook:** what someone would do by hand. Exact commands, never "deploy as usual".
-- **The work by hand is the runbook, all of it.** Everything that must be done by hand for production, whoever does it (§ Who Does a Gate's Steps), merging an infrastructure PR and rolling it out included, is written as steps of the gate it belongs to. Never put it in an appendix, in a precondition, or in a gate that only checks that it was done elsewhere: CD then sees a small check to approve, not the work behind it, and approves it undone. A precondition is something already true, or someone else's to make true. The plan's first item is a phase, so what CD must do before any phase can start goes in the Approval Brief's What you need to do (`[sdlc-root]/process/writing-for-cd.md` § Approval Briefs), where CD reads it before approving the plan.
+- **The work by hand is the runbook, all of it.** Everything that must be done by hand for production, whoever does it (§ Who Does a Gate's Steps), merging an infrastructure PR and rolling it out included, is written as steps of the gate it belongs to. "All of it" is about where the work is written, not who does it: each step still goes to whoever that section names. Never put it in an appendix, in a precondition, or in a gate that only checks that it was done elsewhere: CD then sees a small check to approve, not the work behind it, and approves it undone. A precondition is something already true, or someone else's to make true. The plan's first item is a phase, so what CD must do before any phase can start goes in the Approval Brief's What you need to do (`[sdlc-root]/process/writing-for-cd.md` § Approval Briefs), where CD reads it before approving the plan.
 - **Report back:** the values later phases need from the gate: snapshot identities, hashes, timestamps, versions. A later phase cites them as `G1.field`. A gate whose results nothing reads still reports its outcome.
 - **Rollback:** required when the gate changes production. Schema changes are expand-only, so a rollback can redeploy the previous code and keep the schema. A broker that can't roll back (a release-branch project's: `[sdlc-root]/process/factory.md` D4 rule 13) can still run a gate that changes data, when the gate takes a backup (`backup-now`) before that step: the rollback line then says CD restores that backup, which is CD's runbook, never an operation.
 - **`gate-ops` block:** only when the project has an operations catalog (§ Operations Catalog). Otherwise leave it out: the runbook is the gate.
@@ -143,6 +145,7 @@ The plan's other gates hold only what isn't a deploy (a backup, a live check). A
 | "Headless, but the gate is read-only, so I'll run it" | A headless run never does a gate's steps. Stop with `awaiting-approval`. |
 | "The gate failed; the next phase can work around it" | A failed gate stops the run. CD decides. |
 | "The rollout is CD's, so it goes in an appendix and the gate checks it" | CD reads the gate, not the appendix. The rollout is the gate's runbook. |
+| "The operator runs the whole runbook, checks included, so nothing is missed" | A session makes the checks. The operator does the change alone, in steps short enough to review in one read. |
 | "CD approved the gate, so its check passed" | An approval is not a result. Ask for the values the gate reports back. |
 | "The plan ends with the post-deploy check" | The last item is a phase that writes the records. |
 | "This needs 6 phases plus 2 gates, 8 in all, over the limit of 7; time to split" | Gates don't count toward the phase limit. Count the phases. |
