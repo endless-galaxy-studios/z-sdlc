@@ -81,17 +81,20 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      # Comments and labels on the PR, and a release gate's release PR, as the factory App.
+      # Comments and labels on the PR, and a release gate's release PR, as the factory App. Contents is read-only, for
+      # `gh pr create`: it reads the repository's default branch first, and GitHub refuses that to a token
+      # without contents access.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
           permission-issues: write
           permission-pull-requests: write
 
-      # A release gate's pinned branch needs a contents token. It's minted only for a release gate, and used only in
-      # the step that pins: no step that parses the PR, its comments or the plan holds it.
+      # A release gate's pinned branch needs a token that writes contents. It's minted only for a release gate, and used
+      # only in the step that pins: no step that parses the PR, its comments or the plan holds it.
       # A halt on the PR's issue (halt.py). CD's factory:gate-retry lifts it, and drops what it held, and so does CD's
       # merge of a release gate's release PR (factory-advance passes it as `released`: that run, on the release
       # branch's ref, can't post as the App); the factory's own request is held, as this run, which lifting the halt

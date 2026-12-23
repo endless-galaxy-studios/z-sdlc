@@ -1051,6 +1051,31 @@ class TheBrokerTakesReleaseGates(unittest.TestCase):
             gates.load_catalog(json.dumps({**json.loads(CATALOG_TEXT), "release_gates": "yes"}))
 
 
+class TokensThatOpenPrs(unittest.TestCase):
+    """`gh pr create` reads the repository's default branch before it opens anything, and GitHub answers that only for a
+    token with contents access: without it, it says "Resource not accessible by integration
+    (repository.defaultBranchRef)" and no PR opens. The fake gh above has no permissions, so it can't show this."""
+
+    def test_every_token_that_opens_a_pr_can_read_the_repository(self):
+        import yaml
+        values = render.settings(FACTORY)
+        opened = []
+        for path in sorted((FACTORY / "templates").glob("factory-*.yml")):
+            for name, job in yaml.safe_load(render.render(path.read_text(), values))["jobs"].items():
+                steps = job.get("steps", [])
+                minted = {s["id"]: s["with"] for s in steps if "create-github-app-token@" in s.get("uses", "")}
+                for step in steps:
+                    if "gh pr create" not in step.get("run", ""):
+                        continue
+                    used = [i for i in minted if f"steps.{i}.outputs.token" in json.dumps(step.get("env", {}))]
+                    with self.subTest(workflow=path.name, job=name, step=step.get("name")):
+                        self.assertTrue(used, "no App token found for the step")
+                        for i in used:
+                            self.assertIn(minted[i].get("permission-contents"), ("read", "write"))
+                    opened.append(path.name)
+        self.assertLessEqual({"factory-gate.yml", "factory-release-pr.yml"}, set(opened))
+
+
 class PlanPrBody(unittest.TestCase):
     def test_a_release_gate_needs_a_release_branch(self):
         with self.assertRaisesRegex(guard.Refused, "G3 is a release gate, but this project's production doesn't follow"):
