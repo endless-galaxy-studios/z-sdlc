@@ -37,6 +37,33 @@ Each entry contains:
 
 ---
 
+## 2026-12-22: The factory's release PRs open: their App token reads the repository
+
+**Origin:** a project's execution stopped at its first release gate, pinned the commit, and then said "No release PR
+opened: GitHub refused it (GraphQL: Resource not accessible by integration (repository.defaultBranchRef))". Found in a
+project that installed the bundle, so the fix goes straight into the bundle.
+
+**What happened:** `gh pr create` reads the repository's default branch before it opens anything, and GitHub answers
+that only for a token with contents access. `factory-gate.yml` and `factory-release-pr.yml` minted a token without it.
+The other two workflows that open PRs (`factory-plan.yml`, `factory-implement.yml`) also push, so theirs had it. The
+release gate's tests run against a fake `gh`, which has no permissions to refuse.
+
+**What changed:**
+1. **`bundles/factory/tree/templates/factory-gate.yml` and `factory-release-pr.yml`:** the token that opens the release
+   PR also gets `contents: read`. Read only: the token that creates the pinned branch stays separate.
+2. **`bundles/factory/tree/tests/test_release_gates.py`:** every template step that runs `gh pr create` must use an App
+   token with contents access. It fails on both workflows as they were.
+3. **`process/factory.md`,** D4 rule 13: only the token that *writes* contents is kept to the step that pins.
+
+**Checked:** the real `gh pr create --dry-run` for the pinned branch, with App tokens that differ only in this
+permission: refused with the same error without it, accepted with it, for each workflow's permissions. **Not run live:**
+the release PR itself, which the project's retry of its gate opens once it has the fix, and the one that follows a
+plan's merge.
+
+**Upgrading:** none required.
+
+---
+
 ## 2026-12-22: The node-firebase job image carries a pinned Typesense server
 
 **Origin:** the pilot project's migration to 5.0.0 found that its factory browser harness starts a Typesense server
