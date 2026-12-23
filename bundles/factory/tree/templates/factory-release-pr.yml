@@ -30,12 +30,15 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      # Pull requests only, scoped to this repository: the release PR and its comments show as the factory App.
+      # Scoped to this repository: the release PR and its comments show as the factory App. Contents is read-only, for
+      # `gh pr create`: it reads the repository's default branch first, and GitHub refuses that to a token
+      # without contents access.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app
         with:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: read
           permission-pull-requests: write
 
       - name: Open or update the release PR
