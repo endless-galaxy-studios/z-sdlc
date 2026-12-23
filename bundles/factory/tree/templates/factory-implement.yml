@@ -1093,7 +1093,8 @@ jobs:
                   elif [ -n "$CONTINUE_PR" ]; then printf '**Fix finished on** %s: the work the earlier run left is done. The factory marks it ready for review once CI passes on it, or reports what failed.\n' "$PR_URL"
                   else printf '**PR opened:** %s. It is a draft until CI passes on it: the factory marks it ready for review then, or reports what failed.\n' "$PR_URL"; fi ;;
                 awaiting-approval)
-                  printf '**Stopped before production gate %s** on %s. The gate tracker there shows the request; approve its gate run in the `%{environments.production}` environment when you want it to run.\n' "$gate" "$PR_URL"
+                  what=$(python3 -I .github/factory/approval_text.py gate-title --plan-meta plan.json --gate "$gate" 2> /dev/null) || what=""
+                  printf '**Stopped before production gate %s** on %s%s. The work before it is done. The request on that PR says what the gate is for, what approving it does and what you need to do; nothing happens in production until you approve it.\n' "$gate" "$PR_URL" "${what:+: $what}"
                   # A continued execution's description waits for the end: this segment's flags come here (and
                   # in an escalated or unfinished stop's comment).
                   if [ -n "$CONTINUE_PR" ] && [ -n "$FOCUS" ]; then

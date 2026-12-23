@@ -6,7 +6,7 @@ The rule exists so that production work is always visible, approved and reversib
 
 ## What a Gate Is
 
-A gate sits between two phases. It holds the production steps the plan needs at that point, and nothing else: no code changes, no reviews. Each gate is done by CD, or by the project's production runner after CD approves it (§ Operations Catalog). An agent never does a gate's steps.
+A gate sits between two phases. It holds the production steps the plan needs at that point, and nothing else: no code changes, no reviews. CD approves each gate; who does its steps is § Who Does a Gate's Steps.
 
 **Gates aren't phases.** They don't count toward a plan's phase limit (7 for `sdlc-plan`, 4 for `sdlc-lite-plan`).
 
@@ -18,6 +18,20 @@ A gate sits between two phases. It holds the production steps the plan needs at 
 
 **Gates aren't prerequisites.** A wait on another deliverable is a `Depends on` entry (`[sdlc-root]/process/deliverable_lifecycle.md` § Dependencies), not a gate.
 
+## Who Does a Gate's Steps
+
+CD decides and approves. Each step goes to the first of these that can do it:
+
+1. **The project's production runner,** for every step its operations catalog covers (§ Operations Catalog).
+2. **A Claude session CD is working with, for steps that only read.** It checks the system itself, posts what the gate asks for, and says a session made the check.
+3. **The project's production operator, for steps that change production:** the person or team the project names for it, who knows what a change can affect. The session sends them the exact steps and what to report back. In a software factory project that's `factory.json`'s `production.operator`; elsewhere, the project's `CLAUDE.md` names them. With nobody named, it's CD, and a session runs such a step only when CD tells it to.
+
+**Told to approve a gate, a session sees to its steps first.** It approves once every result is posted and as the gate expects; otherwise it says what's missing or wrong, and doesn't approve. An unattended run never does a gate's steps (§ At a Gate).
+
+**A plan gives CD only what needs CD:** a decision, or a step nobody else has the access for. A read-only check the catalog has an operation for is the runner's.
+
+**A live check goes in a deploy's own gate only when its failure should undo the deploy.** A step that fails ends the gate and runs its rollback, so a check of something that wouldn't justify one goes in a read-only gate right after.
+
 ## The Gate Section
 
 A gate is its own section in the plan, between the phases it separates, and its own row in the Phase Dependencies table (`G1 | Phase 3 | CD | —`). A phase that needs the gate's results depends on it (`Phase 4 | G1`).
@@ -26,6 +40,7 @@ A gate is its own section in the plan, between the phases it separates, and its 
 ### Gate G1: [what happens in production, in plain words]
 
 **After:** Phase 3. **Changes production:** yes | no (read-only).
+**What you're approving:** [for CD, who hasn't opened the plan: what this does to production, what people notice and for how long, in about 60 plain words]
 **Why here:** [why this happens between these phases and not later]
 **Preconditions:** [what must be true first: a backup within 24 hours, no deploy in flight]
 **Runbook:**
@@ -39,7 +54,10 @@ A gate is its own section in the plan, between the phases it separates, and its 
 ```
 ````
 
-- **Runbook:** what CD would do by hand. Exact commands, never "deploy as usual".
+- **CD reads the gate, not the plan.** The request CD approves is built from this section and the plan's Approval Brief (`[sdlc-root]/process/writing-for-cd.md` § Approval Requests), often days after CD approved the plan. So the title, What you're approving, Why here, Preconditions, Report back and Rollback are written for someone who hasn't opened the plan: say what a thing is before using its name, and never lean on another phase's or appendix's label alone ("Appendix A is done" says nothing; "the new mount is in place (Appendix A)" does).
+- **What you're approving:** the decision in plain words. A gate the runner doesn't do says what CD is confirming. No commit, path or operation name: the request adds those itself.
+- **Runbook:** what someone would do by hand. Exact commands, never "deploy as usual".
+- **The work by hand is the runbook, all of it.** Everything that must be done by hand for production, whoever does it (§ Who Does a Gate's Steps), merging an infrastructure PR and rolling it out included, is written as steps of the gate it belongs to. Never put it in an appendix, in a precondition, or in a gate that only checks that it was done elsewhere: CD then sees a small check to approve, not the work behind it, and approves it undone. A precondition is something already true, or someone else's to make true. The plan's first item is a phase, so what CD must do before any phase can start goes in the Approval Brief's What you need to do (`[sdlc-root]/process/writing-for-cd.md` § Approval Briefs), where CD reads it before approving the plan.
 - **Report back:** the values later phases need from the gate: snapshot identities, hashes, timestamps, versions. A later phase cites them as `G1.field`. A gate whose results nothing reads still reports its outcome.
 - **Rollback:** required when the gate changes production. Schema changes are expand-only, so a rollback can redeploy the previous code and keep the schema. A broker that can't roll back (a release-branch project's: `[sdlc-root]/process/factory.md` D4 rule 13) can still run a gate that changes data, when the gate takes a backup (`backup-now`) before that step: the rollback line then says CD restores that backup, which is CD's runbook, never an operation.
 - **`gate-ops` block:** only when the project has an operations catalog (§ Operations Catalog). Otherwise leave it out: the runbook is the gate.
@@ -50,11 +68,13 @@ A gate is its own section in the plan, between the phases it separates, and its 
 
 ## At a Gate
 
-**Interactive run:** present the gate (runbook, report-back fields, rollback) as a completed message, then ask with `AskUserQuestion` whether CD will do it or approve the runner to. Once it's done, ask for the report-back values or the runner's result. If a step uses `${head}`, push the branch first so the runner can reach that commit. Record them in the result doc's Gates section, then continue with the next phase. If the gate fails, CD decides: roll back, retry, or stop. A failed gate is never worked around inside a phase.
+**Interactive run:** present the gate as an approval request (`[sdlc-root]/process/writing-for-cd.md` § Approval Requests: the runbook, report-back fields and rollback included) in a completed message, then ask with `AskUserQuestion` whether CD approves it. The steps then go to whoever § Who Does a Gate's Steps names: the runner, this session for what only reads, the operator for a change. Collect the report-back values or the runner's result; ask CD only for what CD did. If a step uses `${head}`, push the branch first so the runner can reach that commit. Record them in the result doc's Gates section, then continue with the next phase. If the gate fails, CD decides: roll back, retry, or stop. A failed gate is never worked around inside a phase.
 
 **Headless run:** stop before the gate with status `awaiting-approval` (the caller publishes the commits before it asks for the gate). The gate is the action plan awaiting approval: name it in `stage` (`sdlc-execute — after gate G1`), and in a `gate` field if the caller's schema has one. List its steps under `outbound`. The run never does a gate's steps itself: they are live-system changes (`[sdlc-root]/process/headless-mode.md` § Outward Actions Go to the Caller).
 
 **Headless restart after a gate:** the caller passes the gate's result. If the gate succeeded and every report-back field is present, record the result in the result doc's Gates section and continue with the next phase. Otherwise stop with `needs-input`, saying what's missing or what failed.
+
+**An approval is not a result.** Approving a gate the runner doesn't do says only that CD approved it. When its report-back values are missing, get them first (§ Who Does a Gate's Steps); a headless run asks for them. Never write down a check as passed that no value or runner's result shows.
 
 ## Operations Catalog
 
@@ -69,7 +89,7 @@ A project with a production runner (in the software factory, a runner that runs 
 - **No agent runs operations.** Agents write the plan and the code; the runner does the gate.
 - The factory's catalog format, runner and approval rules are in its design rules (D4).
 
-Without a catalog, the runbook is the whole gate, and CD does it.
+Without a catalog, the runbook is the whole gate, done by whoever § Who Does a Gate's Steps names.
 
 ## With a Release Branch
 
@@ -81,6 +101,7 @@ In the software factory, production follows a release branch by default (`factor
 ### Gate G1: [what reaches production, in plain words]
 
 **After:** Phase 2. **Changes production:** yes.
+**What you're approving:** [for CD, who hasn't opened the plan: what this does to production, what people notice and for how long, in about 60 plain words]
 **Release:** [what production needs from the work so far, in one line]
 **Why here:** [why production needs it before the next phase]
 **Preconditions:** [what must be true first]
@@ -121,6 +142,8 @@ The plan's other gates hold only what isn't a deploy (a backup, a live check). A
 | "The gate's code passed the phase checks, so it's ready to ship" | A gate needs the review loop over the work since the last gate first. |
 | "Headless, but the gate is read-only, so I'll run it" | A headless run never does a gate's steps. Stop with `awaiting-approval`. |
 | "The gate failed; the next phase can work around it" | A failed gate stops the run. CD decides. |
+| "The rollout is CD's, so it goes in an appendix and the gate checks it" | CD reads the gate, not the appendix. The rollout is the gate's runbook. |
+| "CD approved the gate, so its check passed" | An approval is not a result. Ask for the values the gate reports back. |
 | "The plan ends with the post-deploy check" | The last item is a phase that writes the records. |
 | "This needs 6 phases plus 2 gates, 8 in all, over the limit of 7; time to split" | Gates don't count toward the phase limit. Count the phases. |
 

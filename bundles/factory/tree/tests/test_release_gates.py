@@ -222,7 +222,7 @@ class ReleaseGateCli(unittest.TestCase):
                                                        "user": {"id": APP, "type": "Bot"}, "body": tracker}) + "\n")
         import base64
         (d / "plan.json").write_text(json.dumps({"sha": "b" * 40, "content": base64.b64encode(PLAN.encode()).decode()}))
-        (d / "pr.json").write_text(json.dumps({"number": PR, "state": "open", "title": "The thing", "user": {"id": APP},
+        (d / "pr.json").write_text(json.dumps({"number": PR, "state": "open", "title": "The thing", "user": {"id": APP}, "base": {"ref": "main"},
                                                "head": {"ref": "factory/7-impl", "sha": HEAD,
                                                         "repo": {"full_name": REPO}}}))
         (d / "release-pr.json").write_text(json.dumps(release_pr()))
@@ -373,7 +373,7 @@ class FakeGhCase(unittest.TestCase):
                     "GITHUB_RUN_ID": "1000", "GITHUB_SERVER_URL": "https://github.com"}
         tracker = gates.marker(gates.TRACKER, {"plan": PLAN_PATH, "stopped_at": "G3"})
         self.data = {
-            f"repos/{REPO}/pulls/{PR}": {"number": PR, "state": "open", "title": "The thing", "user": {"id": APP},
+            f"repos/{REPO}/pulls/{PR}": {"number": PR, "state": "open", "title": "The thing", "user": {"id": APP}, "base": {"ref": "main"},
                                          "head": {"ref": "factory/7-impl", "sha": HEAD, "repo": {"full_name": REPO}}},
             f"repos/{REPO}/issues/{PR}/comments": [{"id": 1, "created_at": "2026-11-05T00:00:00Z",
                                                     "user": {"id": APP, "type": "Bot"}, "body": tracker}],

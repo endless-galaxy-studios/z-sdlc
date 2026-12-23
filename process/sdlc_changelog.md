@@ -37,6 +37,90 @@ Each entry contains:
 
 ---
 
+## 2026-12-22: a gate's steps go to whoever should do them, and CD decides and approves
+
+**Origin:** CD, after doing a gate's read-only checks by hand: "Why am I performing steps here instead of an agent or you?" Then a session told to approve a gate approved it and ran none of its steps. CD's rule for whose they are: "an organization where everybody has their responsibilities".
+
+**What happened:** `production-gates.md` gave every step the runner has no operation for to CD, checks included, and said an agent never does one. So a check that changes nothing waited for a person, and a change went to CD even in a project where a team looks after the servers.
+
+**Changes made:**
+
+1. **`process/production-gates.md`**: new § Who Does a Gate's Steps. The runner first; then a Claude session, for steps that only read; then the project's production operator, whom the project names, for changes. With nobody named, it's CD. A session told to approve a gate sees to its steps first. An unattended run still never does one. § The Gate Section, § At a Gate and § Operations Catalog follow it.
+2. **`skills/sdlc-plan/SKILL.md`**, **`skills/sdlc-lite-plan/SKILL.md`**: a read-only check the catalog covers is the runner's. It goes in a deploy's own gate only when its failure should undo the deploy, since a failed step runs the gate's rollback.
+3. **`process/writing-for-cd.md`** § Approval Requests: the title says whose work a step is when the runner doesn't do it.
+
+The factory's side (`production.operator` in `factory.json`, the request's wording, what a session is told) is built in the incubator and comes with the next import.
+
+**Rationale:** An approval is a decision, and only that part needs CD. Whoever can do a step soonest and knows what it can affect should do it: the runner, then the session at hand for a look, then the people who run the servers for a change.
+
+---
+
+## 2026-12-22: CD's by-hand work is a gate's runbook, and an approval is not a result
+
+**Origin:** CD, on a gate they had approved without doing its work: "I wasn't aware I was supposed to do anything, so we
+should make that clearer in each gate."
+
+**What happened:** A plan needed an infrastructure change that only CD could merge and roll out. It put that work in an
+appendix, "before execution", and gave the gate a read-only check with "Appendix A is done" as its precondition. The
+gate's request showed CD a check with no risk. CD approved it, and nothing had been rolled out. The next run then wrote
+that the check had passed, though no value had been posted, and the deploy after it was refused.
+
+**Changes made:**
+1. **`process/production-gates.md`:** all of CD's by-hand production work is the runbook of the gate it belongs to, never
+   an appendix, a precondition or a gate that only checks it. What CD must do before the first phase goes in the Approval
+   Brief. An approval is not a result: missing values are asked for, in an interactive run too. Two Red Flags.
+2. **`process/writing-for-cd.md` § Approval Requests:** a request says first whether CD has work to do. When the step is
+   CD's own work, the title says so and the steps come before the background.
+3. **`skills/sdlc-plan`, `skills/sdlc-lite-plan`:** the gate rule says the same in its one line.
+
+**Still to come:** the factory bundle's side (the request, the notices, and a hold when nothing was posted) is under
+review in the incubator, and is imported once it merges and each of its paths has run live.
+
+**Rationale:** The request already read on its own, but the plan had put the work where no request could show it.
+
+---
+
+## 2026-12-22: What CD approves in production reads on its own (the factory imported from the incubator, fa90071..ac6bb98)
+
+**Origin:** CD, on a production gate's approval page: "If I didn't recognize [the plan's file name], I wouldn't know what
+this was for and what I'm approving. I'd like this to be similar to our PR bodies." The page gave a gate number, a
+commit, a plan path and a digest, and told CD to "do the runbook in the plan". The same held for release PRs, whose
+merge is a deploy: a commit count and a title.
+
+**What changed:**
+1. **`process/writing-for-cd.md`,** new § Approval Requests, its budget, and Where It Applies: a request says what the
+   work is for, what approving does, the risk, the undo and what CD has to do, in the shape of a PR description, with
+   commits, paths and digests last. The work's name is the title, and the step is labelled as a step: in the first
+   draft the step's own title came first, and CD asked whether it was the PR's name. What a tool posts for CD is
+   covered too, not only what a session writes.
+2. **`process/production-gates.md`, `templates/planning_template.md`, `templates/sdlc_lite_plan_template.md`,
+   `skills/sdlc-plan`, `skills/sdlc-lite-plan`:** a gate has a **What you're approving** line, and its section is written
+   for someone who hasn't opened the plan. `skills/sdlc-execute` and `skills/sdlc-lite-execute` present a gate
+   the same way in an interactive run. A plan written before this still works: the request says what runs instead.
+3. **`process/factory.md`,** D4 rules 5 and 13. In the bundle, imported from the incubator, the new `approval_text.py`
+   writes a gate's request (PR comment and run page), its result, the issue's line when a gate is done or reached, a
+   release gate's PR, and a finished deliverable's release PR or the comment on an open one.
+   Each falls back to the text it replaced. `gates.py` is unchanged, so no host's operations digest changes and a gate
+   that waits for approval across the update stays valid (its run keeps the steps it started with, so its result has
+   the old text).
+
+**Checked:** the import's proof (the incubator takes the bundle with only z-sdlc's own changes; an empty project renders,
+passes the policy and passes every test), and the requests of all 36 gates found in three projects' plans, built from
+the real plans. The incubator's waiting gate, rebuilt with this code, has the digest it was asked with.
+
+**Not run live yet,** so no tag ships this before CD has heard it:
+- the incubator's next gate shows a request for a gate CD does by hand and one the runner runs, both kinds' results,
+  and the issue's two lines;
+- a release gate's request and its PR, a finished deliverable's release PR, and the comment on an open one need a
+  project with a release branch, which the incubator isn't. They ran only as the workflows' own steps against a fake `gh`.
+
+**Rationale:** An approval CD couldn't follow isn't a real approval (`writing-for-cd.md`). The standard covered
+briefs and PR descriptions but not the texts a workflow writes, which are the ones that touch production.
+
+**Upgrading:** none required. New plans carry the line; older ones need no edit.
+
+---
+
 ## 2026-12-22: What the factory's first second-organization adoption found, and a tighter external review wrapper
 
 **Origin:** the handoff that waited for the factory's first install in a second organization, and an earlier one asking

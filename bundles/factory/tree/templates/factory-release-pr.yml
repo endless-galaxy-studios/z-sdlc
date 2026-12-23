@@ -30,6 +30,12 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      # The default branch's scripts: approval_text.py writes what CD reads.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
       # Scoped to this repository: the release PR and its comments show as the factory App. Contents is read-only, for
       # `gh pr create`: it reads the repository's default branch first, and GitHub refuses that to a token
       # without contents access.
@@ -64,22 +70,39 @@ jobs:
           gh api "repos/$GH_REPO/branches/$RELEASE" > /dev/null || { echo "::error::no branch $RELEASE"; exit 1; }
           title=$(jq -r .title <<< "$info")
           sub="<sub>factory release · [run]($RUN_URL)</sub>"
-          ahead=$(gh api "repos/$GH_REPO/compare/$RELEASE...$DEFAULT_BRANCH" --jq .ahead_by)
+          gh api "repos/$GH_REPO/compare/$RELEASE...$DEFAULT_BRANCH" > compare.json
+          ahead=$(jq -r .ahead_by compare.json)
           if [ "$ahead" = 0 ]; then
             GH_TOKEN=$APP_TOKEN gh pr comment "$PR" --body "Nothing to release: \`$RELEASE\` already has everything on \`$DEFAULT_BRANCH\`. $sub"
             exit 0
           fi
           # This repository's own branch: gh pr list --head matches a fork's branch of the same name too.
           open=$(gh api "repos/$GH_REPO/pulls?state=open&base=$RELEASE&head=${GH_REPO%%/*}:$DEFAULT_BRANCH" --jq '.[0].number // empty')
+          # What CD reads before merging it: what goes live, for whom, the risk and the undo, from the merged PR's own
+          # brief (approval_text.py). A plain line stands in when that can't be built: wording never holds up a release.
+          printf '%s\n' "$info" > pr.json
+          text=(--repo "$GH_REPO" --pr-json pr.json --run-url "$RUN_URL")
+          plain() { echo "::warning::the release is described plainly: $(head -c 300 why.txt | tr '\n' ' ')"; }
           if [ -n "$open" ]; then
-            GH_TOKEN=$APP_TOKEN gh pr comment "$open" --body "Also releases #$PR ($title), merged into \`$DEFAULT_BRANCH\`. $sub"
-            GH_TOKEN=$APP_TOKEN gh pr comment "$PR" --body "Release PR: #$open. Merging it deploys. $sub"
+            python3 -I .github/factory/approval_text.py release-joined "${text[@]}" --out joined.md 2> why.txt \
+              || { plain; echo "Also releases #$PR ($title), merged into \`$DEFAULT_BRANCH\`. $sub" > joined.md; }
+            GH_TOKEN=$APP_TOKEN gh pr comment "$open" --body-file joined.md
+            GH_TOKEN=$APP_TOKEN gh pr comment "$PR" --body "**To put this in production,** merge release PR #$open: it carries this with the rest of its release. $sub"
             echo "Release PR #$open now also releases #$PR" >> "$GITHUB_STEP_SUMMARY"
           else
-            body=$(printf '%s\n\n%s\n' \
+            printf '%s\n\n%s\n' \
               "**Merging this deploys.** It brings \`$RELEASE\` up to \`$DEFAULT_BRANCH\`: $ahead commits, among them #$PR ($title), whose plan has a Release section. Every host serving production deploys \`$RELEASE\` by itself (process/factory.md, D4 rule 13)." \
-              "GitHub lists the commits as of when you merge: a later merge into \`$DEFAULT_BRANCH\` joins this release. $sub")
-            url=$(GH_TOKEN=$APP_TOKEN gh pr create --base "$RELEASE" --head "$DEFAULT_BRANCH" --title "Release: #$PR $title" --body "$body")
-            GH_TOKEN=$APP_TOKEN gh pr comment "$PR" --body "Release PR: $url. Merging it deploys. $sub"
+              "GitHub lists the commits as of when you merge: a later merge into \`$DEFAULT_BRANCH\` joins this release. $sub" > body.md
+            release_title="Release: #$PR $title"
+            if gh api "repos/$GH_REPO/pulls/$PR/commits?per_page=100" --paginate --jq '.[].sha' > commits.txt 2> why.txt &&
+               python3 -I .github/factory/approval_text.py release-pr "${text[@]}" --commits commits.txt --compare compare.json \
+                 --release-branch "$RELEASE" --out approval.md --title-out title.txt 2> why.txt; then
+              mv approval.md body.md
+              release_title=$(cat title.txt)
+            else
+              plain
+            fi
+            url=$(GH_TOKEN=$APP_TOKEN gh pr create --base "$RELEASE" --head "$DEFAULT_BRANCH" --title "$release_title" --body-file body.md)
+            GH_TOKEN=$APP_TOKEN gh pr comment "$PR" --body "**To put this in production,** merge release PR $url: it says what goes live, the risk and how to undo it. $sub"
             echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"
           fi

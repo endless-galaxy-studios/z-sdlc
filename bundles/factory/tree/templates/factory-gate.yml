@@ -333,11 +333,12 @@ jobs:
             ours="select(.user.id == $APP_ID and .head.repo.full_name == \"$GH_REPO\" and .head.sha == \"$head\")"
             gh api "repos/$GH_REPO/pulls?state=all&base=$RELEASE_BRANCH&head=${GH_REPO%%/*}:$pin&per_page=100" > release-prs.json
             merged=$(jq -r "[.[] | $ours | select(.merged_at != null) | .number][0] // empty" release-prs.json)
+            what=$(python3 -I .github/factory/approval_text.py gate-title --plan-meta plan.json --gate "$rgate" 2> /dev/null) || what=""
             if [ -z "$merged" ]; then
               open=$(jq -r "[.[] | $ours | select(.state == \"open\") | .number][0] // empty" release-prs.json)
               if [ -n "$open" ]; then
                 url="#$open"
-                say "**$rgate deploys when you merge** release PR #$open into \`$RELEASE_BRANCH\`; then approve the gate run that follows."
+                say "**$rgate deploys when you merge** release PR #$open into \`$RELEASE_BRANCH\`${what:+: $what}. Then approve the gate run that follows, which checks production."
               else
                 # GitHub allows one open PR per branch pair: someone else's would block the App's.
                 theirs=$(jq -r "[.[] | select(.state == \"open\") | .number][0] // empty" release-prs.json)
@@ -352,11 +353,22 @@ jobs:
                 python3 -I .github/factory/gates.py release-pr "${common[@]}" --release-branch "$RELEASE_BRANCH" \
                   --default-branch "$DEFAULT_BRANCH" --compare-release compare-release.json \
                   --compare-default compare-default.json --run-url "$RUN_URL" --out release-pr.md
+                # What CD reads before merging it (approval_text.py), or gates.py's plain text when that can't be built.
+                release_title="Release $rgate of #$PR"
+                if python3 -I .github/factory/approval_text.py release-gate-pr --repo "$GH_REPO" --pr-json pr.json \
+                     --plan-meta plan.json --gate "$rgate" --release-branch "$RELEASE_BRANCH" \
+                     --compare-release compare-release.json --compare-default compare-default.json --run-url "$RUN_URL" \
+                     --out approval.md --title-out approval-title.txt 2> approval-why.txt; then
+                  mv approval.md release-pr.md
+                  release_title=$(cat approval-title.txt)
+                else
+                  echo "::warning::the release PR has its plain description: $(head -c 300 approval-why.txt | tr '\n' ' ')"
+                fi
                 if ! url=$(GH_TOKEN="$APP_TOKEN" gh pr create --base "$RELEASE_BRANCH" --head "$pin" \
-                             --title "Release $rgate of #$PR" --body-file release-pr.md 2> create.err); then
+                             --title "$release_title" --body-file release-pr.md 2> create.err); then
                   say "No release PR opened: GitHub refused it ($(head -c 300 create.err | tr '\n' ' ')). Add \`factory:gate-retry\` once that's resolved."; exit 1
                 fi
-                say "**$rgate deploys when you merge** $url into \`$RELEASE_BRANCH\`. Review it there: it lists every commit merging deploys. Then approve the gate run that follows."
+                say "**$rgate deploys when you merge** $url into \`$RELEASE_BRANCH\`${what:+: $what}. Review it there: it says what goes live, the risk and how to undo it. Then approve the gate run that follows, which checks production."
               fi
               # This gate's release PRs and waiting gate runs at other commits are stale: they'd deploy or check
               # code the gate isn't at. A retry that finds the release PR open cleans up too: the run that opened
@@ -455,11 +467,23 @@ jobs:
           DIGEST: ${{ steps.request.outputs.digest }}
         run: |
           set -euo pipefail
+          # What CD reads (approval_text.py): the work it's for, what approving does and what to do, so the request
+          # stands on its own. gates.py's plain text stays when that can't be built: wording never holds up a gate.
+          plain=""
+          if python3 -I .github/factory/approval_text.py request --request request.json --pr-json pr.json \
+               --plan-meta plan.json --factory-dir .github/factory --run-url "$RUN_URL" --out approval.md 2> approval-why.txt; then
+            mv approval.md request-comment.md
+          else
+            plain=yes
+            echo "::warning::the request is in its plain form: $(head -c 300 approval-why.txt | tr '\n' ' ')"
+          fi
           {
-            echo "## Gate $GATE (attempt $ATTEMPT), PR #$PR"
-            echo
-            echo "Approve this run in **%{environments.production}** only if this is what you want to happen now."
-            echo
+            if [ -n "$plain" ]; then
+              echo "## Gate $GATE (attempt $ATTEMPT), PR #$PR"
+              echo
+              echo "Approve this run in **%{environments.production}** only if this is what you want to happen now."
+              echo
+            fi
             tail -n +2 request-comment.md
             echo
             echo "<details><summary>The request, digest <code>$DIGEST</code>: the production runner refuses it if the plan, the PR or the earlier results have changed since</summary>"
@@ -644,11 +668,18 @@ jobs:
               -f body="**Gate $GATE: the runner's result doesn't answer this request**, so nothing was posted as its result and execution doesn't continue. Check the run and the host ledger. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
             exit 1
           fi
+          # Named in words, with what comes next (approval_text.py), or as gates.py wrote it when that can't be built.
+          if python3 -I .github/factory/approval_text.py result --request request.json --pr-json pr.json \
+               --plan-meta plan.json --result result.md --out approval.md 2> approval-why.txt; then
+            mv approval.md result.md
+          else
+            echo "::warning::the result is in its plain form: $(head -c 300 approval-why.txt | tr '\n' ' ')"
+          fi
           # Once: a re-run of this job after a failed tracker update or dispatch finds the result it posted, from the
           # same receipt (report.sh said); a new receipt (an error's re-run and approval) is a new result.
           GH_TOKEN="$APP_TOKEN" .github/factory/report.sh said "$PR" result.md \
             || GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@result.md > /dev/null
-          echo "Gate $GATE: $status" >> "$GITHUB_STEP_SUMMARY"
+          { echo "Gate $GATE: $status"; echo; tail -n +2 result.md; } >> "$GITHUB_STEP_SUMMARY"
           # The tracker: a done gate clears the stop, so the next segment can run. Only once, and only for the
           # gate execution is stopped at: a re-run of an older report must not restart anything.
           gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' > comments.ndjson
@@ -657,7 +688,7 @@ jobs:
           continue_=no
           stopped=()
           if [ "$status" = done ] && [ "$now_stopped" = "$GATE" ]; then stopped=(--stopped-at ""); continue_=yes; fi
-          python3 -I .github/factory/gates.py tracker "${common[@]}" --comments comments.ndjson --out tracker.md "${stopped[@]}"
+          python3 -I .github/factory/gates.py tracker "${common[@]}" --comments comments.ndjson --out tracker.md ${stopped[@]+"${stopped[@]}"}
           tracker=$(jq -r "select(.user.id == $APP_ID and (.body | startswith(\"<!-- factory-gate-tracker: \"))) | .id" comments.ndjson | head -1)
           GH_TOKEN="$APP_TOKEN" gh api -X PATCH "repos/$GH_REPO/issues/comments/$tracker" -F body=@tracker.md > /dev/null
           [ "$continue_" = yes ] || exit 0
@@ -665,7 +696,9 @@ jobs:
           GH_TOKEN="$APP_TOKEN" gh issue edit "$issue" --remove-label factory:gate > /dev/null 2>&1 || true
           gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue" -f plan="$plan" -f continue_pr="$PR" \
             -f continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
-          GH_TOKEN="$APP_TOKEN" gh issue comment "$issue" --body "Gate $GATE done on #$PR: execution continues. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
+          told=$(python3 -I .github/factory/approval_text.py gate-done --request request.json --plan-meta plan.json 2> /dev/null) \
+            || told="Gate $GATE done on #$PR: execution continues."
+          GH_TOKEN="$APP_TOKEN" gh issue comment "$issue" --body "$told <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null
 
   drain:
     # The reply handler, once this run has ended however it ended (a cancel included): a reply CD posted while it

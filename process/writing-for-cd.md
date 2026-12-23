@@ -10,6 +10,7 @@ Everything addressed to CD:
 - approval briefs for specs and plans (§ Approval Briefs);
 - completion reports (`sdlc-execute` and `sdlc-lite-execute` step 5);
 - PR descriptions (`[sdlc-root]/templates/pr_description_template.md`);
+- approval requests: a production gate, a deploy, a release PR (§ Approval Requests), and what a tool posts for CD in an agent's place (an agent factory's comments, notices and run pages);
 - findings CD must act on, and improvement proposals (`sdlc-audit` improvement mode, including an agent factory's weekly report);
 - the parts of a headless run's result that a caller shows CD: the questions, the reason for a stop, findings and deferred items (`[sdlc-root]/process/headless-mode.md` § Ending a Headless Run). The result's `notes` are for the next run and keep their detail.
 
@@ -47,6 +48,7 @@ A personal output style can sit on top, for example to set how deeply terms get 
 | An end-of-turn summary | About 150 words |
 | An approval brief: a spec's, or a plan's in a headless run | About 450 words |
 | A plan's approval brief in an interactive run (the post-planning report) | About 550 words |
+| An approval request | About 300 words before the steps done by hand, which are given in full |
 | A completion report or code PR description | About 650 words (a report's What you need to do and Commits come on top) |
 | An improvement proposal | About 100 words: the change, why (with its evidence) and the expected effect, a line or two each |
 
@@ -82,6 +84,25 @@ A spec's brief, and a plan's in a headless run, are the plan variant alone, in a
 2. **Dispatch a fresh reader** in the foreground: a new subagent given only the document's path, told to read the brief first and then the rest. It reports whether someone who didn't watch the work could explain the problem, the change, the choices, the risks and the evidence from the brief alone, and, for a plan's brief in an interactive run, what CD must do and the order of the work; any statement the document doesn't support; and any decision left to CD that the brief leaves out. Send its findings to the writing agent to fix. One pass, not a loop.
 3. **Count the words:** `awk '/^## Approval Brief/{f=1;next} /^## /{f=0} f' <document path> | wc -w`. If the brief runs well past its budget (over about 600 words, or 700 for a plan's brief in an interactive run), send it back to the writing agent once to cut.
 <!-- MIRROR-SOURCE-END: approval-brief -->
+
+## Approval Requests
+
+CD opens an approval request cold: from a notification, days after approving the plan, on a page that shows nothing else. **Someone who has never opened the plan can say what the work is for, what approving does and what they have to do.** A request that names a plan file, a commit and a digest fails that, however exact it is.
+
+It takes the shape of a PR description, in this order, each part left out when there is nothing true to say:
+
+1. **The title is the work's name:** the PR's or deliverable's title and link. Never the step's own title alone: as the biggest text on the page it reads as the name of the PR.
+2. **Which step this is, who does it, and what approving does,** in the next line: "**Step 1 of 3, done by you: the backup is taken.** Approving only records that you've done it." Approving starts something, deploys, or only records that something was done by hand.
+3. **Whether CD has work to do,** in the line after it: "There is work to do before you approve", "check this first", or "approve or reject, nothing else". When the runner doesn't do the step, the title says whose work it is ("Work for you on …", or the operator's or a session's: `[sdlc-root]/process/production-gates.md` § Who Does a Gate's Steps) and What you need to do comes right after this, ahead of the problem and the risk: at the end, it reads as one more thing to approve.
+4. **The problem** and **What changes for users:** the Approval Brief's own words, or the finished PR's.
+5. **What you're approving:** the decision in plain words, then exactly what runs or goes live, each operation described before it's named. Everything that goes live is listed, other work that comes with it included.
+6. **Risk:** what changes in production, what happens if it fails, and how it's undone.
+7. **What you need to do:** what to check first, the steps with commands that can be copied as they are (whole, never "see Appendix A"), what to post back, where to approve, and what happens after a yes and after a no.
+8. **The record,** last and collapsed: commit, plan path, digest, operation names in full.
+
+**A result says the same in reverse:** the work's name, which step ended and how, in words, and what comes next. A one-line notice names the step in words too ("**Step 1 of 3 in production is done:** the backup is taken"), since "G1 done" means nothing outside the plan.
+
+**A tool that writes requests never lets wording block one.** When the readable text can't be built, it posts a plain one.
 
 ## Completion Reports
 
@@ -175,6 +196,7 @@ The skills carry verbatim copies of this doc's two procedures, so skipping this 
 
 - **Stated for every session:** `CLAUDE-SDLC.md` § Writing for CD, and the approval-by-reply exception in § Use AskUserQuestion for All Questions
 - **Approval briefs:** § Approval Briefs, mirrored into `sdlc-plan` steps 2a and 5b and `sdlc-lite-plan` step 4a, and presented in `sdlc-plan` steps 3 and 6 and `sdlc-lite-plan` step 5; the Approval Brief section of `[sdlc-root]/templates/spec_template.md`, `planning_template.md` and `sdlc_lite_plan_template.md`
+- **Approval requests:** § Approval Requests; a gate's fields in `[sdlc-root]/process/production-gates.md` § The Gate Section; the software factory's requests, results and release PRs (`[sdlc-root]/process/factory.md` D4 rules 5 and 13)
 - **Completion reports:** § Completion Reports, mirrored into `sdlc-execute` and `sdlc-lite-execute` step 5
 - **Discovery check-in:** `sdlc-plan`, before step 2; `[sdlc-root]/process/headless-mode.md` § The Rule
 - **PR descriptions:** `[sdlc-root]/templates/pr_description_template.md`

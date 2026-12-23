@@ -82,6 +82,7 @@
 > Deploys, migrations on a shared database, restarts, backups and live checks happen only in gates, never in a step. Gates don't count toward the 7-phase limit, and the plan's last item is always a step. Rules: `[sdlc-root]/process/production-gates.md`. In a factory project, production follows a release branch by default (`release.branch` in `.github/factory/factory.json`), and a deploy is a release PR CD merges: partway through, a release gate (a gate with a `**Release:**` line); at the end, a `### Release` section with a `**Why:**` line. With `release.branch` empty (the fallback), a deploy is a gate's operation.
 
 **After:** Step 2. **Changes production:** yes | no (read-only).
+**What you're approving:** [for CD, who hasn't opened the plan: what this does to production, what people notice and for how long, in about 60 plain words]
 **Why here:** [why this happens between these steps]
 **Preconditions:** [what must be true first]
 **Runbook:**
