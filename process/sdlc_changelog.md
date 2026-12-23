@@ -56,9 +56,13 @@ release gate's tests run against a fake `gh`, which has no permissions to refuse
 3. **`process/factory.md`,** D4 rule 13: only the token that *writes* contents is kept to the step that pins.
 
 **Checked:** the real `gh pr create --dry-run` for the pinned branch, with App tokens that differ only in this
-permission: refused with the same error without it, accepted with it, for each workflow's permissions. **Not run live:**
-the release PR itself, which the project's retry of its gate opens once it has the fix, and the one that follows a
-plan's merge.
+permission: refused with the same error without it, accepted with it, for each workflow's permissions.
+
+**Run live** in that project, once it had merged this fix: its gate's retry opened the release PR as the factory App, from
+the branch pinned before the fix (51249359872; the run refused without it: 51181667427).
+
+**Not run live yet,** so no tag ships this before CD has heard it: the release PR that follows a plan's merge
+(`factory-release-pr.yml`).
 
 **Upgrading:** none required.
 
