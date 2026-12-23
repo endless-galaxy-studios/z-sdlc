@@ -767,21 +767,27 @@ of it. When in doubt, link the artifact and say nothing more.
 ## Comment Templates
 
 Every checkpoint posts a comment. **Comment count is uncapped** — this is a narrative log,
-not a status ticker. **Individual comment length is bounded**: a few short paragraphs. If a
-checkpoint's comment is growing past that, the excess belongs in the artifact it links.
+not a status ticker. **Individual comment length is bounded**: a few short paragraphs above its
+dropdown. If a checkpoint's comment is growing past that, the excess belongs in the artifact it
+links.
 
 **Accepted trade-off:** re-running a checkpoint (after a crash or a resumed session) may
 post a duplicate comment. That is tolerated — deduplicating would spend API calls on every
 run to prevent a rare cosmetic artifact a human can delete. Commits are idempotent; comments
 are append-only narrative.
 
-Two quality bars apply to every template below:
+Three quality bars apply to every template below:
 
 - **Plain language a non-technical reader can follow** — the audience includes people who
   will never read the code.
 - **Substantive, not a summary of a summary.** Each comment answers *what is happening* and
   *why*. **A comment a reader could have written from the issue title alone is a failed
   comment.**
+- **The view from ten feet on top, the record in a dropdown,** with real headings
+  (`[sdlc-root]/process/writing-for-cd.md` § GitHub Bodies). Someone scrolling the thread finds
+  each stage by its heading and reads what it means; who did what, commits and evidence are one
+  click away. A decision someone owes, or a check that failed, never goes in the dropdown. Leave
+  the dropdown out when there is nothing to put in it.
 
 The templates are shapes, not scripts. Fill them with the actual specifics; do not post the
 scaffolding.
@@ -798,153 +804,226 @@ the original, superseded ask.
 
 ### CP-1 — issue body at registration
 
-> **What this is.** `<one or two plain-language sentences: the problem, stated as a problem
-> someone actually has — not as a task>`
+> ## The problem
+> `<one or two plain-language sentences: the problem, stated as a problem someone actually
+> has — not as a task>`
 >
-> **Why now.** `<what makes this worth doing at this point>`
+> ## Why now
+> `<what makes this worth doing at this point>`
 >
-> **How it will be tracked.** `<tier: full SDLC or SDLC-Lite>`, driving repo
-> `<repo>`. Progress is narrated in this thread at each stage.
+> ## What happens next
+> `<the next stage, and what CD will be asked to approve>` Progress is narrated in this thread at
+> each stage.
 >
-> **Background:** `<link to the idea brief or handoff doc, if one exists>`
-> **Catalog row:** `<link to docs/_index.md>`
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
+>
+> - **Where it came from:** `<what was found or asked for, by whom and when>`
+> - **How it's tracked:** `<tier: full SDLC or SDLC-Lite>`, driving repo `<repo>`
+> - **Background:** `<link to the idea brief or handoff doc, if one exists>`
+> - **Catalog row:** `<link to docs/_index.md>`
+>
+> </details>
 
 ### CP-2 — spec approved
 
-> **The spec is approved.** `<what is being built, in two or three sentences a non-engineer
-> can follow>`
+> ## The spec is approved
+> `<what is being built, in two or three sentences a non-engineer can follow>`
 >
-> **Explicitly out of scope:** `<the two or three things people would otherwise assume are
-> included>`
+> ### Out of scope
+> `<the two or three things people would otherwise assume are included>`
 >
-> **Spec, as approved at this checkpoint:** `<SHA-pinned link>`
+> Spec, as approved at this checkpoint: `<SHA-pinned link>`
 
 ### CP-3 — plan approved
 
-> **The plan is approved and reviewed.** The approach: `<one paragraph — what we chose and
-> what we chose against>`
+> ## The plan is approved and reviewed
+> `<one paragraph — what we chose and what we chose against>`
 >
-> **Phases:** `<short list, one line each>`
+> ### The phases
+> `<short list, one line each: what each one delivers>`
 >
-> **What review surfaced:** `<the key risks and trade-offs, and how the plan handles them>`
-> `<state whether the external review gate participated>`
+> ### Risks
+> `<the key risks and trade-offs, and how the plan handles them>`
 >
-> **Plan:** `<SHA-pinned link>` `<plan-review findings doc link, when one exists>`
+> Plan: `<SHA-pinned link>`
+>
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
+>
+> - **What review found:** `<what it changed in the plan, and why>`
+> - **External review:** `<whether the external review gate participated>`
+> - **Plan-review findings:** `<doc link, when one exists>`
+>
+> </details>
 
 ### CP-4 — execution begins
 
-> **Execution has started.** `<what is being built first and why that order>`
+> ## Execution has started
+> `<what is being built first and why that order>`
+>
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
 >
 > `<which specialist agents are doing which phases>`
+>
+> </details>
 
 ### CP-5 — phase complete
 
-> **Phase `<n>` is done: `<phase name>`.** `<what it produced, in plain language — what is
-> now possible that was not before>`
+> ## Phase `<n>` is done: `<phase name>`
+> `<what it produced, in plain language — what is now possible that was not before>`
 >
 > `<anything that changed relative to the plan, and why>`
 
 ### CP-6 — internal review begins
 
-> **The work is now under internal review.** `<what is being reviewed>`
+> ## The work is under internal review
+> `<what is being reviewed>` This is the SDLC checking its own work — nothing is blocked and
+> nobody is waiting on a decision.
 >
-> **Reviewers:** `<roster>` `<and whether the external review gate is running>`
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
 >
-> This is the SDLC checking its own work — nothing is blocked and nobody is waiting on a
-> decision.
+> - **Reviewers:** `<roster>`
+> - **External review:** `<whether the external review gate is running>`
+>
+> </details>
 
 ### CP-S1 — blocked on a stakeholder
 
-> **Waiting on a decision.** We need `<what>` from `<who — the configured stakeholder role
-> that owns this kind of decision>`.
+> ## Waiting on a decision
+> We need `<what>` from `<who — the configured stakeholder role that owns this kind of
+> decision>`.
 >
-> **The options as we see them:** `<the real choices, stated so a non-engineer can pick>`
+> ### The options
+> `<the real choices, stated so a non-engineer can pick>`
 >
-> **Blocked until it lands:** `<what cannot proceed>`. `<what continues in the meantime, if
-> anything>`
+> ### Blocked until it lands
+> `<what cannot proceed>`. `<what continues in the meantime, if anything>`
 
 ### CP-S2 — stakeholder answered
 
-> **Decision made.** `<who>` chose `<what>`. `<one line on the reasoning, if it was given>`
+> ## Decision made
+> `<who>` chose `<what>`. `<one line on the reasoning, if it was given>`
 >
-> **Resuming:** `<what starts moving again>`
+> ### What resumes
+> `<what starts moving again>`
 
 ### CP-7 — work committed
 
-> **The work is committed.** `<what shipped, in plain language>`
+> ## The work is committed
+> `<what shipped, in plain language>`
 >
-> **Commits:** `<SHA links>` `<pull-request links, if any>`
+> ### Deviations from the plan
+> `<what changed and why — or "None">`
 >
-> **Deviations from the plan:** `<what changed and why — or "none">`
+> `<pull-request links, if any>`
+>
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
+>
+> - **Commits:** `<SHA links>`
+>
+> </details>
 
 ### CP-8 — result doc written
 
-> **Validated.** `<the outcome — what now works>`
+> ## Validated
+> `<the outcome — what now works>` This is queued for deploy.
 >
-> **How we know:** `<the verification evidence, concretely>`
+> ### How we know
+> `<what was checked and what it shows, in a sentence or two; then anything that failed or wasn't
+> tested>`
 >
-> **Known follow-ups:** `<what was deliberately left, and where it is tracked>`
+> ### Known follow-ups
+> `<what was deliberately left, and where it is tracked>`
 >
-> **Result doc:** `<SHA-pinned link>`
+> Result doc: `<SHA-pinned link>`
 >
-> This is queued for deploy.
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
+>
+> `<the verification evidence, concretely: each check and its result>`
+>
+> </details>
 
 ### CP-9 — staging deploy landed
 
-> **This is deployed to staging and ready to look at.** `<what to try, and where>`
+> ## Deployed to staging, ready to look at
+> `<what to try, and where>`
 >
-> **What reviewers should focus on:** `<the specific surfaces>`
+> ### What to focus on
+> `<the specific surfaces>`
 >
-> **What users will notice** if it goes further: `<the visible change, or "nothing — this is
-> internal">`
+> ### What users will notice if it goes further
+> `<the visible change, or "Nothing — this is internal">`
 >
 > SDLC tracking of this deliverable ends here.
 
 ### CP-10 — chronicled and closed
 
-> **Complete.** `<a short closing summary: what was built, and what changed as a result>`
+> ## Complete
+> `<a short closing summary: what was built, and what changed as a result>`
 >
-> **Where it lives now:** `<main-branch links to the chronicle locations of the spec, plan,
-> and result doc>`
+> Closing this issue — any follow-on work will get its own D-number and its own thread.
 >
-> Earlier links in this thread are pinned to the commits they described, so they still
-> resolve. Closing this issue — any follow-on work will get its own D-number and its own
-> thread.
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
+>
+> - **Where it lives now:** `<main-branch links to the chronicle locations of the spec, plan,
+>   and result doc>`
+> - Earlier links in this thread are pinned to the commits they described, so they still
+>   resolve.
+>
+> </details>
 
 ### CP-11 — session parked, issue exists
 
-> **Parked for now.** `<why the session stopped — finished a natural unit, ran out of scope,
-> blocked on something else>`
+> ## Parked for now
+> `<why the session stopped — finished a natural unit, ran out of scope, blocked on something
+> else>`
 >
-> **What remains:** `<concretely, what the next session picks up>`
+> ### What remains
+> `<concretely, what the next session picks up>`
 >
-> **Handoff doc:** `<SHA-pinned link>`
+> Handoff doc: `<SHA-pinned link>`
 
 ### CP-11b — issue body for parked pre-deliverable work
 
-> **Parked before it became a deliverable.** `<what was found or attempted, in plain
-> language>`
+> ## Parked before it became a deliverable
+> `<what was found or attempted, in plain language>`
 >
-> **Why it stopped:** `<the reason>`
+> ## Why it stopped
+> `<the reason>`
 >
-> **What picking this up would involve:** `<enough that a teammate reading only this issue
-> understands the shape of the work>`
+> ## What picking this up would involve
+> `<enough that a teammate reading only this issue understands the shape of the work>`
 >
-> **Handoff doc:** `<SHA-pinned link>`
+> Handoff doc: `<SHA-pinned link>`
 >
 > This has no D-number yet. If it is crystallized into a deliverable, this same issue is
 > retitled rather than replaced.
 
 ### CP-12 — retroactive, at reconciliation
 
-> **Recorded retroactively.** This work was done by direct dispatch and earned a D-number
-> during reconciliation, so it has one consolidated entry rather than a checkpoint history.
+> ## Recorded retroactively
+> `<what the work was, in plain language>`
 >
-> **What it was:** `<plain language>`
-> **What changed:** `<the surfaces affected>`
-> **Commits:** `<SHA links>`
+> ### What changed
+> `<what is different now, and for whom>`
 >
-> `<result doc link, when one exists>`
+> This work was done by direct dispatch and earned a D-number during reconciliation, so it has
+> one consolidated entry rather than a checkpoint history.
+>
+> <details>
+> <summary>Details: what happened, why, how and when</summary>
+>
+> - **Surfaces affected:** `<the components and areas it touched>`
+> - **Commits:** `<SHA links>`
+> - **Result doc:** `<link, when one exists>`
+>
+> </details>
 
 ---
 

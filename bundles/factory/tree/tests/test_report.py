@@ -131,7 +131,7 @@ class Filters(Report):
         import yaml
         step = next(s for s in yaml.safe_load((FACTORY.parent / "workflows" / "factory-triage.yml").read_text())
                     ["jobs"]["apply"]["steps"] if s.get("name") == "Apply label and comment")["run"]
-        for field in (".comment", ".advisor_reason"):
+        for field in (".comment", '.evidence // ""', ".advisor_reason"):
             self.assertIn(f"{field} | unmark | unmention", step)
         self.assertNotRegex(step, r"unmark'|unmark\)|unmark \| gsub")
         # The questions are questions.py's, which posts them literal: no marker, mention or issue link

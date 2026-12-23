@@ -3,7 +3,8 @@
 Usage: python3 -I revise_doc_guard.py <bundle> <base> <result.json> <issue> <run-url> <out-dir> <stage> <merge-base> [<stats.json>]
        (REVISION, REVISION_LIMIT, DOCUMENT and DELIVERABLE in the environment; KNOWLEDGE, the agent job's knowledge
        record, for the dropdown in both the comment and the body; MERGED and DEFAULT_BRANCH for a run that merged the
-       default branch in: a resolve, with no REVISION, or a revision that merged first)
+       default branch in: a resolve, with no REVISION, or a revision that merged first; PR_BODY, a file with the PR's
+       description as it is now)
 
 <stage> is the document PR's: spec or plan. <base> is the PR's head the agent started from, <merge-base>
 where the PR left main. DOCUMENT and DELIVERABLE are the PR's document and its ID, as the gate found them.
@@ -15,7 +16,8 @@ plan run couldn't: commits in a straight line on <base>, only docs/ and the SDLC
 the guard refuses, the caps, no tokens; a result whose document path and findings pass the planning
 rules; and the document is the PR's own, with its Approval Brief. On success it writes <out-dir>/head,
 comment.md (the revision comment, with the App's factory-revise marker) and pr-body.md: the PR description
-published again from the revised document's Approval Brief, since CD approves the document by merging the PR.
+published again from the revised document's Approval Brief, since CD approves the document by merging the PR. Its What
+happened keeps what the description already told, then says what this run did, and when.
 
 A run that merged the default branch in (MERGED, process/factory.md § Resolving conflicts) is held to the publish
 guard's rule for a merge (implement_guard.check_commits) and its notes to git's conflicted files. A resolve (no
@@ -24,6 +26,7 @@ resolve_comment). A revision that merged first says what the resolution chose be
 files are counted from <merged>, the PR's merge base now.
 """
 
+import datetime
 import json
 import os
 import pathlib
@@ -37,6 +40,18 @@ import implement_guard as g  # noqa: E402
 STAGES = ("spec", "plan")
 REVISION_KEYS = ("summary", "responses", "verification", "follow_ups")
 SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def told(result, title, body_path, today=None):
+    """The description's What happened after this run: the lines it already held, then this run's own."""
+    try:
+        before = g.told_before(pathlib.Path(body_path).read_text(encoding="utf-8")) if body_path else []
+    except (OSError, UnicodeDecodeError):
+        before = []
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    own = g.story([{"when": today.isoformat(), "what": f"{title}: {result['summary']}"}])
+    # A re-run after the description was published finds this run's line there.
+    return before + [line for line in own if line not in before]
 
 
 def check(result, stage, resolve_only=False, merged=False):
@@ -143,10 +158,12 @@ def main():
             branch = g.read_release_branch()
             plan_gates = g.plan_gate_lines(doc_text, g.read_catalog(), branch) or None
             release = g.release_line(doc_text, branch)
+        story = told(result, f"Merged {default_branch} in" if resolve_only else g.revision_count(revision, limit),
+                     os.environ.get("PR_BODY", ""))
         body = g.fit_knowledge(
             lambda lines: g.pr_body({k: v for k, v in result.items() if k not in REVISION_KEYS + ("resolve",)}, issue, run_url,
                                     pr_paths, stage, stats, present=present, plan_gates=plan_gates, release=release,
-                                    document=document, knowledge=lines, notes=soft),
+                                    document=document, knowledge=lines, notes=soft, told=story),
             g.knowledge_lines(g.BODY_KNOWLEDGE))
         # Refused before anything is pushed: a post GitHub won't take would leave the push without its record.
         for name, text in (("comment", comment), ("description", body)):

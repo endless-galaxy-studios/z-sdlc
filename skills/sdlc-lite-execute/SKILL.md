@@ -481,7 +481,7 @@ Every execution MUST end with a Completion Report presented to the user, emitted
 Lite execution commits once (step 4), plus once per production gate, and moves the result doc to `completed/` before the report: Commits has one line, or one per gate commit plus the final one, and Full record is the `completed/` path.
 
 <!-- MIRROR-START: writing-for-cd.md#completion-report -->
-**Completion Report.** The report is the code variant of `[sdlc-root]/templates/pr_description_template.md`: the same sections in the same order, with bold labels instead of headings (they read better in a terminal), What was built in place of What you're approving, What you need to do first and Commits last. About 650 words, not counting What you need to do and Commits. Read the template's section rules and its Risk Tiers, with the project's always-high areas, before writing it. The result doc keeps the full record of every file, test and finding.
+**Completion Report.** The report is the code variant of `[sdlc-root]/templates/pr_description_template.md`: the same sections in the same order, with bold labels instead of headings and nothing in a dropdown (it's read in a terminal), What was built in place of What you're approving, What you need to do first and Commits last. It has no What happened: the result doc tells that. About 650 words, not counting What you need to do and Commits. Read the template's section rules and its Risk Tiers, with the project's always-high areas, before writing it. The result doc keeps the full record of every file, test and finding.
 
 ```
 # [deliverable ID] done: [what was built, in plain words]
@@ -497,9 +497,6 @@ Lite execution commits once (step 4), plus once per production gate, and moves t
 
 **What changes for users**
 - **[title]** ([major | minor]): [what changes, in the user's terms, and why] — or: Nothing visible.
-
-**Under the hood**
-- **[title]** ([major | minor]): [what changes that no user sees but a reviewer should know, and why]
 
 **What was built**
 1. **[the behavior now in the code]** [the alternative it rejects, only where one was weighed]
@@ -530,6 +527,9 @@ Lite execution commits once (step 4), plus once per production gate, and moves t
 - Verified: `[command]`: [the result, with counts]
 - Verified: [a UI check and what it showed]
 
+**Under the hood**
+- **[title]** ([major | minor]): [what changes that no user sees but a reviewer should know, and why]
+
 **How it works**
 [The approach and how the pieces fit, in a short paragraph.]
 Where it fits: `[module]` (changed) → `[module]` (new) → `[module]`
@@ -549,7 +549,7 @@ Where it fits: `[module]` (changed) → `[module]` (new) → `[module]`
 - **A skipped phase** goes under Deviations, with its reason.
 - **Evidence, not claims.** How it was verified shows this session's commands and results. Scope integrity comes from the POST-GATE file-deviation log and `git diff --stat` of the work over test and CI paths: a deleted, skipped or loosened test or check is an exception, with its reason.
 - **Commits:** one line per commit made during execution.
-- **A pull request** carrying the work uses these sections in the template's PR form (headings, What you're approving, the agent record collapsed, no What you need to do or Commits), and passes the template's fresh-reader check before it opens.
+- **A pull request** carrying the work uses these sections in the template's PR form (headings, What you're approving, the how and the agent record in dropdowns, no What you need to do or Commits), and passes the template's fresh-reader check before it opens.
 - **Headless run with a caller schema:** the sections fill the schema's PR-description fields instead of being printed.
 <!-- MIRROR-END: writing-for-cd.md#completion-report -->
 

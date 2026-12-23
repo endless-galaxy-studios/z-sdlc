@@ -31,6 +31,7 @@ import sys
 
 # The factory App's bot user, from this repository's factory.json (beside this file).
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import implement_guard as guard  # noqa: E402
 import json_lines  # noqa: E402
 import settings as factory_settings  # noqa: E402
 
@@ -39,7 +40,13 @@ APP_USER_ID = APP["user_id"]
 MAX_PER_MERGE = 10
 OPEN, CLOSE = "<!-- factory-follow-ups v1 -->", "<!-- /factory-follow-ups -->"
 EXECUTE_MARKER = "<!-- factory-pr: v1 execute -->"
+# An item: its heading, then its box, what it is and why it wasn't done (implement_guard.later()).
+HEADING = re.compile(r"^### (F(?:[1-9]|10)): (.+)$")
+BOX = re.compile(r"^- \[([ xX])\]")
+# An item as one checklist line, in PRs opened before 2026-12-23.
 ITEM = re.compile(r"^- \[([ xX])\] \*\*(F(?:[1-9]|10)): (.+?)\*\*: (.*)$")
+# Such a line's text: what it is, then why it wasn't done in the PR.
+NOT_NOW = re.compile(r"^(.*\S)\s+_Not now: (.+)_$")
 PROVENANCE = re.compile(r"<!-- factory-follow-up: (\{[^<>]*\}) -->")
 HEAD = re.compile(r"^factory/(\d+)-impl$")
 UNESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
@@ -52,20 +59,46 @@ class Stop(Exception):
     """Nothing to file, for a reason worth reporting (not a failure)."""
 
 
+def plain_title(text):
+    return " ".join(UNESCAPE.sub(r"\1", text).split())[:120]
+
+
 def parse(body):
-    """The checklist items between the markers: [{id, checked, title, text}], in order. `title` is plain
-    text for the issue title; `text` stays the guard's neutralized markdown for the issue body."""
+    """The items between the markers: [{id, checked, title, text, why}], in order. `title` is plain text for the issue
+    title; `text` and `why` (why it wasn't done, or '') stay the guard's neutralized markdown for the issue body. An item
+    whose box CD deleted isn't checked: only a tick files one."""
     if OPEN not in body or CLOSE not in body:
         return []
-    block = body[body.index(OPEN) + len(OPEN):body.index(CLOSE)]
-    items, seen = [], set()
+    block = body[body.index(OPEN) + len(OPEN):body.index(CLOSE)].replace("\r", "")
+    items, seen, item = [], set(), None
     for line in block.split("\n"):
-        m = ITEM.match(line.strip())
-        if not m or m.group(2) in seen:
+        head, old = HEADING.match(line.strip()), ITEM.match(line.strip())
+        if head:
+            item = None
+            if head.group(1) not in seen:
+                item = {"id": head.group(1), "checked": False, "title": plain_title(head.group(2)), "text": "", "why": ""}
+        elif old:
+            item = None
+            if old.group(2) not in seen:
+                split = NOT_NOW.match(old.group(4))
+                item = {"id": old.group(2), "checked": old.group(1) != " ", "title": plain_title(old.group(3)),
+                        "text": split.group(1) if split else old.group(4), "why": split.group(2) if split else ""}
+        elif line.strip() == guard.DIVIDER:
+            continue  # it comes before the next item, and is no part of this one
+        elif item and BOX.match(line) and guard.FILE_IT in line:
+            item["checked"] = BOX.match(line).group(1) != " "
             continue
-        seen.add(m.group(2))
-        title = " ".join(UNESCAPE.sub(r"\1", m.group(3)).split())[:120]
-        items.append({"id": m.group(2), "checked": m.group(1) != " ", "title": title, "text": m.group(4)})
+        elif item and line.startswith(guard.NOT_NOW):
+            item["why"] = line[len(guard.NOT_NOW):].strip()
+            continue
+        elif item:
+            item["text"] += "\n" + line
+            continue
+        if item and item["id"] not in seen:
+            seen.add(item["id"])
+            items.append(item)
+    for item in items:
+        item["text"] = item["text"].strip()
     return items
 
 
@@ -101,7 +134,7 @@ def plan_filing(items, pr, existing):
     for item in items:
         if not item["checked"]:
             skipped.append((item, "unchecked"))
-        elif UNSAFE.search(item["title"] + " " + item["text"]):
+        elif UNSAFE.search(" ".join((item["title"], item["text"], item.get("why", "")))):
             skipped.append((item, "refused: a marker or credential-like string"))
         elif (pr, item["id"]) in existing:
             keep.append((item, existing[(pr, item["id"])]))
@@ -112,14 +145,21 @@ def plan_filing(items, pr, existing):
     return keep, create, overflow, skipped
 
 
-def issue_body(item, pr, source):
+def issue_body(item, pr, source, merged=""):
+    """The filed issue, in two parts (process/writing-for-cd.md § GitHub Bodies): what it is and what CD does next, then
+    where it came from. `merged` is the date CD merged the PR."""
     # What a re-run matches on: the PR and the item. The source issue is in the text; a follow-up's own are never
     # filed, which the marker's presence says.
     marker = json.dumps({"pr": pr, "item": item["id"]}, separators=(",", ":"))
-    return (f"{item['text']}\n\n"
-            f"Follow-up {item['id']} from PR #{pr} (issue #{source}), proposed by the factory when the plan was "
-            f"executed and kept by CD at merge. It is triaged, then held: add `factory:go` to start the next stage.\n\n"
-            f"<!-- factory-follow-up: {marker} -->\n")
+    on = f" on {merged}" if merged else ""
+    record = [("What happened", [f"The factory proposed this as follow-up {item['id']} while it executed the plan for "
+                                 f"#{source}, in PR #{pr}. You kept it when you merged that PR{on}, so it was filed."])]
+    if item.get("why"):
+        record.append(("Why it wasn't done then", [item["why"]]))
+    return "\n".join(["## What's going on", "", item["text"], "",
+                      "## What you need to do", "",
+                      "Nothing yet. The factory triages this, then holds it: add `factory:go` to start the next stage.",
+                      *guard.details(record), "", f"<!-- factory-follow-up: {marker} -->"]) + "\n"
 
 
 def gh(token, *args, data=None):
@@ -167,7 +207,7 @@ def main():
            data=text + f"\n\n<sub>factory follow-ups · [run]({run_url})</sub>\n")
 
     def listed(entries):
-        return "\n".join(f"- **{i['id']}: {i['title']}**: {i['text']}" for i in entries)
+        return "\n\n".join(f"### {i['id']}: {guard.literal(i['title'])}\n\n{i['text']}" for i in entries)
 
     if provenance(api(read, f"repos/{repo}/issues/{source}")):
         comment(f"**Follow-ups from PR #{pr} were not filed:** this issue is itself a follow-up, and the factory "
@@ -188,7 +228,7 @@ def main():
     for item in create:
         try:
             url = gh(write, "issue", "create", "-R", repo, "--title", item["title"], "--label", "factory:follow-up",
-                     "--body-file", "-", data=issue_body(item, pr, source)).strip()
+                     "--body-file", "-", data=issue_body(item, pr, source, (pull["merged_at"] or "")[:10])).strip()
             filed.append((item, int(url.rstrip("/").rsplit("/", 1)[1])))
         except (RuntimeError, ValueError, IndexError) as e:
             failed.append((item, f"filing failed: {e}"))

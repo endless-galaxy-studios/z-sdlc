@@ -58,7 +58,9 @@ TRIAGE_MARKER = re.compile(r"\A(?:<!-- [^\n]* -->\n)*<!-- factory-triage: (\{[^<
 REVISE_MARKER = re.compile(r"\A<!-- factory-revise: ([0-9]{1,3}) -->")
 IMPROVE_MARKER = re.compile(r"\A<!-- factory-improve: (\{[^<>\n]*\}) -->")
 # A revision past its PR's limit still runs (CD, 2026-12-13), and its comment says so: "Revision 4, past the usual 3".
-REVISE_PAST_LIMIT = re.compile(r"^\*\*Revision [0-9]{1,3}, past the usual [0-9]{1,3}:\*\*", re.M)
+# Its title is a heading; before 2026-12-23 it was a bold lead.
+REVISE_PAST_LIMIT = re.compile(r"^(?:## Revision [0-9]{1,3}, past the usual [0-9]{1,3}$"
+                               r"|\*\*Revision [0-9]{1,3}, past the usual [0-9]{1,3}:\*\*)", re.M)
 REVISE_ANSWER = re.compile(r"^[0-9]{1,2}\. \*\*.*?\*\*: (Done|Declined|Needs your call)\. ?(.*)$", re.M)
 FOLLOW_UPS = re.compile(r"\A\*\*Follow-ups from PR #([0-9]+):\*\*")
 FILED = re.compile(r"^- #[0-9]+ \(F[0-9]{1,2}\): filed", re.M)

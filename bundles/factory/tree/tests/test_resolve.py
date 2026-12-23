@@ -190,7 +190,8 @@ class Resolve(Fixture):
         self.assertEqual(markers.find(comment, "resolve"),
                          {"v": 1, "head": self.base, "merged": self.merged, "status": "resolved"})
         self.assertFalse(comment.startswith("<!-- factory-revise:"))
-        self.assertIn(f"**Merged `main` at `{self.merged[:7]}` into this PR:** resolved conflicts in `api/a.py`.", comment)
+        self.assertIn(f"\n\n## Merged `main` into this PR\n\nMerged at `{self.merged[:7]}`, with conflicts resolved in "
+                      "`api/a.py`. ", comment)
         self.assertIn("- `api/a.py`: The PR\\'s new check and main\\'s renamed helper\\.", lines)
         # What the resolution chose: the remerge diff, against git's own conflicted merge.
         self.assertIn("```diff", comment)

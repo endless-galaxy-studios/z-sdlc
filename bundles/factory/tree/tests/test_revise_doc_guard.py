@@ -3,10 +3,12 @@ every request, and renders the revision comment and publishes the revised Approv
 uses test_implement_guard's operations catalog, not the project's."""
 
 import contextlib
+import datetime
 import io
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -142,13 +144,29 @@ class ReviseDocGuard(Fixture):
         for name in ("comment.md", "pr-body.md"):
             self.assertNotIn("Optional services missing", (o / name).read_text(), name)
 
+    def test_the_description_s_story_goes_on(self):
+        self.revise()
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        now = root / "now.md"
+        now.write_text(f"## The problem\nx\n\n<details><summary>{rdg.g.DETAILS}</summary>\n\n### What happened\n\n"
+                       "- **2026\\-12\\-14:** CD asked for it\\.\n\n### How it works\n\nOne parser.\n\n</details>\n")
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat().replace("-", "\\-")
+        own = f"- **{today}:** Revision 2 of 5\\: Narrowed the scope to the market views\\, as asked\\.\n"
+        again = root / "again.md"
+        again.write_text("### What happened\n\n" + own)
+        for path, before in ((now, "- **2026\\-12\\-14:** CD asked for it\\.\n"), (again, ""), (root / "none.md", ""), ("", "")):
+            out, o = self.run_guard(result(), PR_BODY=str(path))
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn("### What happened\n\n" + before + own + "\n", (o / "pr-body.md").read_text(), str(path))
+
     def test_accepts_and_renders(self):
         self.revise()
         out, o = self.run_guard(result())
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         comment = (o / "comment.md").read_text()
         self.assertTrue(comment.startswith("<!-- factory-revise: 2 -->"))
-        self.assertIn("**Revision 2 of 5:**", comment)
+        self.assertIn("\n\n## Revision 2 of 5\n\n", comment)
         self.assertIn("Needs your call", comment)
         body = (o / "pr-body.md").read_text()
         self.assertTrue(body.startswith("<!-- factory-pr: v1 plan -->"))
@@ -227,7 +245,7 @@ class ReviseDocGuard(Fixture):
         out, o = self.run_guard(result(), revision="6")
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         comment = (o / "comment.md").read_text()
-        self.assertIn("**Revision 6, past the usual 5:**", comment)
+        self.assertIn("\n\n## Revision 6, past the usual 5\n\n", comment)
         self.assertIn("(past the revision limit: it still runs, and the PR is marked factory:escalated)", comment)
 
     def test_a_project_without_a_production_tier_revises_plans(self):
@@ -335,8 +353,8 @@ class Resolve(Fixture):
         self.assertEqual(markers.find(comment, "resolve"), {"v": 1, "head": self.base, "merged": self.merged,
                                                             "status": "resolved"})
         self.assertNotIn("factory-revise:", comment)
-        self.assertIn("**Merged `main` at `" + self.merged[:7] + "` into this PR:** resolved conflicts in "
-                      "`docs/_index.md`.", comment)
+        self.assertIn("\n\n## Merged `main` into this PR\n\nMerged at `" + self.merged[:7] + "`, with conflicts resolved in "
+                      "`docs/_index.md`. ", comment)
         # The PR's files count from the commit merged in: never main's code.
         body = (o / "pr-body.md").read_text()
         self.assertNotIn("api/new.py", body)

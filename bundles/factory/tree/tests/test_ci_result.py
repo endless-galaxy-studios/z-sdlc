@@ -395,7 +395,7 @@ class Guard(unittest.TestCase):
         body = guard.revise_comment(self.RESULT, 0, 0, "https://run", ["a.py"], head="c" * 40, ci=fix)
         self.assertTrue(body.startswith(markers.marker("ci", {"v": 1, "head": HEAD, "action": "fixed", "run": 77})))
         self.assertNotIn("factory-revise:", body)
-        self.assertIn("**CI fix:** Fixed the failing test", body)
+        self.assertIn("\n\n## CI fix\n\nFixed the failing test", body)
         self.assertIn("a CI fix: request changes for a revision of your own</sub>", body)
         self.assertIn("### What CI failed", body)
 

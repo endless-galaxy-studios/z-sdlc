@@ -263,9 +263,17 @@ DELIVERABLE = re.compile(r"^D\d+[a-z]?$")
 # The PR brief. Its caps per field live in the stage's schema, which the CLI enforces at generation; the total
 # is measured against the template's target, and refused only far past it.
 REVISE_ACTIONS = {"done": "Done", "declined": "Declined", "needs-your-call": "Needs your call"}
-WORD_TARGET = {"plan": 450, "spec": 450, "split": 450, "implement": 650, "execute": 650}
+# Words above the dropdowns: what CD reads to approve (process/writing-for-cd.md § GitHub Bodies). The dropdown has no
+# target: it's the record, complete rather than short.
+WORD_TARGET = {"plan": 350, "spec": 350, "split": 450, "implement": 450, "execute": 450}
+# A code brief's fields that go in the dropdown: how it was done, not what CD approves.
+RECORD_FIELDS = {"what_happened", "under_the_hood", "how_it_works", "where_it_fits", "files", "concepts"}
+# A committed Approval Brief's sections that do. Any other section, one this list doesn't know included, stays on top.
+RECORD_SECTIONS = ("How it works", "Learn the change", "Under the hood")
+DETAILS = "Details: what happened, why, how and when"
+WHAT_HAPPENED = "What happened"
 # A code brief's fields that aren't prose (enum values, paths and module names): the word budget skips them.
-NOT_PROSE = {"tier", "weight", "state", "change", "path", "module"}
+NOT_PROSE = {"tier", "weight", "state", "change", "path", "module", "when"}
 # How it was verified, gaps first: each state, its label on an item, and its words in the count.
 VERIFICATION = (("failed", "Failed", "failed"), ("needs-a-look", "Needs a look", "needs a look"),
                 ("not-tested", "Not tested", "not tested"), ("verified", "Verified", "verified"))
@@ -397,7 +405,11 @@ def prose(value):
 
 
 def brief_words(brief):
-    return sum(len(s.split()) for s in prose(brief))
+    """The words of a code brief CD reads above the dropdown: every field but the record's, and of the checks only the
+    gaps, since the ones that passed are counted there and listed below."""
+    top = {k: v for k, v in brief.items() if k not in RECORD_FIELDS}
+    top["verification"] = [v for v in brief["verification"] if v["state"] != "verified"]
+    return sum(len(s.split()) for s in prose(top))
 
 
 def check_verification(items, where):
@@ -455,7 +467,7 @@ def check_brief(brief, stage):
             raise Refused(f"brief.files has a path this check won't render: {f['path'][:80]!r}")
     words, limit = brief_words(brief), WORD_TARGET[stage] * WORD_LIMIT_FACTOR
     if words > limit:
-        raise Refused(f"the PR brief is {words} words (target {WORD_TARGET[stage]}, limit {limit})")
+        raise Refused(f"the PR brief is {words} words above its dropdown (target {WORD_TARGET[stage]}, limit {limit})")
 
 
 def check_revise_result(result, plan="", next_gate=""):
@@ -588,7 +600,7 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
         lead_markers.append(markers.marker("resolve", {"v": 1, "head": resolution["pr_head"],
                                                        "merged": resolution["merged"], "status": "resolved"}))
     title = "CI fix" if ci else revision_count(revision, limit)
-    lines = lead_markers + ["", f"**{title}:** {literal(result['summary'])}", ""]
+    lines = lead_markers + ["", f"## {title}", "", literal(result["summary"]), ""]
     if notes:
         lines += [notes, ""]
     if result["status"] == "escalated":
@@ -633,23 +645,22 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
         lines += ["", "### How it was verified", ""] + verification_lines(result["verification"])
     elif re.fullmatch(r"[0-9a-f]{40}", head):
         lines += ["", "### How it was verified", "", "No checks recorded for this revision."]
-    if evidence:
-        lines += ["", "### Browser evidence", ""] + list(evidence)
+    lines += evidence_parts(evidence)[0]
     serious = [f for f in result["findings"] if f["severity"] in ("critical", "major")]
     minor = [f for f in result["findings"] if f["severity"] == "minor"]
     if serious:
         lines += ["", "### Open findings", ""]
         lines += [f"- **{f['severity'].capitalize()}** at {literal(f['location'])}: {literal(f['summary'])}" for f in serious]
     if result["follow_ups"]:
-        lines += ["", "### For later (file by hand if you want them)", ""]
-        lines += [f"- **{literal(f['title'])}**: {literal(f['summary'])}" for f in result["follow_ups"]]
+        lines += ["", "### For later (file by hand if you want them)", ""] + later(result["follow_ups"], "####")
+    lines += details([("What was checked", checked(result["verification"])), ("Browser evidence", evidence_parts(evidence)[1])])
     orch = result["orchestrator"]
     record = [f"- **Review rounds:** {orch['review_rounds']}; agents: {literal(', '.join(orch['agents'])) or 'none'}",
               f"- **Models and cost:** {run_stats(stats) or 'not recorded'}",
               f"- **Files changed in this revision:** {len(paths)}"] + [f"  - {path_text(p)}" for p in paths[:20]]
     listed = len(record)
     if minor:
-        record += ["", "**Open minor findings**", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
+        record += ["", "### Open minor findings", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
     tail = ["", "</details>"] + ([""] + list(knowledge) if knowledge else []) + [
         "", (f"<sub>factory revise · [run]({run_url}) · a CI fix: request changes for a revision of your own</sub>"
              if ci else f"<sub>factory revise · [run]({run_url}) · request changes again for another revision"
@@ -706,14 +717,13 @@ def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_b
     kept = {k["path"]: k["kept"] for k in result.get("resolve") or []}
     files = ", ".join(path_text(p) for p in conflicted)
     lines = [record] + ([stopped] if stopped else [])
-    lines += ["", f"**Merged `{default_branch}` at `{merged[:7]}` into this PR:** resolved conflicts in {files}. "
-             f"{literal(result['summary'])}", ""] + ([notes, ""] if notes else []) + ["### What each resolution kept", ""]
+    lines += ["", f"## Merged `{default_branch}` into this PR", "", f"Merged at `{merged[:7]}`, with conflicts resolved in "
+              f"{files}. {literal(result['summary'])}", ""] + ([notes, ""] if notes else []) \
+        + ["### What each resolution kept", ""]
     lines += [f"- {path_text(p)}: {literal(kept[p]) if p in kept else 'no note from the agent'}" for p in conflicted]
     lines += [""] + remerge_lines(merge, conflicted, run_url)
-    fixes = git("rev-list", "--reverse", "--no-merges", f"{merge}..refs/factory/head").split()
-    if fixes:
-        lines += ["", "### Commits after the merge", ""]
-        lines += [f"- `{sha[:12]}` {literal(git('log', '-1', '--format=%s', sha).strip())}" for sha in fixes]
+    fixes = [f"- `{sha[:12]}` {literal(git('log', '-1', '--format=%s', sha).strip())}"
+             for sha in git("rev-list", "--reverse", "--no-merges", f"{merge}..refs/factory/head").split()]
     if focus_error:
         lines += ["", "### Where to look", ""] + focus_off(focus_error)
     elif flags:
@@ -721,19 +731,19 @@ def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_b
                   "(found by the factory, not the agent):", ""] + focus_bullets(flags)
     if result["verification"]:
         lines += ["", "### How it was verified", ""] + verification_lines(result["verification"])
-    if evidence:
-        lines += ["", "### Browser evidence", ""] + list(evidence)
+    lines += evidence_parts(evidence)[0]
     # Work the resolution's review found outside this PR, as a revision's comment lists it.
     if result["follow_ups"]:
-        lines += ["", "### For later (file by hand if you want them)", ""]
-        lines += [f"- **{literal(f['title'])}**: {literal(f['summary'])}" for f in result["follow_ups"]]
+        lines += ["", "### For later (file by hand if you want them)", ""] + later(result["follow_ups"], "####")
+    lines += details([("Commits after the merge", fixes), ("What was checked", checked(result["verification"])),
+                      ("Browser evidence", evidence_parts(evidence)[1])])
     minor = [f for f in result["findings"] if f["severity"] == "minor"]
     orch = result["orchestrator"]
     record_lines = [f"- **Review rounds:** {orch['review_rounds']}; agents: {literal(', '.join(orch['agents'])) or 'none'}",
                     f"- **Models and cost:** {run_stats(stats) or 'not recorded'}",
                     f"- **Files the resolution changed:** {len(paths)}"] + [f"  - {path_text(p)}" for p in paths[:20]]
     if minor:
-        record_lines += ["", "**Open minor findings**", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}"
+        record_lines += ["", "### Open minor findings", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}"
                                                                for f in minor]
     lines += ["", "<details><summary>Agent record</summary>", ""] + record_lines + ["", "</details>"]
     lines += ([""] + list(knowledge) if knowledge else [])
@@ -888,6 +898,27 @@ def approval_brief(text):
             line = line[1:]
         out.append(line)
     return "\n".join(out)
+
+
+def two_parts(document):
+    """A published Approval Brief as (what CD approves from, [(heading, lines)] for the dropdown): the brief is one text
+    in its document, since CD also reads it in a terminal, and its how (RECORD_SECTIONS) goes below the rest here. A
+    section moves only by its name, so one this doesn't know stays where CD sees it."""
+    top, record, into, fenced = [], [], None, False
+    for line in document.split("\n"):
+        if FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and line.startswith("## "):
+            name = line[3:].strip()
+            into = None
+            if name.startswith(RECORD_SECTIONS):
+                into = []
+                record.append((name, into))
+                continue
+        elif not fenced and into is not None and re.match(r"#{3,5} ", line):
+            line = "#" + line
+        (top if into is None else into).append(line)
+    return "\n".join(top).strip("\n"), [(name, "\n".join(lines).strip("\n").split("\n")) for name, lines in record]
 
 
 def split_record(text):
@@ -1519,24 +1550,69 @@ def bullets(items, prefix="- "):
     return [prefix + literal(x) for x in items if x.strip()]
 
 
+def details(sections):
+    """The record under a post, in one dropdown: each section that has lines, under its own `###` heading. [] when none
+    has any (process/writing-for-cd.md § GitHub Bodies)."""
+    out = []
+    for heading, lines in sections:
+        if lines:
+            out += [f"### {heading}", ""] + list(lines) + [""]
+    return ["", f"<details><summary>{DETAILS}</summary>", ""] + out + ["</details>"] if out else []
+
+
+def story(items):
+    """What happened, in order, each with its date (a brief's what_happened: {when, what})."""
+    return [f"- **{literal(i['when'])}:** {literal(i['what'])}" if i["when"].strip() else f"- {literal(i['what'])}"
+            for i in items or () if i["what"].strip()]
+
+
+def told_before(body):
+    """The What happened lines a PR's description already holds, as the factory rendered them: a document revision
+    publishes the description again, and the story goes on from there (revise_doc_guard.py). Markers, mentions and refs
+    are neutralized again, since anyone who can edit the PR can edit them."""
+    lines, inside = [], False
+    for line in (body or "").replace("\r", "").split("\n"):
+        if line == f"### {WHAT_HAPPENED}":
+            inside = True
+        elif inside and (line.startswith("#") or line == "</details>"):
+            break
+        elif inside and line.startswith("- ") and not TOKEN.search(line):
+            lines.append(INVISIBLE.sub("", escape(line)))
+    return lines
+
+
 def cards(items):
     """A code brief's cards (user_changes, under_the_hood), one line each: title, weight, what, then why."""
     return [f"- **{literal(c['title'])}** ({literal(c['weight'])}): {literal(c['what'])}"
             + (f" {literal(c['why'])}" if c["why"].strip() else "") for c in items]
 
 
-def verification_lines(items):
-    """How it was verified. A code stage's items ({what, state, note}) open with the count, then list the gaps first:
-    failed, then needs a look, then not tested, then verified. A doc revision's are strings (revise-doc.schema.json), listed as
-    they come."""
+def check_line(v, label=""):
+    return "- " + (f"**{label}:** " if label else "") + literal(v["what"]) \
+        + (f": {literal(v['note'])}" if v["note"].strip() else "")
+
+
+def verification_gaps(items):
+    """The checks CD has to know about before approving: failed, then needs a look, then not tested."""
+    return [check_line(v, label) for state, label, _ in VERIFICATION if state != "verified"
+            for v in items if v["state"] == state]
+
+
+def verification_lines(items, covers=""):
+    """How it was verified, as CD reads it to approve: a code stage's items ({what, state, note}) counted by state, what
+    the passing ones cover (`covers`), then the gaps. The checks that passed are listed in the dropdown (checked()). A
+    doc revision's items are strings (revise-doc.schema.json) with no state to tell a gap by, so all are listed here."""
     if all(isinstance(v, str) for v in items):
         return bullets(items)
     counts = [(sum(1 for v in items if v["state"] == state), words) for state, _, words in VERIFICATION]
-    lines = [", ".join(f"{n} {words}" for n, words in counts[-1:] + counts[:-1] if n) + ".", ""]
-    for state, label, _ in VERIFICATION:
-        lines += [f"- **{label}:** {literal(v['what'])}" + (f": {literal(v['note'])}" if v["note"].strip() else "")
-                  for v in items if v["state"] == state]
-    return lines
+    count = ", ".join(f"{n} {words}" for n, words in counts[-1:] + counts[:-1] if n) + "."
+    gaps = verification_gaps(items)
+    return [f"{count} {literal(covers)}".rstrip()] + ([""] + gaps if gaps else [])
+
+
+def checked(items):
+    """The checks that passed, for the dropdown's What was checked."""
+    return [check_line(v) for v in items if not isinstance(v, str) and v["state"] == "verified"]
 
 
 def where_it_fits(items):
@@ -1992,7 +2068,7 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
         rec = evidence_record(text)
     except (Refused, TypeError, KeyError, AttributeError, ValueError, RecursionError) as e:
         why = e if isinstance(e, Refused) else "the evidence record isn't evidence.py's"
-        return [f"- Not shown: {why}. The run's artifacts still hold what was uploaded."]
+        return [f"{EVIDENCE_HIDDEN}{why}. The run's artifacts still hold what was uploaded."]
     if not rec["files"] and not rec["dropped"]:
         return []
     links, inside = [], rec.get("video_in_report", False)
@@ -2005,7 +2081,7 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
     lines = []
     if links:
         has = "the video, the screenshots" if inside else "the screenshots"
-        lines.append(f"- **From this run, kept 90 days:** {', '.join(links)}. The report has {has} and what each "
+        lines.append(f"{EVIDENCE_LINKS}{', '.join(links)}. The report has {has} and what each "
                      f"shows.")
         lines += chapter_lines(rec)
         m = RUN_URL.fullmatch(run_url)
@@ -2029,14 +2105,82 @@ def evidence_lines(text, ids, run_url, issue, archive=""):
     return lines + entries
 
 
-def code_sections(result, stage, paths, exists, flags, focus_error, evidence, user_changes, hygiene, open_findings,
+# A follow-up's lines around its heading: the divider before it, the box CD unticks, and why it wasn't done here.
+# follow_ups.py reads them back.
+DIVIDER = "---"
+FILE_IT = "File this as an issue"
+NOT_NOW = "**Why not now:**"
+
+
+def later(items, level, box=False, ids=False):
+    """Work for later, each item after a divider and under a small heading of its own so CD can tell them apart (CD,
+    2026-12-23): its box when ticking it files it, what it is, then why it wasn't done here."""
+    lines = []
+    for i, f in enumerate(items, 1):
+        # Blank lines around it: straight under a paragraph, a divider would make that paragraph a heading.
+        lines += [DIVIDER, "", f"{level} {f'F{i}: ' if ids else ''}{literal(f['title'])}", ""]
+        lines += [f"- [x] {FILE_IT}", ""] if box else []
+        lines += [literal(f["summary"]), ""]
+        lines += [f"{NOT_NOW} {literal(f['why_not_now'])}", ""] if f.get("why_not_now", "").strip() else []
+    return lines if box else lines[:-1]
+
+
+def left_to_do(result):
+    """What the run couldn't do itself (outbound), before The problem, as an Approval Brief has it. Never in a dropdown,
+    where CD would miss it; nor are the questions that didn't stop the run (open_questions())."""
+    todo = bullets(result.get("outbound") or [])
+    return ["## What you need to do", "", "The run couldn't do these itself:", ""] + todo + [""] if todo else []
+
+
+def open_questions(result):
+    """The run's questions that didn't stop it (deferred), after what CD approves."""
+    asked = bullets(result.get("deferred") or [])
+    return ["", "## Open questions", "", "None of these stopped the work:", ""] + asked if asked else []
+
+
+def after_section(top, heading, lines):
+    """A document's top with lines at the end of its section of that name, or at its own end when it has none."""
+    out, at, inside, fenced = top.split("\n"), None, False, False
+    for i, line in enumerate(out):
+        if FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and line.startswith("## "):
+            if inside:
+                at = i
+                break
+            inside = line[3:].strip() == heading
+    if at is None:
+        return "\n".join(out + lines)
+    while out[at - 1] == "":
+        at -= 1
+    return "\n".join(out[:at] + lines + out[at:])
+
+
+# The evidence line that belongs on top: its links, or why it isn't shown (evidence_lines()).
+EVIDENCE_LINKS = "- **From this run, kept 90 days:** "
+EVIDENCE_HIDDEN = "- Not shown: "
+
+
+def evidence_parts(evidence):
+    """The Browser evidence lines as (what goes on top, as a paragraph of its own; the rest, for the dropdown)."""
+    top, rest = [], []
+    for line in evidence:
+        if line.startswith(EVIDENCE_LINKS) and not top:
+            top = ["", "**Browser evidence,** from this run, kept 90 days: " + line[len(EVIDENCE_LINKS):]]
+        elif line.startswith(EVIDENCE_HIDDEN) and not top:
+            top = ["", "**Browser evidence** isn't shown: " + line[len(EVIDENCE_HIDDEN):]]
+        else:
+            rest.append(line)
+    return top, rest
+
+
+def code_sections(result, stage, paths, flags, focus_error, evidence, user_changes, hygiene, open_findings,
                   overlaps=()):
-    """A code PR's sections, rendered from the result's brief in the template's fixed order."""
+    """A code PR's sections above the dropdown, rendered from the result's brief in the template's fixed order: what CD
+    needs to approve it. How it was done is in code_record()."""
     brief, lines = result["brief"], []
     lines += ["## The problem", "", literal(brief["problem"])]
     lines += ["", f"## {user_changes}", ""] + (cards(brief["user_changes"]) or ["Nothing visible."])
-    if brief["under_the_hood"]:
-        lines += ["", "## Under the hood", ""] + cards(brief["under_the_hood"])
     lines += ["", "## What you're approving", ""]
     for i, d in enumerate(brief["decisions"], 1):
         # The renderer supplies "Rather than"; drop the agent's own copy of it.
@@ -2046,29 +2190,24 @@ def code_sections(result, stage, paths, exists, flags, focus_error, evidence, us
     if stage == "execute":
         lines += ["", "## Deviations from the approved plan", ""] + (bullets(brief["deviations"]) or ["None."])
     scope = brief["scope"]
+    lines += open_questions(result)
     lines += ["", "## Scope", ""]
     for key, label in (("tackled", "Tackled"), ("not_tackled", "Not tackled"), ("deferred", "Deferred")):
         if any(s.strip() for s in scope[key]):
             lines += [f"- **{label}:**"] + bullets(scope[key], "  - ")
     if result["add_ons"]:
         lines += ["", "## Add-ons beyond the plan" if stage == "execute" else "## Add-ons beyond the issue", ""]
-        for a in result["add_ons"]:
-            files = ", ".join(path_text(p) for p in a["paths"])
-            lines.append(f"- **{literal(a['what'])}**: {literal(a['why'])} Files: {files}. Verified: {literal(a['verified'])}")
+        lines += [f"- **{literal(a['what'])}**: {literal(a['why'])}" for a in result["add_ons"]]
     if result["follow_ups"]:
         if stage == "execute":
             lines += ["", "## Follow-ups", "", "Checked items become issues when you merge this PR; each is triaged, "
-                      "then held until you add `factory:go`. Uncheck any you don't want.", "", FOLLOW_UPS_OPEN]
-            box = "- [x] "
+                      "then held until you add `factory:go`. Uncheck any you don't want.", "", FOLLOW_UPS_OPEN, ""]
         else:
             lines += ["", "## Follow-ups to file by hand", "",
-                      "A direct fix files no follow-ups automatically; open an issue for any you want."]
-            box = "- "
+                      "A direct fix files no follow-ups automatically; open an issue for any you want.", ""]
         # Each item's ID is its place in the list: the filing keeps it, so CD's edits to the checklist and a
         # re-run file each item once (follow_ups.py).
-        for i, f in enumerate(result["follow_ups"], 1):
-            why = f" _Not now: {literal(f['why_not_now'])}_" if f["why_not_now"].strip() else ""
-            lines.append(f"{box}**F{i}: {literal(f['title'])}**: {literal(f['summary'])}{why}")
+        lines += later(result["follow_ups"], "###", box=stage == "execute", ids=True)
         if stage == "execute":
             lines.append(FOLLOW_UPS_CLOSE)
     lines += ["", "## Scope integrity", "", literal(brief["scope_integrity"])]
@@ -2091,29 +2230,43 @@ def code_sections(result, stage, paths, exists, flags, focus_error, evidence, us
     lines += list(overlaps)
     lines += bullets(brief["review_focus"])
     lines += hygiene + open_findings
-    lines += ["", "## How it was verified", ""] + verification_lines(brief["verification"])
-    if evidence:
-        lines += ["", "### Browser evidence", ""] + list(evidence)
-    lines += ["", "## How it works", "", literal(brief["how_it_works"])] + where_it_fits(brief["where_it_fits"])
-    lines += ["", "## Learn the change", "", "**Files, in reading order**", ""]
+    lines += ["", "## How it was verified", ""] + verification_lines(brief["verification"], brief.get("covers", ""))
+    return lines + evidence_parts(evidence)[0]
+
+
+def code_record(result, paths, exists, evidence):
+    """A code PR's dropdown: what happened, why, how and when, for a reviewer now and for CD coming back later."""
+    brief = result["brief"]
+    passed = checked(brief["verification"])
+    for a in result["add_ons"]:
+        files = ", ".join(path_text(p) for p in a["paths"])
+        passed.append(f"- **Add-on, {literal(a['what'])}** (files: {files}): {literal(a['verified'])}")
+    files = []
     for f in brief["files"]:
         path = f["path"]
         mark = "" if exists(path) else " (new)" if path in paths else " (not found in the repository)"
-        lines.append(f"- `{path}`{mark}: {literal(f['role'])}")
+        files.append(f"- `{path}`{mark}: {literal(f['role'])}")
+    learn = ["#### Files, in reading order", ""] + files
     concepts = [c for c in brief["concepts"] if c["term"].strip()]
     if concepts:
-        lines += ["", "**Concepts**", ""] + [f"- **{literal(c['term'])}**: {literal(c['meaning'])}" for c in concepts]
-    if result.get("outbound"):
-        lines += ["", "**Not done: needs a person**", ""] + bullets(result["outbound"])
-    return lines
+        learn += ["", "#### Concepts", ""] + [f"- **{literal(c['term'])}**: {literal(c['meaning'])}" for c in concepts]
+    return details([(WHAT_HAPPENED, story(brief.get("what_happened"))),
+                    ("What was checked", passed),
+                    ("Browser evidence", evidence_parts(evidence)[1]),
+                    ("Under the hood", cards(brief["under_the_hood"])),
+                    ("How it works", [literal(brief["how_it_works"])] + where_it_fits(brief["where_it_fits"])),
+                    ("Learn the change", learn)])
 
 
 def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists=None, present=None, plan_gates=None,
             flags=(), focus_error="", release=None, evidence=(), user_changes=USER_CHANGES_HEADING, revisable=None,
-            parts=None, document=None, moved=None, head="", overlaps=(), knowledge=(), notes=""):
-    """The PR description. A code PR's is rendered from the result's brief, in the template's fixed order; a document
-    PR's is the committed document's own (`document`, published_document(): a plan's or spec's Approval Brief, a split
-    record), with the factory's lines around it. `parts` is a split's, from its split record. `exists` says whether a
+            parts=None, document=None, moved=None, head="", overlaps=(), knowledge=(), notes="", told=None):
+    """The PR description, in two parts (process/writing-for-cd.md § GitHub Bodies): what CD needs to approve it, then a
+    dropdown with what happened, why, how and when. A code PR's is rendered from the result's brief, in the template's
+    fixed order; a document PR's is the committed document's own (`document`, published_document(): a plan's or spec's
+    Approval Brief, a split record), with the factory's lines around it and its how in the dropdown (two_parts()).
+    `told` is a document's What happened, rendered, when it isn't the result's own (a revision's: told_before()).
+    `parts` is a split's, from its split record. `exists` says whether a
     path is in the base checkout (the default branch), to mark a key file new or not found. `present` is the changed
     paths that still exist at the head (a moved file counts once, at its new path); defaults to `paths`.
     `flags` is focus_flags() over the whole PR; `focus_error` says why the rules didn't load. `user_changes`
@@ -2178,20 +2331,22 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
                   f"and merging that one deploys. The plan's Release section: {literal(release[1])}", ""]
 
     if not code:
-        lines.append(document)
+        top, how = (document, []) if stage == "split" else two_parts(document)
+        words = len(top.split())
+        top = after_section(top, "What you're approving", open_questions(result))
         if hygiene:
-            lines += [""] + hygiene
-        if result.get("outbound"):
-            lines += ["", "**Not done: needs a person**", ""] + bullets(result["outbound"])
-        lines += ["", f"Refs #{issue}"]
-        words = len(document.split())
+            top = after_section(top, "Review focus", hygiene if "## Review focus" in top.split("\n")
+                                else ["", "## Review focus", ""] + hygiene)
+        lines += left_to_do(result) + [top, "", f"Refs #{issue}"]
+        lines += details([(WHAT_HAPPENED, story(result.get("what_happened")) if told is None else list(told))] + how)
     else:
         # The walkthrough opens with the whole change in one paragraph, after the status lines.
         if result["brief"]["summary"].strip():
             lines += [literal(result["brief"]["summary"]), ""]
-        lines += code_sections(result, stage, paths, exists, flags, focus_error, evidence, user_changes, hygiene,
+        lines += left_to_do(result)
+        lines += code_sections(result, stage, paths, flags, focus_error, evidence, user_changes, hygiene,
                                open_findings, overlaps)
-        lines += ["", f"Fixes #{issue}"]
+        lines += ["", f"Fixes #{issue}"] + code_record(result, paths, exists, evidence)
         words = brief_words(result["brief"])
 
     orch = result.get("orchestrator") or {}
@@ -2208,17 +2363,15 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
     if (orch.get("facts") or "").strip():
         record.append(f"- **FACTS:** {literal(orch['facts'])}")
     record.append(f"- **Models and cost:** {run_stats(stats) or 'not recorded'}")
-    record.append(f"- **Length:** {words} words above this record (target {target})")
+    record.append(f"- **Length:** {words} words above the dropdowns (target {target})")
     record.append(f"- **Run:** [factory {stage}]({run_url}); files changed: {len(present)}")
     if moved:
         record.append(f"- **Moved onto a newer base:** the agent worked on `{moved[0][:12]}`; its commits were replayed "
                       f"onto `{moved[1][:12]}`, the default branch's tip, because a workflow changed there during the run")
     listed = len(record)
     if minor:
-        record += ["", "**Open minor findings**", ""]
+        record += ["", "### Open minor findings", ""]
         record += [f"- {literal(f['location'])}: {literal(f['summary'])}" for f in minor]
-    if result.get("deferred"):
-        record += ["", "**Deferred by the run**", ""] + bullets(result["deferred"])
     if revisable is None:
         revisable = stage != "split"
     # factory-revise-trigger revises a code, spec or plan PR (factory/<n>-impl, -spec, -plan), never a split's or a

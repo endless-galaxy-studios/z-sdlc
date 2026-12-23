@@ -44,7 +44,7 @@
       "maxLength": 72
     },
     "brief": {
-      "description": "The PR description, one field per section of ops/sdlc/templates/pr_description_template.md (code variant). Plain sentences, no markdown except backticks around a path or code name; about 650 words of prose in all. Empty fields when stopping without a PR",
+      "description": "The PR description, one field per section of ops/sdlc/templates/pr_description_template.md (code variant). Plain sentences, no markdown except backticks around a path or code name. The factory puts two kinds of field in two places. On top, about 450 words in all, what CD approves from, as a CTO who doesn't see the daily work: summary, problem, user_changes, decisions, deviations, scope, scope_integrity, risk, review_focus, covers and the checks that aren't verified. Say there what a thing is and why it matters, with enough detail to judge by, and leave out file, function and command names CD doesn't have to use. In a dropdown, with no word limit, the record of how: what_happened, the verified checks, under_the_hood, how_it_works, where_it_fits, files and concepts. A detail left off the top goes there. Empty fields when stopping without a PR",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -58,7 +58,9 @@
         "scope_integrity",
         "risk",
         "review_focus",
+        "covers",
         "verification",
+        "what_happened",
         "how_it_works",
         "where_it_fits",
         "files",
@@ -281,6 +283,11 @@
           },
           "maxItems": 4
         },
+        "covers": {
+          "description": "What the passing checks cover, in one plain sentence without command names: 'tests passed' says nothing unless a test covers this change. It follows the count of checks. Empty when none passed",
+          "type": "string",
+          "maxLength": 240
+        },
         "verification": {
           "description": "How it was verified, one item per check, from what ran in this run, never from memory: commands and their outcome, test counts, a browser check, and any check that could not run. For a bug fix, the new test or check failing before the fix and passing after, or why none could fail first",
           "type": "array",
@@ -314,6 +321,32 @@
                 "description": "verified: the outcome, with counts; failed: what failed and what it means for the change; needs-a-look: what was not measured and what CD should check; not-tested: why it could not run and what covers it instead. Required for every state but verified",
                 "type": "string",
                 "maxLength": 240
+              }
+            }
+          }
+        },
+        "what_happened": {
+          "description": "What happened, in order, each with its date: how this came up, what was decided on the way and by whom, what review changed, what failed and what was done about it. For the whole PR from its start, so an execution carried on later tells the earlier parts too, its gates included. Dates come from the issue's and PR's comments and git log, never from memory. The factory puts it in the PR's dropdown, for CD coming back later to read what happened, why and when: 2 to 8 entries, each worth reading on its own, no run or tool steps. Empty when stopping without a PR",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "when",
+              "what"
+            ],
+            "properties": {
+              "when": {
+                "description": "The date, as YYYY-MM-DD",
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              },
+              "what": {
+                "description": "What happened and why, in one or two plain sentences",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
               }
             }
           }
@@ -506,7 +539,7 @@
         "type": "string",
         "maxLength": 400
       },
-      "description": "Questions and follow-ups that did not block the run, one line each with its options. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md."
+      "description": "Questions for CD that did not stop the work, one line each with its options. The PR lists them on top, so nothing CD doesn't have to answer belongs here: a skipped check is a not-tested item in brief.verification. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md."
     },
     "outbound": {
       "description": "Skipped actions outside the working tree, for CD: one line each, what to do and where. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
@@ -597,7 +630,8 @@
           },
           "summary": {
             "type": "string",
-            "maxLength": 300
+            "maxLength": 300,
+            "description": "What is missing or wrong and why it matters, in one or two plain sentences: CD decides from it whether to keep the item, and it opens the issue filed from it. Name a file only where the next run would not find it"
           },
           "why_not_now": {
             "type": "string",

@@ -86,6 +86,7 @@ class Render(unittest.TestCase):
         self.assertIn("[review on PR 3](https://github.com/o/r/pull/3#review-1)", body)
         self.assertIn("1 proposal cited no signal the harvest produced, so it was dropped: Ghost.", body)
         self.assertIn("2 evidence ids the harvest didn't produce were removed", body)
+        self.assertIn("<details><summary>Details: what happened, why, how and when</summary>\n\n### What was dropped\n\n- 1", body)
         items = state(body)["items"]
         self.assertEqual([(i["n"], i["e"]) for i in items], [(1, ["review:1"])])
 
@@ -94,13 +95,17 @@ class Render(unittest.TestCase):
         props = [proposal(f"P{i}", evidence=[f"review:{i}"], severity="low") for i in range(1, 7)]
         props.append(proposal("Big", evidence=["review:7", "review:8"], severity="high", section="z-sdlc", route="z-sdlc"))
         _, body = ir.render(digest(sigs), result(*props), "https://run")
-        self.assertIn("**1. Big** · High · For z-sdlc · carry to z-sdlc", body)
-        top = body.split("### Top items")[1].split("### By section")[0]
+        self.assertIn("\n### 1. Big\n\nHigh · For z-sdlc · carry to z-sdlc\n\n- **Why:** ", body)
+        top = body.split("## Top items")[1].split("## By section")[0]
         self.assertEqual(top.count("- **Where:**"), 5)
-        sections = body.split("### By section")[1]
+        sections = body.split("## By section")[1]
         self.assertIn("- **6. P5** · Low", sections)
         self.assertIn("- **7. P6** · Low", sections)
-        self.assertIn("#### SDLC content\n\nNothing to action.", sections)
+        self.assertIn("\n### SDLC content\n\nNothing to action.", sections)
+        # What it comes to, then CD's part, before the items it's about.
+        self.assertEqual([line for line in body.split("\n") if line.startswith("## ")],
+                         ["## What you need to do", "## Top items", "## By section", "## The week in numbers"])
+        self.assertLess(body.index("The week in a line"), body.index("## What you need to do"))
         self.assertIn("- Items 2, 3, 4, 5 above.", sections)
         self.assertEqual(len(state(body)["items"]), 7)
 
@@ -108,7 +113,7 @@ class Render(unittest.TestCase):
         _, body = ir.render(digest([signal("review:1")]), result(summary="Quiet week."), "https://run")
         self.assertIn("**Nothing needs action this week.** Quiet week\\.", body)
         self.assertIn("Nothing to action in any section", body)
-        self.assertNotIn("Your call", body)
+        self.assertNotIn("What you need to do", body)
         self.assertEqual(state(body)["items"], [])
 
     def test_earlier_proposals_are_not_re_proposed(self):
@@ -124,11 +129,11 @@ class Render(unittest.TestCase):
         d["ledger"].append(entry(ir.fingerprint("sdlc-content", "a/b", "Same title"), title="Same title"))
         r["proposals"].append(same_title)
         _, body = ir.render(d, r, "https://run")
-        new = body.split("### Earlier proposals")[0]
-        self.assertIn("**1. Unknown fp**", new)
+        new = body.split("## Earlier proposals")[0]
+        self.assertIn("### 1. Unknown fp\n", new)
         self.assertNotIn("Reworded", body)
         self.assertNotIn("Again", body)
-        earlier = body.split("### Earlier proposals")[1]
+        earlier = body.split("## Earlier proposals")[1]
         self.assertIn("**2. Old aaa** (open since 2026-W40; report #60): seen again, 1 new signal", earlier)
         self.assertIn(". Same title** (open since 2026-W40; report #60): seen again, 1 new signal", earlier)
         self.assertIn(". Old bbb** (rejected (not worth it); report #60): seen again, 1 new signal", earlier)
@@ -143,7 +148,7 @@ class Render(unittest.TestCase):
         _, body = ir.render(digest([signal("review:1")], ledger), result(), "https://run")
         self.assertIn("3 more open items from earlier reports, not listed: #60, #61. Decide them there.", body)
         self.assertEqual(len(state(body)["items"]), ir.MAX_OPEN_LISTED)
-        self.assertIn("Your call", body)
+        self.assertIn("## What you need to do\n\nReply on this issue with `accept 1 3`", body)
 
     def test_duplicates_merge(self):
         r = result(proposal(evidence=["review:1"]), proposal(evidence=["review:2"]))
@@ -218,7 +223,7 @@ class RenamedFramework(unittest.TestCase):
         p = proposal("Old name", evidence=["review:1"], severity="high", section="cc-sdlc", route="cc-sdlc")
         ir.check(result(p))
         _, body = ir.render(digest(sigs), result(p), "https://run")
-        self.assertIn("**1. Old name** · High · For z-sdlc · carry to z-sdlc", body)
+        self.assertIn("### 1. Old name\n\nHigh · For z-sdlc · carry to z-sdlc\n", body)
         self.assertNotIn("cc-sdlc", body)
 
 

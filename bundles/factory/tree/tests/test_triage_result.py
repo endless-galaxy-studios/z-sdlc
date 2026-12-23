@@ -52,6 +52,37 @@ class StateTierPairing(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertNotIn(REFUSED, r.stdout)
 
+    def test_the_comment_is_the_decision_and_its_dropdown_the_evidence(self):
+        for state in RESULTS:
+            tier = next(t for s, t in sorted(PAIRS, key=str) if s == state)
+            result = {**RESULTS[state], "state": state, "tier": tier, "comment": "**Decided.** Because of this.",
+                      "evidence": "Estimate: validity high\n\n- `api/a.py` holds it <!-- factory-x --> @cd"}
+            issue = {"number": 7, "body": "", "user": {"id": 1}, "labels": []}
+            data = {"issue": issue, "repos/o/r/issues/7": issue, "repos/o/r/issues/7/comments": [], "repos/o/r/pulls": []}
+            for case in ("some", "empty", "none"):  # none: a run from before the field
+                with self.subTest(state=state, evidence=case):
+                    evidence = case == "some"
+                    r = result if evidence else {**result, "evidence": ""} if case == "empty" \
+                        else {k: v for k, v in result.items() if k != "evidence"}
+                    results, _, _ = Steps().run_steps(
+                        data, {"ISSUE_NUMBER": "7", "DEFAULT_BRANCH": "main", "GITHUB_RUN_ID": "5", "GITHUB_RUN_ATTEMPT": "1",
+                               "READ_TOKEN": "read"},
+                        (step("factory-triage.yml", "Apply label and comment"), {"RESULT": json.dumps(r)}),
+                        ({"run": "cat comment.md"}, {}))
+                    self.assertEqual(results[0].returncode, 0, results[0].stdout + results[0].stderr)
+                    body = results[1].stdout
+                    top, _, record = body.partition("<details><summary>Details: what triage found, and why</summary>")
+                    self.assertIn("**Decided.** Because of this.", top)
+                    self.assertNotIn("Estimate:", top)
+                    self.assertEqual("\n- `api/a.py` holds it &lt;!-- factory-x --> @\u200bcd\n" in record, evidence)
+                    self.assertEqual("### Planning advisor\n\nnone. The plan follows" in record, state == "ready-to-plan")
+                    self.assertNotIn("Planning advisor", top)
+                    self.assertEqual(body.count("<details>"), 1 if evidence or state == "ready-to-plan" else 0)
+                    self.assertEqual(body.count("</details>"), body.count("<details>"))
+                    self.assertNotIn("Discovery notes", body)
+                    if state == "needs-input":
+                        self.assertIn("### Questions", top)
+
     def test_a_null_tier_where_the_state_needs_one_is_refused(self):
         for state in ("ready-for-dispatch", "ready-to-plan"):
             with self.subTest(state=state):

@@ -602,6 +602,37 @@ changes, which an unattended run can't negotiate with CD:
 
 A project's `CLAUDE.md` can be stricter; it can't move either kind to direct.
 
+## What a post looks like
+
+CD reads the factory's issues, PRs and comments as a CTO reads reports from people whose daily work they don't see (CD,
+2026-12-22: "I don't mind the how. I just don't want it front and foremost"). So each has two parts, as
+`[sdlc-root]/process/writing-for-cd.md` § GitHub Bodies says for everything a session writes:
+
+- **On top, what CD needs to decide:** what's going on, why it matters, what CD approves, the risk, and what nobody checked.
+  A code PR's top is about 450 words, a plan's or spec's about 350; the PR's agent record says how many it has. A code
+  brief over twice that is refused, and only the top counts.
+- **In a dropdown, the record,** with no word limit: what happened (dated), what was checked, how it works, the files, the
+  evidence.
+- **Nothing CD must act on is in a dropdown.** What a run couldn't do itself (its `outbound`) is under What you need to do,
+  before The problem, as in an Approval Brief. The questions that didn't stop it (`deferred`) are under Open questions, after
+  What you're approving. Open critical and major findings are on top too, and every check that failed, needs a look or
+  wasn't run, and the links to the browser evidence, or why there are none.
+- **Sections are headings:** `##` on top of a PR or an issue, `###` in the dropdown. A revision's or a resolve's comment has
+  a `##` title and `###` sections.
+- **Each follow-up has a divider before it and a small heading of its own,** with its box under it on an executed plan's PR,
+  what it is, and why it wasn't done there (CD, 2026-12-23: "so they're more readable"). They stay on top in full, since CD picks which to file.
+  `follow_ups.py` also reads the one-line form of a PR opened before.
+- **The code lays it out, never an agent.** An agent returns fields; the writer job escapes them and builds the headings and
+  the dropdown (`implement_guard.py`'s `details()`). An Approval Brief is one text in its document, since CD also reads it in
+  a terminal: the writer moves its How it works and Learn the change into the dropdown by name, and a section it doesn't know
+  stays on top.
+- **What happened** comes from the stage that opens the PR (`what_happened`, dates from the issue and git log). A document
+  revision publishes the description again, so it keeps those lines and adds its own; a code revision's comment is dated by
+  itself, and the description stays as it was. An execution carried on to its end writes the whole PR's story.
+- **Strings a program reads keep their words:** the markers, `**Models and cost:**`, `**Escalated:**`, `**Stopped before
+  production gate`, `### What you asked for`, `### Questions`, `**Triage blocked:**`. Before renaming a heading or a label,
+  search for its readers; one that reads old posts too accepts both forms (`improve_harvest.py`).
+
 ## Where to look
 
 CD approves every merge, and a PR's Risk line and Review focus are the agent's own judgment. So a project
@@ -661,17 +692,19 @@ names the files CD should always look at, and the factory finds them in each cod
   paths, such as the code that computes money. Migrations never touch seeds: a project installed before
   this has no `review` block, and its PRs list nothing until it copies the seed's in.
 - **The PR's own words.** `review.user_changes_heading` names a code PR's description heading over what
-  changes for the people the product serves (a plan or spec PR publishes the document's committed Approval Brief, headings and all), "What changes for users" by default, for a project whose PR
+  changes for the people the product serves (a plan or spec PR publishes the document's committed Approval Brief, its headings and its how in the dropdown), "What changes for users" by default, for a project whose PR
   template uses its own word for them. It's one plain line of 2 to 60 letters, digits, single spaces and
   plain punctuation. The bundle's tests load it with the rules, so CI catches a bad one; a publish that
   can't read it uses the default.
 - **The walkthrough** (CD, 2026-12-07 and 2026-12-13: from the implement stage's result, for every code PR). A
   code PR's description opens with the brief's summary, one plain paragraph. What changes for users and Under
   the hood are cards, each with a title, a weight (major or minor), what changes and why. How it was verified
-  counts its items by state and lists the gaps first: failed (a check that ran and didn't pass), then needs a
-  look (something the plan or issue asked for that the run didn't measure), then not tested (a check that
-  couldn't run, with what covers it instead), then verified. How it works ends with Where it fits, the modules the change passes through in the order data
-  flows. A copy of the brief, for the app, ends the description (D1 rule 5). A revision never rewrites the
+  counts its items by state, says what the passing ones cover, and lists the gaps: failed (a check that ran and
+  didn't pass), then needs a look (something the plan or issue asked for that the run didn't measure), then not
+  tested (a check that couldn't run, with what covers it instead). The dropdown (§ What a post looks like) holds
+  What happened, What was checked (each check that passed), Browser evidence past its links, Under the hood, How it
+  works and Learn the change. How it works ends with Where it fits, the modules the change passes through in the
+  order data flows. A copy of the brief, for the app, ends the description (D1 rule 5). A revision never rewrites the
   description: its comment carries its own verification, counted and copied the same way. Video chapters wait
   for a spike that measures how far a caption's time is from its first frame.
 
@@ -824,10 +857,11 @@ branch but the default one isn't resolved.
    must be the default branch's own in the merge, so a PR's edit git carries into one (the default branch moved the
    file there) is refused too. The merge's paths, patch and objects are what the resolution
    made, never the default branch's (a fixture there with a credential-like string doesn't refuse a resolve).
-6. **What CD sees:** a comment on the PR, "Merged `main` at `abc1234` into this PR: resolved conflicts in …", what each
+6. **What CD sees:** a comment on the PR, "Merged `main` into this PR", with the commit and the files whose conflicts it resolved, what each
    resolution kept, the remerge diff in a dropdown (made by the writer, fenced, cut at 10,000 characters to a link),
-   the commits after the merge, Where to look over the resolution's own changes, the verification, the follow-ups its
-   review found outside this PR (for CD to file by hand, as a revision lists them), and the knowledge record, with
+   Where to look over the resolution's own changes, the verification, the follow-ups its
+   review found outside this PR (for CD to file by hand, as a revision lists them), a dropdown with the commits after the
+   merge and the checks that passed, and the knowledge record, with
    `<!-- factory-resolve: {…, "status":"resolved"} -->`. GitHub shows a merge against its first parent,
    which is every change on the default branch; the remerge diff shows only what the resolution decided.
 7. **A resolve that stops** (`escalated` or `failed`) pushes nothing, the PR stays conflicted, and its comment says
@@ -1987,6 +2021,11 @@ project's previous version with the release's.
   dependency, has triage asking CD about work the factory can now do. Check each path the policy names against
   `implement_guard.refused` (None is allowed), and keep only what it still refuses, along with anything CD wants to do
   by hand as CD's own rule rather than the guard's. It's a seed, so the migration lists this for CD.
+- **What posts look like** (§ What a post looks like): nothing to set. PRs, comments and issues written before the upgrade keep
+  the layout they have, and the factory reads both. A script of the project's own that finds a section of a factory post by its
+  heading reads the new ones: `### How it works` and the rest of the record are in a dropdown, and a revision's title is
+  `## Revision 1 of 3`. The word target for a code PR counts only what's on top (450, was 650 for everything). A run that
+  started before the merge still publishes, without the two new fields (`what_happened`, `covers`).
 - **The sessions App:** a project whose sessions work as the App (Enablement step 13) sets `sessions.login` in `factory.json`
   and renders → until then its factory ignores what a session writes, and each session is told to use CD's login for it.
   First CD gives the App the permissions `session_identity.py` lists and accepts them on its installation; then run

@@ -638,7 +638,7 @@ def told_in_words(pr):
         lines += guard.bullets(risk["items"]) + [f"- **Undo:** {guard.literal(risk['undo'])}", ""]
         if gaps:
             lines += ["## What wasn't verified", ""]
-            lines += [line for line in guard.verification_lines(gaps)[2:]] + [""]
+            lines += guard.verification_gaps(gaps) + [""]
         return guard.literal(told["summary"]), lines
     except (KeyError, TypeError, AttributeError, IndexError):
         return "", []

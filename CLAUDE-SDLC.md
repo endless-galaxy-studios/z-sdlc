@@ -173,12 +173,13 @@ When dispatching domain agents for phases that involve external library integrat
 
 ## Writing for CD
 
-Everything addressed to CD follows `[sdlc-root]/process/writing-for-cd.md`: status updates, questions, summaries, approval briefs, completion reports, PR descriptions, and what a headless run's caller posts for CD.
+Everything addressed to CD follows `[sdlc-root]/process/writing-for-cd.md`: status updates, questions, summaries, approval briefs, completion reports, issues, pull requests and comments on GitHub, and what a headless run's caller posts for CD.
 - **Lead with what CD needs** to decide, know or do. Background comes after, if at all.
 - **Plain language.** Define a term or leave it out. Internal labels (gate names, DECIDE, deliverable numbers) never carry a sentence on their own.
 - **Say each thing once.** Show evidence, not claims. Say where you're unsure. Don't invent.
 - **No stock phrasing:** inflated words, "serves as" for "is", filler. Name the mechanism, the fact or the number instead.
 - **Budgets:** a status update in 1–2 sentences, an end-of-turn summary in about 150 words, an improvement proposal in about 100, a discovery check-in in about 300, an approval brief in about 450 (a plan's in an interactive run, the post-planning report, in about 550), a completion report in about 650.
+- **On GitHub, the view from ten feet on top and the record in a dropdown.** Every issue, PR and comment starts with what's going on, why it matters and what CD is approving, in plain words, with no file names or commands unless CD has to use one. What happened, why, how and when goes in a `<details>` dropdown, complete. Sections are real headings (`## Risk`), never bold labels. Nothing CD must act on is in the dropdown.
 - **Status blocks are one line on the happy path.** The full block appears only when a check fails or CD must act.
 - **CD approves a spec or plan from its Approval Brief,** shown verbatim with the document's path.
 
@@ -343,5 +344,5 @@ Every commit must include **all** artifacts produced during the work — not jus
 
 ## Pull Request Description
 
-A pull request that asks CD to approve agent-written work is written for CD, not for the agent: for code, the PR is usually where CD starts reading. Follow `[sdlc-root]/templates/pr_description_template.md` for every such PR, whether a person or the factory opens it: plain language, a fixed section order, and about one screen above a collapsed agent record. Plan and spec PRs use the plan variant; code PRs use the code variant. Every PR tells CD the original problem, what changes for users, what CD is approving, what's in and out of scope, the risk, and how the change will be (or was) verified. It also teaches the change: how it works, which files to read and in what order, and the key concepts. The plan, spec and result documents don't change. They stay the agent's contract, and only the PR is written for CD.
+A pull request that asks CD to approve agent-written work is written for CD, not for the agent: for code, the PR is usually where CD starts reading. Follow `[sdlc-root]/templates/pr_description_template.md` for every such PR, whether a person or the factory opens it: plain language, a fixed section order under real headings, about one screen on top, and the rest in a dropdown. Plan and spec PRs use the plan variant; code PRs use the code variant. Every PR tells CD the original problem, what changes for users, what CD is approving, what's in and out of scope, the risk, and how the change will be (or was) verified. Its dropdown keeps the full story and teaches the change: what happened and when, what was checked, how it works, which files to read and in what order, and the key concepts. The plan, spec and result documents don't change. They stay the agent's contract, and only the PR is written for CD.
 

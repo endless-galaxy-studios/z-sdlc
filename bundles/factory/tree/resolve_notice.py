@@ -126,8 +126,7 @@ def body():
                   for f in serious]
     # Work the review found outside this PR, as the guard's comment lists it when the resolve pushes.
     if result.get("follow_ups"):
-        lines += ["", "### For later (file by hand if you want them)", ""]
-        lines += [f"- **{guard.literal(f['title'])}**: {guard.literal(f['summary'])}" for f in result["follow_ups"]]
+        lines += ["", "### For later (file by hand if you want them)", ""] + guard.later(result["follow_ups"], "####")
     if stopped:
         # A revision that merged first and stopped in its resolution: CD's requests are kept, and wait for the decision
         # (a finding that says so) or for its cause to go (a check that wouldn't pass).

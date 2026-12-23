@@ -408,7 +408,7 @@ jobs:
             echo "::error::triage reported it was blocked: $(jq -r '.comment' result.json | head -c 300)"; exit 1
           fi
           # Never post anything token-shaped.
-          .github/factory/report.sh check triage result.json '[.comment, .advisor_reason, .questions[]]'
+          .github/factory/report.sh check triage result.json '[.comment, .evidence, .advisor_reason, .questions[]]'
 
       # Issues only, scoped to this repository: comments and labels show as the factory App.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -475,7 +475,8 @@ jobs:
             # so its #refs stay).
             { echo "<!-- factory-stage: triage -->"; echo "<!-- factory-triage: $(jq -c '{state, tier, advisor}' result.json) -->"; } > head.txt
             q '.comment | unmark | unmention' > lead.md
-            python3 -I .github/factory/questions.py render triage result.json lead.md comment.md --head head.txt --run-url "$RUN_URL"
+            q '.evidence // "" | unmark | unmention' > evidence.md
+            python3 -I .github/factory/questions.py render triage result.json lead.md comment.md --head head.txt --notes evidence.md --run-url "$RUN_URL"
           else
             {
               # The marker block opens the comment; see README § Stage contract.
@@ -483,10 +484,6 @@ jobs:
               # Agent text can't add markers or mention anyone (report.jq; triage names related issues and PRs, so
               # its #refs stay).
               q '.comment | unmark | unmention'
-              if [ "$state" = ready-to-plan ]; then
-                printf '\n**Planning advisor:** %s. %s\n' "$advisor" "$(q '.advisor_reason | unmark | unmention')"
-                printf '_Add or remove `factory:advisor` before a plan run to override._\n'
-              fi
               if [ "$repro" = true ]; then
                 printf '\n**Reproduce first:** the code alone did not confirm this bug, so the factory reproduces it in a real browser before planning, and posts the failing spec here.\n'
               elif [ "$flagged" = true ] && [ -z "$open_pr" ]; then
@@ -506,6 +503,17 @@ jobs:
               elif [ "$held" = true ] && { [ "$state" = ready-for-dispatch ] || [ "$state" = ready-to-plan ]; }; then
                 printf '\n**Held for you:** this is a follow-up the factory filed%s. Add `factory:go` to start the next stage.\n' \
                   "${source_pr:+ from PR #$source_pr}"
+              fi
+              # What the decision rests on, for whoever goes back over it (process/writing-for-cd.md § GitHub Bodies).
+              evidence=$(q '.evidence // "" | unmark | unmention')
+              if [ -n "$evidence" ] || [ "$state" = ready-to-plan ]; then
+                printf '\n<details><summary>Details: what triage found, and why</summary>\n'
+                [ -z "$evidence" ] || printf '\n### What triage found\n\n%s\n' "$evidence"
+                if [ "$state" = ready-to-plan ]; then
+                  printf '\n### Planning advisor\n\n%s. %s\n' "$advisor" "$(q '.advisor_reason | unmark | unmention')"
+                  printf '\n_Add or remove `factory:advisor` before a plan run to override._\n'
+                fi
+                printf '\n</details>\n'
               fi
               printf '\n<sub>factory triage · [run](%s)</sub>\n' "$RUN_URL"
             } > comment.md

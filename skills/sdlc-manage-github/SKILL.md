@@ -133,8 +133,11 @@ Repo-level issue fields (state, labels, assignees, comments):
 ```bash
 gh issue edit <number> --repo <org>/<repo> --add-label "bug" --add-assignee <user>
 gh issue close <number> --repo <org>/<repo> --reason completed
-gh issue comment <number> --repo <org>/<repo> --body "..."
+gh issue comment <number> --repo <org>/<repo> --body-file <file>
 ```
+
+Write the comment per `[sdlc-root]/process/writing-for-cd.md` § GitHub Bodies: the answer first, and
+whatever is left past about six lines in a dropdown.
 
 Board-only fields (status/column, custom Projects v2 fields):
 
@@ -154,8 +157,12 @@ are visible to every collaborator watching the repo or board.
 ### 5. Create a new issue
 
 ```bash
-gh issue create --repo <org>/<repo> --title "..." --body "..." --label "..."
+gh issue create --repo <org>/<repo> --title "..." --body-file <file> --label "..."
 ```
+
+Write the body per `[sdlc-root]/process/writing-for-cd.md` § GitHub Bodies: what's going on, why it
+matters and what you'd propose on top, under real headings, and the evidence and history in a
+dropdown. Write it to a file first: in a quoted `--body`, the shell runs anything in backticks.
 
 Confirm the target repo with the user first if it wasn't explicitly named.
 

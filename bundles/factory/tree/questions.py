@@ -65,7 +65,9 @@ REPLY = {"triage": ("to restart triage", "restarts triage"), "plan": ("to contin
          "implement": ("to restart implement", "restarts implement"),
          "execute": ("to restart implement", "restarts implement")}
 FOOTER = {"triage": "triage", "plan": "plan", "implement": "implement", "execute": "implement"}
+# A stop's dropdown, by what its notes are: a plan run's for its restart, or triage's evidence (its schema's field).
 NOTES = "<details><summary>Discovery notes</summary>\n\n{}\n\n</details>"
+EVIDENCE = "<details><summary>Details: what triage found, and why</summary>\n\n{}\n\n</details>"
 NOTES_CUT = "_Cut here to fit GitHub's limit for a comment._"
 # A code at a line's start: a question's number and an option's letter, then the end of the line, a space or
 # punctuation. Codes may follow one another (1a, 2b). A bare letter picks only when there's one question.
@@ -200,8 +202,8 @@ def comment(stage, asks, lead, head=(), notes="", run_url=None, line=None, cut=F
     when there's a run URL."""
     top = list(head) + ([line] if line else [])
     out = ("\n".join(top) + "\n" if top else "") + lead.rstrip("\n") + "\n\n" + section(stage, asks) + "\n"
-    if notes or cut:
-        out += "\n" + NOTES.format(notes.rstrip("\n") + ("\n\n" + NOTES_CUT if cut else "")) + "\n"
+    if notes.strip() or cut:
+        out += "\n" + (EVIDENCE if stage == "triage" else NOTES).format(notes.rstrip("\n") + ("\n\n" + NOTES_CUT if cut else "")) + "\n"
     if line is None:
         out += "\n" + markers.LEFT_OUT + "\n"
     return out + (f"\n<sub>factory {FOOTER[stage]} · [run]({run_url})</sub>\n" if run_url is not None else "")

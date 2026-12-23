@@ -37,6 +37,52 @@ Each entry contains:
 
 ---
 
+## 2026-12-23: What the factory posts opens with what CD decides (the factory imported from the incubator, 2ae7796..60e26f2)
+
+**Origin:** CD, for "all bodies as it relates to GitHub issues, PRs, etc." (the 2026-12-22 entry on GitHub bodies below). That entry
+changed what sessions write; the factory's posts are rendered by code, so they changed in the incubator and come in here. CD,
+reviewing it: "followups can stay, but would prefer mini headers so they're more readable", and "i'd like dividers before each
+issue to help provide some visual separation".
+
+**What changed:**
+1. **Every factory PR has two parts** (`implement_guard.py`): what CD approves from, then a dropdown with What happened, What was
+   checked, Browser evidence, Under the hood, How it works and Learn the change. A plan's or spec's how moves by its section's
+   name, and a section the code doesn't know stays on top. Revision, CI fix and resolve comments have a title and the same
+   dropdown.
+2. **CD's part is never folded away.** What the run couldn't do is under What you need to do, before The problem; its questions
+   are under Open questions, after What you're approving. The second used to sit in the agent record.
+3. **Each follow-up** has a divider, a small heading and its box. `follow_ups.py` reads that form and the one-line form of PRs
+   already open.
+4. **The word target counts only the top:** 450 for code (was 650 for everything), 350 for a plan or spec. A code brief over twice
+   its target is still refused.
+5. **New fields:** `what_happened` (dated) in `implement.schema.json` and `plan.schema.json`, `covers` in the first, `evidence` in
+   `triage.schema.json`. A run from before them still publishes. A document revision keeps the story and adds its own line.
+6. **Triage's comment** is the decision, why and what's next; the evidence is in its dropdown. **Follow-up, split-part and weekly
+   report issues** say what it is and what CD does next, first.
+7. **`process/factory.md`:** § What a post looks like is new; § Where to look, § Resolving conflicts and § After migrating follow.
+   **`skills/sdlc-triage`, `skills/sdlc-implement`:** the fields above.
+8. **`templates/pr_description_template.md`, `process/writing-for-cd.md`:** a session's PR has the same places for What you need to
+   do and Open questions, and the same form for follow-ups, now a section of their own.
+
+**Left as they were:** production gate requests, results and trackers and release PRs, which already open with CD's part;
+reproduction comments; notices of a line or two. The broker's files didn't change, so a production host needs nothing.
+
+**Not run live yet,** so no tag ships this before CD has heard it. CD chose real work over scratch trials: an execution already in
+progress in the incubator shows the first of these, and the rest come as work of each kind does.
+- From that execution: its PR's description once it finishes, its follow-ups filed on merge, triage's comment on each, and a
+  revision's comment if CD asks for changes.
+- Still to come: a plan PR and a revision of it, a direct fix's PR, a split and its parts, a resolve's and a CI fix's comment,
+  triage's question, its wait and its other decisions, and the weekly report.
+- Browser evidence, which the incubator has no workload for: a project with the browser route shows it.
+
+**Checked:** the import's proof at 60e26f2: the incubator takes the bundle with nothing changed, and an empty project renders all 27
+templates, passes the policy and passes every test. The incubator's smoke test passed on the merge.
+
+**Upgrading:** nothing to set (`process/factory.md` § After migrating, What posts look like). Posts written before keep their layout.
+A project's own script that finds a section of a factory post by its heading reads the new ones.
+
+---
+
 ## 2026-12-23: A factory change is smoke tested on its merge, and CD's sessions speak and merge as their own App (the factory imported from the incubator, ac6bb98..2ae7796)
 
 **Origin:** four things CD said while running the factory in the incubator. On sessions: "i do work as my session and would
@@ -93,6 +139,48 @@ templates, passes the policy and passes every test.
   the default branch's ruleset in two (the runbook's § 3.3 step 6), the checks' first.
 
 **Also:** two fixes z-sdlc had made first went back to the incubator, with both sides' edits to the two factory documents.
+
+---
+
+## 2026-12-22: GitHub bodies put the view from ten feet on top, and the record in a dropdown
+
+**Origin:** CD, reworking issue and PR bodies in another of the organization's repositories: "think about me as being the
+CTO, and then there are a bunch of workers under me doing work [...] I just need the 10-foot high-level view." And: "I
+don't mind the how. I just don't want it front and foremost [...] if I want to go back and review [...] I'd like to be
+able to read and know what happened, why, how, and when." And: "I want headers as actual headers", for "all bodies as it
+relates to GitHub issues, PRs, etc."
+
+**What happened:** The PR template already had real headings and a collapsed agent record, but the approach, the files in
+reading order and each command that passed sat above it, sharing the page with what CD decides. Nothing told the story
+with its dates. Checkpoint issues and comments marked their sections with bold labels, and nothing at all said how
+an issue or a comment is written.
+
+**Changes made:**
+
+1. **`process/writing-for-cd.md`:** new § GitHub Bodies, for every issue, PR and comment: what CD needs on top, in plain
+   words and without file names or commands; what happened, why, how and when in a dropdown, complete; real headings,
+   never bold labels standing in for them; nothing CD must act on inside a dropdown. The budgets count the words above the
+   dropdowns, and issues get one. A Completion Report keeps its bold labels, since it's read in a terminal, and puts Under
+   the hood beside How it works, as the PR does (re-copied into `skills/sdlc-execute` and `skills/sdlc-lite-execute`).
+2. **`templates/pr_description_template.md`:** How it works, Learn the change, Under the hood and the checks that passed
+   move into the dropdown, with a new What happened. On top, How it was verified gives the count, what the passing checks
+   cover, and the gaps. The top is about 450 words for code and 350 for a plan or spec; the dropdown has no limit.
+3. **Approval Briefs** stay as they are in the document, with no dropdown, since CD also reads them in a terminal. A
+   session that opens the PR moves the brief's how into the PR's dropdown (`skills/sdlc-plan`, `skills/sdlc-lite-plan`,
+   the mirrored procedure included).
+4. **`process/github-checkpoints.md`** § Comment Templates: every checkpoint's issue body and comment has headings, with
+   commits, rosters and evidence in a dropdown. CP-1 says what happens next.
+5. **`skills/sdlc-manage-github/SKILL.md`:** an issue or comment it writes follows § GitHub Bodies, and goes through
+   `--body-file`: in a quoted `--body`, the shell runs anything in backticks.
+6. **`CLAUDE-SDLC.md`** § Writing for CD and § Pull Request Description say the same in short.
+
+**Still to come:** what the software factory posts, which is rendered by code and not from these templates: its PR
+descriptions (a plan's or spec's brief included), revision comments, triage comments, and the follow-up, split-part and
+weekly report issues. That's built in the incubator, run live there and imported. Until then the factory's PRs keep the
+how above their agent record, so `skills/sdlc-implement`, `skills/sdlc-triage` and `process/factory.md` are unchanged here.
+
+**Rationale:** CD approves from the top of the page and comes back to the rest. One shape for both, found by its
+headings, serves the approval now and the question six months later without making either longer.
 
 ---
 

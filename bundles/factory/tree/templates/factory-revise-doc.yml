@@ -728,6 +728,11 @@ jobs:
           .github/factory/factory_branch.sh fetch "$BRANCH" > /dev/null
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           printf '%s' "${STATS:-null}" > "$RUNNER_TEMP/stats.json"
+          # The description is published again: its What happened goes on from what it says now. One that can't be read
+          # costs the earlier lines, never the revision.
+          PR_BODY="$RUNNER_TEMP/pr-body-now.md"; export PR_BODY
+          GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""' > "$PR_BODY" \
+            || echo "::warning::couldn't read PR #$PR's description: its What happened starts again at this revision"
           python3 -I .github/factory/revise_doc_guard.py "$RUNNER_TEMP/in/revise.bundle" "$BASE" \
             "$RUNNER_TEMP/result.json" "$ISSUE" "$RUN_URL" "$RUNNER_TEMP/out" "$STAGE" "$MERGE_BASE" "$RUNNER_TEMP/stats.json"
           echo "comment=$(base64 -w0 "$RUNNER_TEMP/out/comment.md")" >> "$GITHUB_OUTPUT"

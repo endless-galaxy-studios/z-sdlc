@@ -68,7 +68,7 @@
         "type": "string",
         "maxLength": 400
       },
-      "description": "Questions and follow-ups that did not block the run, one line each with its options. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md."
+      "description": "Questions for CD that did not stop the run, one line each with its options. The PR lists them on top, so nothing CD doesn't have to answer belongs here: a remark or a later idea goes in the document. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md."
     },
     "outbound": {
       "description": "Skipped actions outside the working tree, for CD: one line each, what to do and where. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",

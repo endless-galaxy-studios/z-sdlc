@@ -76,7 +76,13 @@ class Split(unittest.TestCase):
         parts = sp.check_split(RECORD, INDEX, "D34")
         body = sp.issue_body(parts[0], 34, 9, "docs/current_work/planning/d34_big_thing_split.md")
         self.assertEqual(sp.existing_parts([{"number": 60, "user": APP, "body": body}], 34), {"D34a": 60})
-        self.assertIn("factory:go", body)
+        self.assertIn("## What you need to do\n\nAdd `factory:go` to start planning.", body)
+        self.assertTrue(body.startswith("## What this part covers\n\n" + parts[0]["scope"]))
+        self.assertIn("It depends on nothing else.", body.split("<details>")[0])
+        self.assertIn("### What happened\n\nThis is part D34a of #34, which you split when you merged PR #9.", body)
+        waits = next(p for p in parts if p["depends_on"])
+        self.assertIn(f"It depends on {', '.join(waits['depends_on'])}: it can be planned before that is done, but not executed.",
+                      sp.issue_body(waits, 34, 9, "x.md").split("<details>")[0])
         self.assertEqual(sp.issue_title(parts[0]), "D34a: Interval table")
 
 

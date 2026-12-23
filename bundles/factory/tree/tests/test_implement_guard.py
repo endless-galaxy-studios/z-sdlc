@@ -975,9 +975,57 @@ class Result(unittest.TestCase):
             self.assertNotIn(text, published)
         body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, document=published)
         self.assertLess(body.index("**D15 plan, for your approval:**"), body.index("## The problem"))
-        self.assertLess(body.index("listed at the end of this plan."), body.index("Refs #7"))
         self.assertLess(body.index("Refs #7"), body.index("<details><summary>Agent record</summary>"))
         self.assertNotIn("<!--", without_writer_markers(body))
+
+    def test_a_document_s_how_goes_in_the_dropdown_and_nothing_else_does(self):
+        document = ("## The problem\nIt breaks.\n\n## How it works\nOne parser.\n\n### A detail\nMore.\n\n```\n## fenced\n```\n\n"
+                    "## Rollout\nCD turns it on.\n\n## Learn the change\n- **Files:** `a.py`\n\n**Review:** 2 rounds.")
+        top, how = guard.two_parts(document)
+        # A section it doesn't know, after the how or not, stays where CD sees it; a heading in a fence isn't one.
+        self.assertEqual(top, "## The problem\nIt breaks.\n\n## Rollout\nCD turns it on.")
+        self.assertEqual([name for name, _ in how], ["How it works", "Learn the change"])
+        self.assertIn("#### A detail", how[0][1])
+        self.assertIn("## fenced", how[0][1])
+        told = [{"when": "2026-12-14", "what": "CD asked for it."}, {"when": "2026-12-15", "what": "Review cut a phase."}]
+        body = guard.pr_body(self.plan(what_happened=told, deferred=["Which name?"]), "7", "https://r", ["a"], "plan", None,
+                             lambda p: True, document=document)
+        details = body.index("<details><summary>Details: what happened, why, how and when</summary>\n\n### What happened\n\n"
+                             "- **2026\\-12\\-14:** CD asked for it\\.\n- **2026\\-12\\-15:** Review cut a phase\\.\n\n### How it works\n")
+        self.assertLess(body.index("## Rollout"), details)
+        # No What you're approving here, so the question goes at the end of the top, never below.
+        self.assertLess(body.index("## Open questions"), details)
+        self.assertLess(body.index("Refs #7"), details)
+        self.assertLess(body.index("### Learn the change"), body.index("<details><summary>Agent record</summary>"))
+        self.assertIn("- **Length:** 11 words above the dropdowns (target 350)", body)
+        # A brief with no how, and a run from before the story had a field: no empty dropdown.
+        self.assertNotIn(guard.DETAILS, guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True,
+                                                      document="## The problem\nIt breaks."))
+
+    def test_a_document_pr_puts_cd_s_part_where_a_brief_has_it(self):
+        document = ("## The problem\nIt breaks.\n\n## What you're approving\n1. **A.**\n\n```\n## fenced\n```\n\n## Review focus\n- B\n\n"
+                    "## How it will be verified\n- C\n\n## How it works\nD.")
+        body = guard.pr_body(self.plan(outbound=["Close the old issue."], deferred=["Which name?"]), "7", "https://r",
+                             ["ops/sdlc/disciplines/testing.md"], "plan", None, lambda p: True, document=document)
+        self.assertIn("\n\n## What you need to do\n\nThe run couldn't do these itself:\n\n- Close the old issue\\.\n\n## The problem\n"
+                      "It breaks.\n\n## What you're approving\n1. **A.**\n\n```\n## fenced\n```\n\n## Open questions\n\nNone of these stopped "
+                      "the work:\n\n- Which name\\?\n\n## Review focus\n- B\n- **SDLC knowledge changed** (future agents read these): "
+                      "`ops/sdlc/disciplines/testing.md`\n\n## How it will be verified\n- C\n\nRefs #7\n", body)
+        # A brief with no Review focus gets one for it.
+        body = guard.pr_body(self.plan(), "7", "https://r", ["ops/sdlc/disciplines/testing.md"], "plan", None, lambda p: True,
+                             document="## The problem\nIt breaks.")
+        self.assertIn("It breaks.\n\n## Review focus\n\n- **SDLC knowledge changed**", body)
+
+    def test_the_story_a_description_holds_is_read_back(self):
+        body = self.body(self.ok(brief=brief(what_happened=[{"when": "2026-12-14", "what": "Asked for #12, by @bob."}])))
+        told = guard.told_before(body)
+        self.assertEqual(told, ["- **2026\\-12\\-14:** Asked for \\#\u200b12\\, by \\@\u200bbob\\."])
+        # Read back as it was written: a second reading changes nothing, and what someone added is neutralized.
+        self.assertEqual(guard.told_before("### What happened\n\n" + told[0] + "\n- <!-- factory-pr: v1 --> @eve #9\n"
+                                           "- ghp_" + "a" * 30 + "\n\n### How it works\n- no\n"),
+                         told + ["- &lt;!-- factory-pr: v1 --> @\u200beve #\u200b9"])
+        for other in ("", None, "## The problem\n- x\n"):
+            self.assertEqual(guard.told_before(other), [])
 
     def test_a_plan_needs_its_approval_brief(self):
         # The templates as the writing agent leaves them before the brief is written (its headings, and a plan's
@@ -1071,10 +1119,17 @@ class Result(unittest.TestCase):
         def w(chars):
             return ("a " * (chars // 2)).strip()
         b = brief(user_changes=[card(w(60), w(200), w(200))] * 4, review_focus=[w(200)] * 4,
-                  verification=[check(w(160), note=w(240))] * 12, decisions=[{"choice": w(200), "rejected": w(160)}] * 6)
+                  verification=[check(w(160), "not-tested", w(240))] * 12,
+                  decisions=[{"choice": w(200), "rejected": w(160)}] * 6)
         self.assertGreater(guard.brief_words(b), 2 * guard.WORD_TARGET["implement"])
         with self.assertRaisesRegex(guard.Refused, "words"):
             guard.check_result(self.ok(brief=b))
+        # The dropdown has no limit: the record is complete, and never costs a run its PR.
+        record = brief(what_happened=[{"when": "2026-12-14", "what": w(300)}] * 8, how_it_works=w(500),
+                       under_the_hood=[card(w(60), w(200), w(200))] * 4, verification=[check(w(160), note=w(240))] * 12,
+                       concepts=[{"term": w(60), "meaning": w(200)}] * 3, files=[{"path": "a.py", "role": w(160)}] * 6)
+        self.assertLess(guard.brief_words(record), 100)
+        guard.check_result(self.ok(brief=record))
         # Only prose counts: enum values, paths and module names don't.
         names = brief(files=[{"path": "a/b c/d e.py", "role": "r"}] * 6,
                       where_it_fits=[{"module": "x y z", "change": "same"}] * 5)
@@ -1084,20 +1139,23 @@ class Result(unittest.TestCase):
 
     def test_body_sections_in_order(self):
         common = ["## The problem", "## What changes for users", "## What you're approving", "## Scope", "## Risk",
-                  "## Review focus", "## How it works", "## Learn the change"]
+                  "## Review focus"]
+        learn = ["### How it works", "### Learn the change", "#### Files, in reading order", "#### Concepts"]
         under = card("A shared parser", "One parser per filter replaces each view's own checks.", "", "minor")
         for stage, result, extra, verified in [
                 ("implement", self.ok(), ["## Scope integrity"], "## How it was verified"),
                 ("execute", self.ok(), ["## Deviations from the approved plan", "## Scope integrity"], "## How it was verified"),
                 ("execute", self.ok(brief=brief(under_the_hood=[under])),
-                 ["## Under the hood", "## Deviations from the approved plan", "## Scope integrity"], "## How it was verified")]:
+                 ["### Under the hood", "## Deviations from the approved plan", "## Scope integrity"], "## How it was verified")]:
             body = self.body(result, stage)
             headings = [line for line in body.split("\n") if line.startswith("#")]
-            expected = common[:2] + [h for h in extra if "hood" in h] + common[2:3] \
-                + [h for h in extra if "Deviations" in h] + ["## Scope"] \
-                + [h for h in extra if "integrity" in h] + ["## Risk", "## Review focus", verified] + common[-2:]
+            # What CD approves from, then the record: `##` on top and `###` in the dropdown.
+            expected = common[:3] + [h for h in extra if "Deviations" in h] + ["## Scope"] \
+                + [h for h in extra if "integrity" in h] + ["## Risk", "## Review focus", verified] \
+                + ["### What was checked"] + [h for h in extra if "hood" in h] + learn
             self.assertEqual(headings, expected, stage)
-            self.assertLess(body.index("## Learn the change"), body.index("<details><summary>Agent record</summary>"))
+            self.assertLess(body.index("Fixes #7"), body.index(f"<details><summary>{guard.DETAILS}</summary>"))
+            self.assertLess(body.index("### Learn the change"), body.index("<details><summary>Agent record</summary>"))
         self.assertIn("## Deviations from the approved plan\n\nNone.\n", self.body(self.ok(), "execute"))
         self.assertIn("Nothing visible.", self.body(self.ok(brief=brief(user_changes=[]))))
         # The summary is the first paragraph, after the status lines and before The problem.
@@ -1130,12 +1188,13 @@ class Result(unittest.TestCase):
         body = self.body(r, "execute")
         self.assertTrue(body.startswith("<!-- factory-pr: v1 execute -->"))
         block = body[body.index(guard.FOLLOW_UPS_OPEN):body.index(guard.FOLLOW_UPS_CLOSE)]
-        line = [l for l in block.split("\n") if l.startswith("- [x] ")]
-        self.assertEqual(len(line), 1)
+        self.assertEqual([l for l in block.split("\n") if l.startswith("- [x] ")], ["- [x] File this as an issue"])
         self.assertNotIn("<!-- x", block[len(guard.FOLLOW_UPS_OPEN):])
-        self.assertNotIn("#12", line[0])
+        self.assertNotIn("#12", block)
         direct = self.body(r, "implement")
-        self.assertIn("## Follow-ups to file by hand", direct)
+        self.assertIn("## Follow-ups to file by hand\n\nA direct fix files no follow-ups automatically; open an issue for any you "
+                      "want.\n\n---\n\n### F1: Fix ", direct)
+        self.assertIn("Do the thing\\.\n\n**Why not now:** Out of scope\\.\n\n## Scope integrity\n", direct)
         self.assertNotIn(guard.FOLLOW_UPS_OPEN, direct)
         self.assertNotIn("- [x]", direct)
 
@@ -1162,15 +1221,16 @@ class Result(unittest.TestCase):
         result = self.ok(brief=b, deferred=["</details>", "# x"], outbound=["<details>", "## y"],
                          findings=[{"severity": "minor", "location": "</details>", "summary": "## z"}])
         body = self.body(result, "execute")
-        self.assertEqual(body.count("<details>"), 1)
-        self.assertEqual(body.count("</details>"), 1)
+        self.assertEqual(body.count("<details>"), 2)
+        self.assertEqual(body.count("</details>"), 2)
         self.assertNotIn("<!--", without_writer_markers(body))
         self.assertNotIn("‮", body)
-        self.assertEqual(len([line for line in body.split("\n") if line.startswith("#")]), 12)
+        self.assertEqual(len([line for line in body.split("\n") if line.startswith("#")]), 18)
         for line in without_writer_markers(body).split("\n"):
             for start in ("<", "`", "~", ">", "|", "    ", "---", "***", "[", "=="):
                 if line.startswith(start):
-                    self.assertTrue(line in ("<details><summary>Agent record</summary>", "</details>")
+                    self.assertTrue(line in ("<details><summary>Agent record</summary>", "</details>",
+                                             f"<details><summary>{guard.DETAILS}</summary>")
                                     or line.startswith("<sub>"), line)
         self.assertTrue(len(text))
 
@@ -1205,20 +1265,24 @@ class Result(unittest.TestCase):
         record = body.index("<details>")
         self.assertIn("**Escalated:", body[:record])
         self.assertLess(body.index("Open major finding"), record)
-        self.assertLess(body.index("Not done: needs a person"), record)
         self.assertGreater(body.index("naming"), record)
-        self.assertGreater(body.index("knowledge note"), record)
+        # What waits on CD is never in a dropdown: what the run couldn't do, and the questions that didn't stop it.
+        # The first is before The problem, as in an Approval Brief, and the second after what CD approves.
+        self.assertIn("## What you need to do\n\nThe run couldn't do these itself:\n\n- close \\#\u200b12 as a duplicate\n\n"
+                      "## The problem\n", body[:record])
+        self.assertIn("\n\n## Open questions\n\nNone of these stopped the work:\n\n- knowledge note\n\n## Scope\n", body[:record])
+        self.assertLess(body.index("## What you're approving"), body.index("## Open questions"))
 
     def test_record(self):
         paths = ["api/x.py", "docs/current_work/sdlc-lite/completed/d13_x_plan.md",
                  "docs/current_work/sdlc-lite/completed/d13_x_result.md"]
         body = self.body(self.ok(), "execute", paths,
                          stats={"cost": 12.345, "turns": 140, "models": ["claude-opus-5-5", "claude-fable-5-1", "x y"]})
-        record = body[body.index("<details>"):]
+        record = body[body.index("<details><summary>Agent record</summary>"):]
         self.assertIn("- **Plan:** `docs/current_work/sdlc-lite/completed/d13_x_plan.md`", record)
         self.assertIn("- **Result:** `docs/current_work/sdlc-lite/completed/d13_x_result.md`", record)
         self.assertIn("claude-opus-5-5, claude-fable-5-1; $12.35 at API rates; 140 turns", record)
-        self.assertIn("words above this record (target 650)", record)
+        self.assertIn("words above the dropdowns (target 450)", record)
         for stats in [None, {"cost": "1", "models": ["claude-opus-5-5"]}, {"cost": 1, "models": ["bad model"]}, []]:
             self.assertIn("**Models and cost:** not recorded", self.body(self.ok(), stats=stats))
 
@@ -1249,9 +1313,10 @@ class Walkthrough(unittest.TestCase):
                                               "Copies had drifted.", "minor")])
         self.assertIn("## What changes for users\n\n- **Bad values fail** (major): A bad filter value returns a 400 "
                       "error\\. A typo no longer returns other data\\.\n- **Clearer errors** (minor): The error names the "
-                      "filter\\.\n\n## Under the hood\n\n- **One parser per filter** (minor): The views share "
-                      "`query_params.py`\\. Copies had drifted\\.\n", body)
-        self.assertNotIn("## Under the hood", self.body())
+                      "filter\\.\n\n## What you're approving\n", body)
+        self.assertIn("### Under the hood\n\n- **One parser per filter** (minor): The views share `query_params.py`\\. Copies "
+                      "had drifted\\.\n", body)
+        self.assertNotIn("Under the hood", self.body())
 
     def test_verification_counts_and_lists_the_gaps_first(self):
         items = [check(), check("`npm test`", note="40 passed"),
@@ -1260,15 +1325,17 @@ class Walkthrough(unittest.TestCase):
                  check("`pytest -q api/x`", "failed", "1 failed: the timeout test, twice; it is the open finding.")]
         body = self.body(verification=items)
         section = body[body.index("## How it was verified"):body.index("## How it works")]
-        self.assertEqual(section.split("\n")[2:9], [
+        self.assertEqual(section.split("\n")[2:8], [
             "2 verified, 1 failed, 1 needs a look, 1 not tested.", "",
             "- **Failed:** `pytest -q api/x`: 1 failed\\: the timeout test\\, twice\\; it is the open finding\\.",
             "- **Needs a look:** The retry delay under load: The plan asked for p95 latency\\; no load test ran\\.",
-            "- **Not tested:** The browser check: No browser host\\; the API tests cover the error\\.",
-            "- **Verified:** `pytest -q api/market/tests`: 12 passed",
-            "- **Verified:** `npm test`: 40 passed"])
+            "- **Not tested:** The browser check: No browser host\\; the API tests cover the error\\.", ""])
+        # What passed is counted on top, with what it covers, and listed in the dropdown.
+        self.assertIn("\n### What was checked\n\n- `pytest -q api/market/tests`: 12 passed\n- `npm test`: 40 passed\n", body)
         self.assertIn("\n1 verified.\n", self.body())
-        self.assertIn("- **Verified:** `npm test`\n", self.body(verification=[check("`npm test`", note="")]))
+        self.assertIn("\n1 verified. The new tests send every filter a bad value\\.\n",
+                      self.body(covers="The new tests send every filter a bad value."))
+        self.assertIn("- `npm test`\n", self.body(verification=[check("`npm test`", note="")]))
 
     def test_a_gap_needs_its_note_and_a_card_its_title(self):
         for kw, why in [({"verification": [check(state="not-tested", note=" ")]}, "not-tested item"),
@@ -1303,7 +1370,7 @@ class Walkthrough(unittest.TestCase):
                                         {"module": "the <odd> one", "change": "same"}])
         self.assertIn("One parser per filter checks the value against a fixed list\\.\n\n**Where it fits:** "
                       "`webhooks/send` (changed) → `queue/retry` (new) → `log/delivery` → the \\<odd\\> one\n\n"
-                      "## Learn the change", body)
+                      "### Learn the change", body)
         self.assertNotIn("Where it fits", self.body())
         # A module in a code span is neutralized as the prose is: no mention, no issue reference.
         body = self.body(where_it_fits=[{"module": "pkg/@scope/GH-5", "change": "same"}])
@@ -1422,9 +1489,9 @@ class Revise(unittest.TestCase):
 
     def test_the_count_past_the_limit(self):
         # The limit never refuses a revision (CD, 2026-12-13): the comment says where it stands.
-        for revision, head, foot in ((2, "**Revision 2 of 3:**", "(1 left)"),
-                                     (3, "**Revision 3 of 3:**", "(past the revision limit: it still runs"),
-                                     (5, "**Revision 5, past the usual 3:**", "(past the revision limit: it still runs")):
+        for revision, head, foot in ((2, "## Revision 2 of 3\n", "(1 left)"),
+                                     (3, "## Revision 3 of 3\n", "(past the revision limit: it still runs"),
+                                     (5, "## Revision 5, past the usual 3\n", "(past the revision limit: it still runs")):
             with self.subTest(revision=revision):
                 body = guard.revise_comment(self.ok(), revision, 3, "https://r", [])
                 self.assertTrue(body.startswith(f"<!-- factory-revise: {revision} -->\n"))
@@ -1434,7 +1501,7 @@ class Revise(unittest.TestCase):
 
     def test_comment_at_a_gate(self):
         body = guard.revise_comment(self.ok(status="awaiting-approval", gate="G2"), 3, 3, "https://r", ["api/a.py"])
-        self.assertIn("**Revision 3 of 3:**", body)
+        self.assertIn("\n\n## Revision 3 of 3\n\n", body)
         self.assertIn("**Stopped before production gate G2.** The work before it is done", body)
         self.assertNotIn("Escalated", body)
         self.assertNotIn("Stopped before", guard.revise_comment(self.ok(), 1, 3, "https://r", []))
@@ -1447,9 +1514,9 @@ class Revise(unittest.TestCase):
         self.assertEqual(body.count("<!--"), 1)
         self.assertNotIn("@bob", body)
         self.assertNotIn("#12", body)
-        self.assertIn("**Revision 1 of 3:**", body)
+        self.assertIn("\n\n## Revision 1 of 3\n\nFixed ", body)
         self.assertIn("2. **Drop the ADR**: Declined. The plan you approved requires it\\.", body)
-        self.assertIn("### For later", body)
+        self.assertIn("### For later (file by hand if you want them)\n\n---\n\n#### Isolate the test DB\n\nPer run\\.\n\n<details>", body)
         self.assertIn("(2 left)", body)
 
     def test_a_code_revision_carries_its_own_verification(self):
@@ -1466,7 +1533,8 @@ class Revise(unittest.TestCase):
         self.assertEqual(markers.read(comment, "verification", 5), {"v": 1, "head": HEAD, "verification": items})
         self.assertIsNotNone(markers.read(comment, "replies", 5))
         self.assertIn("### How it was verified\n\n1 verified, 1 not tested.\n\n- **Not tested:** The export screen: "
-                      "No browser host\\.\n- **Verified:** `pytest -q api/market/tests`: 316 passed\n", body)
+                      f"No browser host\\.\n\n<details><summary>{guard.DETAILS}</summary>\n\n### What was checked\n\n"
+                      "- `pytest -q api/market/tests`: 316 passed\n\n</details>\n", body)
         # Without a ledger the copy is the second line; without a head there's none.
         self.assertTrue(guard.revise_comment(self.ok(), 1, 3, "https://r", [], head=HEAD).split("\n")[1]
                         .startswith("<!-- factory-verification: "))
@@ -1843,7 +1911,8 @@ class FocusRendering(unittest.TestCase):
         add = {"what": "Fix", "why": "Same file", "paths": ["app/a`b.py"], "verified": "pytest"}
         body = guard.pr_body(Result().ok(add_ons=[add]), "7", "https://r", ["app/a`b.py"], "implement", None,
                              lambda p: True)
-        self.assertIn(r"Files: app\/a\`b\.py.", body)
+        self.assertIn("- **Fix**: Same file\n", body)
+        self.assertIn(r"- **Add-on, Fix** (files: app\/a\`b\.py): pytest", body)
 
     def test_a_revision_lists_what_it_flags(self):
         flags = [(focus(MIGRATION)[0], [("app/migrations/0003.py", "")])]
@@ -2313,7 +2382,7 @@ class FocusDiffs(unittest.TestCase):
         run("git", "switch", "-q", "main", cwd=self.src)
         comment, segment = self.publish(pr_head, "revise", Revise().ok(),
                                         env={"REVISION": "4", "REVISION_LIMIT": "3", "REVISION_LEDGER": LEDGER})
-        self.assertIn("**Revision 4, past the usual 3:**", comment)
+        self.assertIn("## Revision 4, past the usual 3\n", comment)
         # The count first, where every reader anchors; the requests it answered second, in the leading block; then
         # its verification, for the app, with the head it pushed.
         lines = comment.splitlines()

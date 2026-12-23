@@ -32,6 +32,7 @@ import urllib.parse
 # The shared catalog reader sits beside this script, in the default branch's checkout.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog  # noqa: E402
+import implement_guard as guard  # noqa: E402
 import json_lines  # noqa: E402
 import settings as factory_settings  # noqa: E402
 
@@ -116,16 +117,20 @@ def issue_title(part):
 
 
 def issue_body(part, parent_issue, pr, record_path):
-    deps = ", ".join(part["depends_on"]) or "nothing"
-    spec = f"\n\nIt reuses the approved spec `{part['spec']}`; its plan covers only this part." if part["spec"] else ""
+    """The filed part, in two parts (process/writing-for-cd.md § GitHub Bodies): what it covers, what it waits on and
+    what CD does next, then where it came from."""
+    deps = ", ".join(part["depends_on"])
+    waits = (f"It depends on {deps}: it can be planned before that is done, but not executed." if deps
+             else "It depends on nothing else.")
+    record = [f"This is part {part['part']} of #{parent_issue}, which you split when you merged PR #{pr}. The parts are in "
+              f"`{record_path}`. Its tier is {part['tier']}."]
+    if part["spec"]:
+        record += ["", f"It reuses the approved spec `{part['spec']}`; its plan covers only this part."]
     # What a re-run matches on: the parent and the part (existing_parts). The PR is in the text.
     marker = json.dumps({"parent": parent_issue, "part": part["part"]}, separators=(",", ":"))
-    return (f"{part['scope']}\n\n"
-            f"Part {part['part']} of #{parent_issue}'s split (approved in PR #{pr}; `{record_path}`). Tier: "
-            f"{part['tier']}. Depends on: {deps}. Planning a part isn't blocked by its dependencies; executing "
-            f"it is.{spec}\n\n"
-            f"Held: add `factory:go` to start planning.\n\n"
-            f"<!-- factory-part-of: {marker} -->\n")
+    return "\n".join(["## What this part covers", "", part["scope"], "", waits, "",
+                      "## What you need to do", "", "Add `factory:go` to start planning. The factory holds it until you do.",
+                      *guard.details([("What happened", record)]), "", f"<!-- factory-part-of: {marker} -->"]) + "\n"
 
 
 def marker_comment(part, run_url):

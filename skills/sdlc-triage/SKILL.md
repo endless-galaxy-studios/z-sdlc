@@ -66,7 +66,7 @@ Return `wait` (tier `null`) without further analysis when any of these holds:
 
 For a short-circuit:
 - set `estimate` to `low` / `low` / `heavy`, a placeholder the schema requires;
-- leave the `Estimate:` line out of `comment`.
+- leave the `Estimate:` line out of `evidence`.
 
 ### 3. Read the project's rules and direction
 
@@ -203,17 +203,25 @@ Only for `ready-to-plan`. Set `needs_repro` to `true` when the issue reports a b
 
 ### 8. Write the comment
 
-Write `comment` as reporter-facing GitHub markdown, under about 200 words, in plain language (`[sdlc-root]/process/writing-for-cd.md`):
+The comment has two parts (`[sdlc-root]/process/writing-for-cd.md` § GitHub Bodies): what CD reads first, and the record beneath it in a dropdown. Each is a field, and the workflow puts them together.
+
+**`comment`**, under about 100 words of GitHub markdown, in plain language, for someone who doesn't know the code:
 
 1. A lead sentence with the decision, for example "**Ready for a plan (lite).**"
-2. `Estimate: validity <v> · correctness <c> · effort <e>` (omitted for step 2 short-circuits).
-3. The evidence, as 2–5 bullets. Cite paths and sources, not guesses:
+2. Why, in a sentence or two: what's wrong or wanted, and what about it led to this decision. Say what things are, not their file names.
+3. One concrete next step: what the factory does next, what CD should answer, or what would change a `wait`. For `needs-input`, CD only replies on the issue (that restarts triage); don't ask CD to re-add `factory:triage`.
+
+A collision, an open PR or a deliverable that decided a `wait` is named here, since CD acts on it.
+
+**`evidence`**, what the decision rests on, for the dropdown:
+
+1. `Estimate: validity <v> · correctness <c> · effort <e>` (omitted for step 2 short-circuits).
+2. 2–5 bullets. Cite paths and sources, not guesses:
    - the files, areas or docs inspected;
    - which plan trigger fired, or that none did;
-   - any collision, deliverable or open PR involved.
-4. One concrete next step: what the factory does next, what CD should answer, or what would change a `wait`. For `needs-input`, CD only replies on the issue (that restarts triage); don't ask CD to re-add `factory:triage`.
+   - any related deliverable, issue or open PR, and what in it shows the relation.
 
-Do not repeat the questions in `comment`; the workflow renders `questions` beneath it, each option with its code. Do not include images, HTML comments, secrets, environment values, command dumps or internal reasoning. Name an issue or PR by its number (`#12`), never its author with `@`, which would notify them.
+Do not repeat the questions in either; the workflow renders `questions` beneath `comment`, each option with its code. Neither has a heading or a `<details>` of its own, and don't include images, HTML comments, secrets, environment values, command dumps or internal reasoning. Name an issue or PR by its number (`#12`), never its author with `@`, which would notify them.
 
 ### 9. Return the result
 
@@ -221,14 +229,15 @@ See **Output Format**.
 
 ## Output Format
 
-Headless (the factory): return **only** a JSON object matching `.github/factory/triage.schema.json`. Interactive: print the same JSON, then show `comment` and `questions` to CD as plain text, each option with its code (`1a`).
+Headless (the factory): return **only** a JSON object matching `.github/factory/triage.schema.json`. Interactive: print the same JSON, then show `comment`, `questions` and `evidence` to CD as plain text, each option with its code (`1a`).
 
 | Field | Type | Rule |
 |---|---|---|
 | `state` | `ready-for-dispatch` \| `ready-to-plan` \| `needs-input` \| `wait` | One state |
 | `tier` | `direct` \| `lite` \| `full` \| `null` | `direct` with `ready-for-dispatch`, `lite`/`full` with `ready-to-plan`, else `null` |
 | `estimate` | `{validity, correctness, effort}` | low/medium/high; effort light/moderate/heavy |
-| `comment` | string | Step 8 |
+| `comment` | string | Step 8: the decision, why, and what happens next |
+| `evidence` | string | Step 8: the estimate and what the decision rests on |
 | `questions` | `{found, ask, why, options}`[] | 1–3 entries for `needs-input`, empty otherwise (step 6). `options`: none, or 2–4 `{label, consequence, recommended}`, `recommended` true only on the first |
 | `advisor` | `fable` \| `none` | `fable` only with `ready-to-plan` (step 7), else `none` |
 | `advisor_reason` | string | One sentence for `ready-to-plan`, empty otherwise |
@@ -241,14 +250,14 @@ In the factory, `--json-schema` enforces the shape and the apply job re-checks t
 ```json
 {"state": "ready-for-dispatch", "tier": "direct",
  "estimate": {"validity": "high", "correctness": "high", "effort": "light"},
- "comment": "**Ready to run directly.** ...",
+ "comment": "**Ready to run directly.** ...", "evidence": "Estimate: validity high · correctness high · effort light\n\n- ...",
  "questions": [], "advisor": "none", "advisor_reason": "", "needs_repro": false}
 ```
 
 ```json
 {"state": "ready-to-plan", "tier": "lite",
  "estimate": {"validity": "high", "correctness": "medium", "effort": "moderate"},
- "comment": "**Ready for a plan (lite).** ...",
+ "comment": "**Ready for a plan (lite).** ...", "evidence": "Estimate: ...",
  "questions": [], "advisor": "none",
  "advisor_reason": "Extends an existing parser convention to more views; no design choice.",
  "needs_repro": false}
@@ -258,6 +267,7 @@ In the factory, `--json-schema` enforces the shape and the apply job re-checks t
 {"state": "ready-to-plan", "tier": "lite",
  "estimate": {"validity": "medium", "correctness": "low", "effort": "moderate"},
  "comment": "**Ready for a plan (lite), once it's reproduced.** The score update and the result screen both fit the report ...",
+ "evidence": "Estimate: ...",
  "questions": [], "advisor": "none",
  "advisor_reason": "A bounded UI bug; the open part is its cause, not the design.", "needs_repro": true}
 ```
@@ -265,7 +275,7 @@ In the factory, `--json-schema` enforces the shape and the apply job re-checks t
 ```json
 {"state": "needs-input", "tier": null,
  "estimate": {"validity": "low", "correctness": "medium", "effort": "light"},
- "comment": "**Needs input.** The issue doesn't say which page ... ",
+ "comment": "**Needs input.** The issue doesn't say which page ... ", "evidence": "Estimate: ...",
  "questions": [
    {"found": "The issue says a total is wrong, but three pages show totals.", "ask": "Which page shows the wrong value?",
     "why": "Each page computes its total differently.",
@@ -297,11 +307,11 @@ Before returning, check:
 - `advisor` is `fable` only with `ready-to-plan`, and always when the issue carries `factory:advisor`; `advisor_reason` is one sentence then, empty otherwise.
 - `needs_repro` is `true` only with `ready-to-plan`, for a bug a user sees in a web app whose cause the code didn't confirm.
 - A `ready-for-dispatch` result names no plan trigger or collision, and its estimate is validity high, correctness high and effort light.
-- A `wait` for an open PR names it by number, and says what in its claim, title, body or files shows the same work; no `@` mention anywhere in `comment`.
-- A short-circuit `wait` uses the `low` / `low` / `heavy` placeholder and has no `Estimate:` line.
+- A `wait` for an open PR names it by number, and says what in its claim, title, body or files shows the same work; no `@` mention anywhere in `comment` or `evidence`.
+- A short-circuit `wait` uses the `low` / `low` / `heavy` placeholder, and its `evidence` has no `Estimate:` line.
 - No third question round was asked (step 6 round limit).
-- `comment` is about 200 words or fewer and has no images or HTML.
-- Every claim in `comment` cites a path or source you read.
+- `comment` is about 100 words or fewer, makes sense without the code, and says everything CD has to do. Nothing CD must act on is only in `evidence`.
+- Neither has images or HTML, and every claim in either rests on a path or source you read, cited in `evidence`.
 - Nothing was written: no file edits, no issue mutations.
 
 ## Red Flags

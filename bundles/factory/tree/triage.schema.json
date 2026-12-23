@@ -6,6 +6,7 @@
     "tier",
     "estimate",
     "comment",
+    "evidence",
     "questions",
     "advisor",
     "advisor_reason",
@@ -70,9 +71,14 @@
       }
     },
     "comment": {
-      "description": "Reporter-facing markdown: decision, evidence, next step, under about 200 words (sdlc-triage step 8). Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
+      "description": "What CD reads first, in plain words and under about 100 words: a lead sentence with the decision in bold, why, and one concrete next step (sdlc-triage step 8). Say what things are, without file names; what CD must know to answer or to end a wait stays here, never in evidence. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
       "type": "string",
       "minLength": 1,
+      "maxLength": 3000
+    },
+    "evidence": {
+      "description": "What the decision rests on, for the comment's dropdown: the Estimate line, then 2-5 markdown bullets with the paths, sources, plan trigger and any related deliverable, issue or PR (sdlc-triage step 8). No headings. Empty only when there is nothing to cite",
+      "type": "string",
       "maxLength": 3000
     },
     "questions": {

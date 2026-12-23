@@ -181,14 +181,15 @@ def facts(digest):
 
 def item_lines(n, x, signals, repo, full):
     p = x["p"]
-    head = (f"**{n}. {guard.literal(p['title'])}** · {p['severity'].capitalize()} · {SECTIONS[p['section']]} · "
-            f"{ROUTES[p['route']]}")
+    title = f"{n}. {guard.literal(p['title'])}"
+    rated = f"{p['severity'].capitalize()} · {SECTIONS[p['section']]} · {ROUTES[p['route']]}"
     target = f"`{p['target']}`" if guard.SAFE_PATH.match(p["target"]) else guard.literal(p["target"])
     if not full:
-        return [f"- {head}. {target}: {guard.literal(p['change'])} Evidence: {links(x['evidence'], signals, repo)}"]
-    return [head, "", f"- **Where:** {target}", f"- **Change:** {guard.literal(p['change'])}",
-            f"- **Why:** {guard.literal(p['why'])} Evidence: {links(x['evidence'], signals, repo)}",
-            f"- **Expected:** {guard.literal(p['effect'])}", ""]
+        return [f"- **{title}** · {rated}. {target}: {guard.literal(p['change'])} "
+                f"Evidence: {links(x['evidence'], signals, repo)}"]
+    return [f"### {title}", "", rated, "", f"- **Why:** {guard.literal(p['why'])}",
+            f"- **Change:** {guard.literal(p['change'])}", f"- **Expected:** {guard.literal(p['effect'])}",
+            f"- **Where:** {target}", f"- **Evidence:** {links(x['evidence'], signals, repo)}", ""]
 
 
 def render(digest, result, run_url):
@@ -197,13 +198,15 @@ def render(digest, result, run_url):
     ranked, earlier, unlisted, dropped, bad_ids = plan(digest, result)
     lines, cost = facts(digest)
     items, n = [], 0
-    body = [f"**Factory improvement report, {window['week']}** ({window['since'][:10]} to {window['until'][:10]})", ""]
+    # The issue's title names the week. What it comes to first, then CD's part, then the items it's about
+    # (process/writing-for-cd.md § GitHub Bodies).
+    body = []
     previous = digest.get("previous_report")
     if not ranked and not any(x["evidence"] for x in earlier):
         body += ["**Nothing needs action this week.** " + guard.literal(result["summary"]), ""]
     else:
         body += [guard.literal(result["summary"]), ""]
-    body += ["### The week", ""] + lines + [""]
+    asks = len(body)
 
     numbered = []
     for x in ranked:
@@ -212,13 +215,13 @@ def render(digest, result, run_url):
         items.append({"n": n, "fp": x["fp"], "s": x["p"]["section"], "r": x["p"]["route"], "sev": x["p"]["severity"],
                       "t": x["p"]["title"][:120], "p": x["p"]["target"][:200], "e": x["evidence"]})
     if numbered:
-        body += ["### Top items", ""]
+        body += ["## Top items", ""]
         for n_, x in numbered[:HEADLINE]:
             body += item_lines(n_, x, signals, repo, full=True)
-        body += ["### By section", ""]
+        body += ["## By section", ""]
         for key, name in SECTIONS.items():
             mine = [(n_, x) for n_, x in numbered if x["p"]["section"] == key]
-            body += [f"#### {name}", ""]
+            body += [f"### {name}", ""]
             top = [str(n_) for n_, _ in mine if n_ <= HEADLINE]
             rest = [(n_, x) for n_, x in mine if n_ > HEADLINE]
             if top:
@@ -229,10 +232,10 @@ def render(digest, result, run_url):
                 body.append("Nothing to action.")
             body.append("")
     else:
-        body += ["### By section", "", "Nothing to action in any section: " + ", ".join(SECTIONS.values()) + ".", ""]
+        body += ["## By section", "", "Nothing to action in any section: " + ", ".join(SECTIONS.values()) + ".", ""]
 
     if earlier or unlisted:
-        body += ["### Earlier proposals", ""]
+        body += ["## Earlier proposals", ""]
         for x in earlier:
             n += 1
             e = x["entry"]
@@ -249,20 +252,23 @@ def render(digest, result, run_url):
                         f"not listed: {', '.join(f'#{r}' for r in reports)}. Decide them there.")
         body.append("")
 
+    body += ["## The week in numbers", "", f"{window['since'][:10]} to {window['until'][:10]}:", ""] + lines + [""]
+
     if dropped or bad_ids:
-        body += ["### Dropped", ""]
+        left_out = []
         if dropped:
-            body.append(f"- {len(dropped)} proposal{'s' if len(dropped) > 1 else ''} cited no signal the harvest "
+            left_out.append(f"- {len(dropped)} proposal{'s' if len(dropped) > 1 else ''} cited no signal the harvest "
                         f"produced, so {'they were' if len(dropped) > 1 else 'it was'} dropped: "
                         + "; ".join(guard.literal(t) for t in dropped) + ".")
         if bad_ids:
-            body.append(f"- {bad_ids} evidence id{'s' if bad_ids > 1 else ''} the harvest didn't produce "
+            left_out.append(f"- {bad_ids} evidence id{'s' if bad_ids > 1 else ''} the harvest didn't produce "
                         f"{'were' if bad_ids > 1 else 'was'} removed from the proposals above.")
-        body.append("")
+        body += guard.details([("What was dropped", left_out)])[1:] + [""]
 
     if items:
-        body += ["**Your call:** reply on this issue with `accept 1 3`, `reject 2: why`, or `defer 4`. You apply what "
-                 "you accept (or ask a session to). Unanswered items stay open and come back as one line.", ""]
+        body[asks:asks] = ["## What you need to do", "", "Reply on this issue with `accept 1 3`, `reject 2: why`, or "
+                           "`defer 4`. You apply what you accept (or ask a session to). Unanswered items stay open and "
+                           "come back as one line.", ""]
     footer = [f"factory improve · [run]({run_url})"]
     if previous:
         footer.append(f"last report #{previous['number']}")

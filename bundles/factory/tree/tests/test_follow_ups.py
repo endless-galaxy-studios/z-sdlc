@@ -32,16 +32,41 @@ class Parse(unittest.TestCase):
         self.assertEqual([i["id"] for i in items], ["F1", "F2"])
         self.assertTrue(all(i["checked"] for i in items))
         self.assertEqual(items[0]["title"], "Render `{param: msg}` errors (web)")
-        self.assertIn("Do the thing", items[1]["text"])
+        self.assertEqual((items[1]["text"], items[1]["why"]), ("Do the thing\\.", "Out of scope\\."))
+        # Each has a divider before it and a small heading of its own, its box under it (CD, 2026-12-23). The divider has a
+        # blank line on each side, or GitHub would make the paragraph above it a heading, and no item's text takes it in.
+        self.assertIn(fu.OPEN + "\n\n---\n\n### F1: ", body)
+        self.assertEqual(body.count("\n\n---\n\n"), 2)
+        self.assertNotIn("---", "".join(i["text"] + i["why"] for i in items))
+        self.assertIn("\n\n---\n\n### F2: Follow\\-up 2\n\n- [x] File this as an issue\n\nDo the thing\\.\n\n**Why not now:** Out of scope\\.\n\n"
+                      + fu.CLOSE, body)
 
     def test_unchecked_and_edited_items(self):
-        body = rendered([item(1), item(2)]).replace("- [x] **F2", "- [ ] **F2")
-        self.assertEqual([(i["id"], i["checked"]) for i in fu.parse(body)], [("F1", True), ("F2", False)])
+        body = rendered([item(i) for i in range(1, 6)]).replace("\n", "\r\n")  # as GitHub saves an edit made on its page
+        parts = body.split("### ")
+        parts[2] = parts[2].replace("- [x]", "- [ ]")
+        parts[3] = parts[3].replace("- [x] File this as an issue", "")
+        parts[4] = parts[4].replace("Do the thing\\.", "Do this instead.\r\n\r\n- and [x] this")
+        items = fu.parse("### ".join(parts))
+        # Only a tick files one: a box CD deleted counts as unticked.
+        self.assertEqual([(i["id"], i["checked"]) for i in items],
+                         [("F1", True), ("F2", False), ("F3", False), ("F4", True), ("F5", True)])
+        self.assertEqual(items[3]["text"], "Do this instead.\n\n- and [x] this")
+
+    def test_a_pr_opened_with_the_one_line_form_still_files(self):
+        body = (f"{fu.EXECUTE_MARKER}\n{fu.OPEN}\n- [x] **F1: Add a \\`label\\`**: It has none\\. _Not now: Out of scope\\._\n"
+                f"- [ ] **F2: Second**: Later.\n{fu.CLOSE}\n")
+        self.assertEqual(fu.parse(body), [
+            {"id": "F1", "checked": True, "title": "Add a `label`", "text": "It has none\\.", "why": "Out of scope\\."},
+            {"id": "F2", "checked": False, "title": "Second", "text": "Later.", "why": ""}])
 
     def test_only_inside_the_markers_and_no_duplicates(self):
         body = "- [x] **F1: outside**: x\n" + fu.OPEN + "\n- [x] **F1: a**: x\n- [x] **F1: b**: y\n" + fu.CLOSE
         self.assertEqual([i["title"] for i in fu.parse(body)], ["a"])
         self.assertEqual(fu.parse("no checklist"), [])
+        body = "### F1: outside\n- [x] File this as an issue\n" + fu.OPEN + ("\n### F1: a\n\n- [x] File this as an issue\n\nx\n"
+                "### F1: b\n\n- [x] File this as an issue\n\ny\n") + fu.CLOSE
+        self.assertEqual([(i["title"], i["text"]) for i in fu.parse(body)], [("a", "x")])
 
     def test_direct_fix_body_has_no_checklist(self):
         body = rendered([item(1)], "implement")
@@ -100,6 +125,30 @@ class Provenance(unittest.TestCase):
                          {"pr": 32, "item": "F1"})
         self.assertIsNone(fu.provenance({"user": {"id": 1}, "body": body}))
         self.assertIsNone(fu.provenance({"user": {"id": fu.APP_USER_ID}, "body": "nothing"}))
+
+    def test_the_issue_in_two_parts(self):
+        item = {"id": "F2", "text": "A short label people can read\\.", "why": "No user need stated\\."}
+        body = fu.issue_body(item, 32, 30, "2026-12-22")
+        top, record = body.split("<details>")
+        self.assertEqual(top, "## What's going on\n\nA short label people can read\\.\n\n## What you need to do\n\nNothing yet. The "
+                              "factory triages this, then holds it: add `factory:go` to start the next stage.\n\n")
+        self.assertIn("### What happened\n\nThe factory proposed this as follow-up F2 while it executed the plan for #30, in PR "
+                      "#32. You kept it when you merged that PR on 2026-12-22, so it was filed.\n\n"
+                      "### Why it wasn't done then\n\nNo user need stated\\.\n\n</details>\n\n<!-- factory-follow-up: ", record)
+        # Text CD edited in the checklist, with no reason in it, is kept as it is.
+        plain = fu.issue_body({"id": "F2", "text": "Just this, _now_."}, 32, 30)
+        self.assertIn("## What's going on\n\nJust this, _now_.\n", plain)
+        self.assertNotIn("Why it wasn't", plain)
+        self.assertIn("You kept it when you merged that PR, so", plain)
+
+    def test_the_guard_s_own_item_splits(self):
+        # The item as the guard writes it into the PR's checklist, read back as main() reads it.
+        import implement_guard as guard
+        body = "\n".join([fu.OPEN, *guard.later([{"title": "Label", "summary": "Add a label.", "why_not_now": "Out of scope: later."}],
+                                                "###", box=True, ids=True), fu.CLOSE])
+        issue = fu.issue_body(fu.parse(body)[0], 32, 30)
+        self.assertIn("## What's going on\n\nAdd a label\\.\n", issue)
+        self.assertIn("### Why it wasn't done then\n\nOut of scope\\: later\\.\n", issue)
 
 
 if __name__ == "__main__":

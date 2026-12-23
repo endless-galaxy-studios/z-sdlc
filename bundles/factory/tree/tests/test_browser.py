@@ -1006,7 +1006,7 @@ class EvidenceInThePR(unittest.TestCase):
         self.assertIn("Step 2, `after.png` (screenshot): the score stays at 0 **Shows the bug.**", text)
         self.assertIn("Dropped by the factory: `stray.png`", text)
 
-    def test_the_videos_chapters_go_under_its_link(self):
+    def test_the_video_is_linked_on_top_and_its_chapters_are_in_the_dropdown(self):
         chapters = [{"step": 1, "at_ms": 4920, "text": "Step 1: the board"},
                     {"step": None, "at_ms": 61999, "text": "Watch: drag *the* card"},
                     {"step": 2, "at_ms": 3723000, "text": "Step 2: the card moved"}]
@@ -1021,7 +1021,17 @@ class EvidenceInThePR(unittest.TestCase):
         self.assertNotIn("chapters", "\n".join(guard.evidence_lines(self.record(), {"report": "11"}, RUN, "7")))
         from test_implement_guard import Revise
         comment = guard.revise_comment(Revise().ok(), 1, 3, RUN, ["a"], evidence=lines)
-        self.assertIn("### Browser evidence\n\n" + "\n".join(lines[:at + 3]), comment)
+        # The links are on top, where CD sees there's a video; its chapters lead the dropdown's list.
+        top, _, record = comment.partition(f"<details><summary>{guard.DETAILS}</summary>")
+        self.assertEqual(at, 0)
+        self.assertIn("\n\n**Browser evidence,** from this run, kept 90 days: [report, with the video](", top)
+        self.assertNotIn("chapters", top)
+        self.assertIn("### Browser evidence\n\n" + "\n".join(lines[1:4]), record)
+        # Why none is shown is on top; with nothing uploaded, what each file shows is only in the dropdown.
+        self.assertEqual(guard.evidence_parts(["- Not shown: a bad name. The run's artifacts still hold it."]),
+                         (["", "**Browser evidence** isn't shown: a bad name. The run's artifacts still hold it."], []))
+        self.assertEqual(guard.evidence_parts(["- Step 1, `a.png`: x"]), ([], ["- Step 1, `a.png`: x"]))
+        self.assertEqual(guard.evidence_parts([]), ([], []))
 
     def test_chapters_that_dont_check_are_refused(self):
         good = {"step": 1, "at_ms": 10, "text": "Step 1: the board"}
