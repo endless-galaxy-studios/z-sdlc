@@ -864,6 +864,19 @@ class Resolve(ReviseGate):
         self.data[self.RUNS]["workflow_runs"].append({"id": 2, "display_title": "factory-revise: PR #5 claim-901"})
         self.held("busy")
 
+    def test_the_run_that_asked_for_the_sweep_as_it_ended_holds_nothing(self):
+        # A revision's last job starts the conflict sweep while the run is still in progress (FINISHED_RUN).
+        self.data[self.RUNS]["workflow_runs"].append({"id": 2, "display_title": "factory-revise: PR #5 claim-901"})
+        for finished, said in (("2", "none\n"), ("3", "busy\n"), ("", "busy\n")):
+            with self.subTest(finished=finished):
+                self.env["FINISHED_RUN"] = finished
+                r = self.run_resolve("--check")
+                self.assertEqual((r.returncode, r.stdout), (0, said), r.stderr)
+        self.env["FINISHED_RUN"] = "2) | halt"
+        r = self.run_resolve("--check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("isn't a run's ID", r.stdout)
+
     def test_runs_of_other_prs_and_its_own_dont_hold_it(self):
         self.data[self.RUNS]["workflow_runs"].append({"id": 2, "display_title": "factory-revise: PR #51 claim-none"})
         r = self.run_resolve()

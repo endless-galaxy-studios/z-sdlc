@@ -37,6 +37,36 @@ Each entry contains:
 
 ---
 
+## 2026-12-23: a PR whose own last push conflicts is found when its stage ends (the factory imported from the incubator, 60e26f2..7b681eb)
+
+**Origin:** the live trials of the gate changes. CD: "apparently there's an issue with 38?", then "fix both" and "import it into z-sdlc".
+
+**What happened:** two issues ran at once, and each edited its own row of the deliverable catalog, one below the other. One PR's last push, its records, conflicted with the default branch. The conflict sweep ran on a push to the default branch and once a day, so nothing looked. GitHub runs no CI on a conflicted PR, so the finished PR stayed a draft and nothing said why. v5.0.0 has the same gap.
+
+The first fix started the sweep on GitHub's `workflow_run` event, and never ran: GitHub sent no such event for a run the workflow token had started, which is every stage's. Its tests checked the trigger's shape, which was right, so they passed; its first live chance showed it.
+
+**Changes made:**
+
+1. **`bundles/factory/tree/templates/factory-plan.yml`**, **`factory-implement.yml`**, **`factory-revise.yml`**, **`factory-revise-doc.yml`**: the last job (`drain`), which already hands over to the reply handler, also dispatches the sweep. A failed dispatch never fails the stage.
+2. **`bundles/factory/tree/templates/factory-conflicts.yml`**: a `finished_run` input, the stage's own run. **`revise_gate.sh`**: that run doesn't hold its own PR as "another revision is running".
+3. **`bundles/factory/tree/resolve_notice.py`**: a held PR's notice names the new moment.
+4. **`bundles/factory/tree/tests/test_conflicts.py`**, **`tests/test_revise_gate.py`**; **`process/factory.md`** § Resolving conflicts.
+5. The incubator took z-sdlc's fix for opening a release PR, so both copies match.
+
+**Run live** in the incubator: a stage's end started the sweep, which read that run as finished: a plan's (51298287506, then 51303289445), an implementation's (51305829479, then 51308903718) and a revision's (51277219460, then 51277540860). A sweep that resolves a conflicted PR ran the same night, started by hand (51259091869), up to the first limit below.
+
+**Not run live yet:** the sweep started by a document revision's end (the same step as the others), and one that finds a conflict that way.
+
+**Known limits,** both seen live that night:
+- When the default branch has also changed a workflow file, the factory's App can't push the merge, and the PR says to merge it by hand.
+- The publish guard counts a moved file as deleted and added again, so moving large finished documents can pass its size cap and refuse the stage's commits.
+
+**Checked:** the import's proof at 7b681eb: the incubator takes the bundle with nothing changed, and an empty project renders all 27 templates, passes the policy and passes every test.
+
+**Upgrading:** nothing to do. The migration delivers the bundle's files, and the broker's files didn't change, so a production host needs nothing.
+
+---
+
 ## 2026-12-23: What the factory posts opens with what CD decides (the factory imported from the incubator, 2ae7796..60e26f2)
 
 **Origin:** CD, for "all bodies as it relates to GitHub issues, PRs, etc." (the 2026-12-22 entry on GitHub bodies below). That entry

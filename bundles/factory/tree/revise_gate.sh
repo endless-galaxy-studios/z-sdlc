@@ -301,10 +301,13 @@ if [ "$kind" = resolve ] || [ "$kind" = ci ]; then
   if [ -z "$why" ]; then
     flow=factory-revise
     if [ "$stage" != code ]; then flow=factory-revise-doc; fi
+    # The run whose last job asked for this sweep (FINISHED_RUN) has done its work, and holds nothing.
+    finished=${FINISHED_RUN:-0}
+    [[ $finished =~ ^[0-9]+$ ]] || { echo "::error::FINISHED_RUN isn't a run's ID"; exit 1; }
     for status in queued in_progress waiting pending requested; do
       # A failed read fails the gate: whether one is running isn't known.
       titles=$(gh api "repos/$GH_REPO/actions/workflows/$flow.yml/runs?status=$status&per_page=100" \
-               --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID:-0}) | .display_title") \
+               --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID:-0} and .id != ${finished:-0}) | .display_title") \
         || { echo "::error::the PR's revise runs couldn't be read"; exit 1; }
       if grep -qE "^$flow: PR #$PR( |$)" <<< "$titles"; then why=busy; break; fi
     done

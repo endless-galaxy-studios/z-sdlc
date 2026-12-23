@@ -771,8 +771,13 @@ Each is resolved by its revise workflow, the split `factory-revise-trigger.yml` 
 PR, `factory-revise-doc.yml` for a spec or plan PR (§ A spec or plan PR, below).
 
 **The conflict sweep** (`factory-conflicts.yml`) finds them. It runs on every push to the default branch (a merge,
-almost always: CD's starts it, and so does one by the App's token), daily as a backstop, and when CD dispatches it,
-one sweep at a time (a newer push replaces a waiting sweep).
+almost always: CD's starts it, and so does one by the App's token), from the last job of each stage that writes a PR
+(plan, implement and the two revise stages), daily as a backstop, and when CD dispatches it, one sweep at a time (a newer
+push replaces a waiting sweep). The stage's end is for a PR whose own push conflicts with a default branch that moved while
+the stage ran: no merge follows to find it, and GitHub runs no CI on a conflicted PR, so a finished one stayed a draft with
+nothing said (CD's live trials, 2026-12-23). The stage dispatches the sweep with its own run (`finished_run`), which holds
+nothing. It isn't a `workflow_run` trigger: GitHub sent no such event for a run the workflow token started, which is every
+stage's.
 - **The check,** a hosted job with read scopes and no agent, checks out the default branch with its whole history and
   tests each PR in scope against its head (`open_work.py conflicts`: `git merge-tree` on objects, running no PR's code).
   A PR that merges cleanly is left alone, even behind: the sweep keeps PRs mergeable, not up to date.

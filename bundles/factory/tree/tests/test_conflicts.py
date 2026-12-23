@@ -316,8 +316,8 @@ class Notices(unittest.TestCase):
         self.assertEqual(markers.find(posted["body"], "resolve"),
                          {"v": 1, "head": self.HEAD, "merged": self.MERGED, "status": "held", "why": "gate"})
         self.assertIn("production gate G2 to pass", posted["body"])
-        self.assertIn("The conflict sweep resolves it after the last gate, at the next merge into `main`, or its daily "
-                      "run.", posted["body"])
+        self.assertIn("The conflict sweep resolves it after the last gate, at the next merge into `main`, when a factory "
+                      "stage next finishes, or its daily run.", posted["body"])
         # The same head and reason again: nothing; a person's copy of the marker doesn't count.
         self.comments["repos/o/r/issues/5/comments"] = [{"id": 1, "user": {"id": APP_ID, "type": "Bot"},
                                                           "body": posted["body"]}]
@@ -492,7 +492,7 @@ class Writer(unittest.TestCase):
                                                                       "head": "c" * 40})
         self.assertIn("the conflict sweep starts two resolves at a time, the oldest PRs first, and this PR waits its "
                       "turn. The next sweep checks it again and resolves it when its turn comes, at the next merge into "
-                      "`main`, or its daily run.",
+                      "`main`, when a factory stage next finishes, or its daily run.",
                       notice[0]["body"])
 
     def test_a_turn_notice_changes_no_resolve_state(self):
@@ -570,6 +570,22 @@ class Workflow(unittest.TestCase):
         self.assertIn("cron", on["schedule"][0])
         self.assertIn("pr", on["workflow_dispatch"]["inputs"])
         self.assertEqual(self.flow["concurrency"], {"group": "factory-conflicts"})
+
+    def test_each_stage_that_writes_a_pr_starts_it_as_it_ends(self):
+        # A PR's own last push conflicted, and nothing looked until the next merge (CD's live trials, 2026-12-23).
+        import yaml
+        for name in ("plan", "implement", "revise", "revise-doc"):
+            with self.subTest(name):
+                jobs = yaml.safe_load((FACTORY.parent / "workflows" / f"factory-{name}.yml").read_text())["jobs"]
+                step = jobs["drain"]["steps"][-1]
+                self.assertEqual(step["run"], 'gh workflow run factory-conflicts.yml --ref "$DEFAULT_BRANCH" -f finished_run="$RUN_ID"')
+                self.assertIs(step["continue-on-error"], True)
+        # GitHub sent no workflow_run event for a stage's end, since the workflow token starts each: the first version
+        # of this never ran, and its tests passed.
+        self.assertNotIn("workflow_run", self.flow[True])
+        self.assertIn("finished_run", self.flow[True]["workflow_dispatch"]["inputs"])
+        for job, step in (("check", 1), ("writer", -1)):
+            self.assertEqual(self.jobs[job]["steps"][step]["env"]["FINISHED_RUN"], "${{ inputs.finished_run }}")
 
     def test_the_check_reads_and_runs_no_agent(self):
         check = self.jobs["check"]

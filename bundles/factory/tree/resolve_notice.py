@@ -158,9 +158,9 @@ def body():
 
 
 # A hold's notice, by its reason: the conflict sweep tries again once the reason is gone, and CD may dispatch a resolve.
-# The sweep runs at each merge into the default branch and daily (a lift starts one too): NEXT says when, since nothing
-# starts it the moment a hold ends.
-NEXT = "at the next merge into `{default}`, or its daily run"
+# The sweep runs at each merge into the default branch, at the end of each stage that writes a PR, and daily (a lift
+# starts one too): NEXT says when, since nothing starts it the moment a hold ends.
+NEXT = "at the next merge into `{default}`, when a factory stage next finishes, or its daily run"
 HELD = {
     "gate": "Not resolved yet: this execution still has production gate {gate} to pass, and merging `{default}` in now "
             "would change the code the gates run on. The conflict sweep resolves it after the last gate, " + NEXT + ".",

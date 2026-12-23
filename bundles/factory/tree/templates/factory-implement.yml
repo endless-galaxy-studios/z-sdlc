@@ -1794,3 +1794,15 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           gh workflow run factory-reply.yml --ref "$DEFAULT_BRANCH" -f item="$ITEM" -f source=drain -f finished_run="$RUN_ID"
+
+      # What this run pushed can conflict with a default branch that moved while it worked: no merge follows to find it,
+      # and GitHub runs no CI on a conflicted PR (process/factory.md § Resolving conflicts). A dispatch, not the sweep's
+      # own workflow_run trigger: GitHub sent none for a run the workflow token started, which is every stage's.
+      - name: Look for conflicts
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: gh workflow run factory-conflicts.yml --ref "$DEFAULT_BRANCH" -f finished_run="$RUN_ID"
