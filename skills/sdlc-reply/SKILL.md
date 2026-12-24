@@ -75,6 +75,7 @@ Write for CD (`[sdlc-root]/process/writing-for-cd.md`): plain words, the answer 
 - `continue`: what the factory takes from CD's reply into the stage, in a sentence. The writer adds the line that says which stage restarts, so don't repeat it.
 - `revise`: answer any question the reply asks, then say only that a revision starts. Never describe the change: the revision decides it from CD's reply, and never reads your answer.
 - `carry-on`: what the factory will do, in a sentence.
+- **While the held work waits for a gate's results** (`effects` says so), say which results you got, and never that they're accepted, complete or taken as the gate's result: that isn't yours to judge. When `effects` says the work goes on waiting, say what the reply leaves out, from the comment in `thread` that asks for it; the writer adds how to post it. When it says the work starts and the reply gives none of the values asked for ("all looks fine"), say the work goes on and will ask for them.
 - `unclear`: one question, with what each reading would do, so CD can answer in a word.
 
 Never say the factory did or will do something your action doesn't do. Say things in CD's terms, never the context file's: no field names (`state.stage`, `row`, `allowed`) and nothing about what you can or can't see of the thread.
@@ -88,6 +89,7 @@ Return JSON in the output schema (`.github/factory/reply.schema.json`): `action`
 | Case | Do this |
 |---|---|
 | A reply asks two things that are two different actions | The one it asks the factory to do; the answer covers the other. If both are moves, `unclear` |
+| A session's note on a gate still in progress | `answer`, briefly: what it says, and that the work still waits for the results |
 | A reply is only thanks or an acknowledgement | `answer`, briefly, saying nothing moves |
 | A reply answers a question the factory never asked | `answer`, saying what the factory is waiting on, if anything |
 | On an improve report (`item.kind` `improve`) | `answer`. CD's `accept 1 3` and `reject 2: why` lines are the weekly harvest's, not yours: they never reach you |

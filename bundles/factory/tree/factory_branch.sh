@@ -55,7 +55,9 @@
 #                         guard finds what the job handed over with it), the
 #                         checkout is detached at the new base (the writer's checkout is always the base its
 #                         commits sit on), and the first pass's refs/factory/head and $RUNNER_TEMP/out are
-#                         cleared, for the guard to check the commits again there. Exit 3: they don't replay
+#                         cleared, for the guard to check the commits again there. What the run wrote of its own
+#                         commits, in its files, messages and $RUNNER_TEMP/result.json, names the replayed ones
+#                         (moved_commits.py). Exit 3: they don't replay
 #                         cleanly (a conflict, or a commit the default branch already made), and the
 #                         checkout is left as it was. Where both sides only added lines at the same place in the
 #                         changelog or the catalog (each run's entry at the changelog's top, its row at the catalog's
@@ -103,6 +105,8 @@ fetch() {
 
 # replay <tree> <from> <to>: cherry-pick from..to onto the worktree <tree>'s HEAD, one commit at a time, each with
 # its own committer (the runner has no identity; the author and message come with the pick), and print the new head.
+# Each gets a new SHA, so what it says of the run's earlier commits is said of the new ones (moved_commits.py): the
+# pairs are left in moved-commits beside the tree, for the run's result.
 # Fails on a conflict, and on a commit that comes out empty (the default branch already made it).
 # Two runs that both add a changelog entry, or a catalog row, add them at the same place, which git calls a conflict.
 # keep-both merges those two files instead: the run's entry above the default branch's in the changelog (newest
@@ -110,7 +114,9 @@ fetch() {
 # two moved Next IDs (two plans). It is set on these cherry-picks alone, through an attributes file beside the tree,
 # so the repository's own merges are as they were.
 replay() {
-  local tree=$1 attrs="${1%/*}/attributes" c
+  local tree=$1 attrs="${1%/*}/attributes" picked="${1%/*}/picked-commits" c onto head
+  onto=$(g -C "$tree" rev-parse HEAD) || return 1
+  : > "$picked"
   printf '%s\n' "/ops/sdlc/process/sdlc_changelog.md merge=factory-newest-first" \
     "/docs/_index.md merge=factory-appended" > "$attrs"
   for c in $(g rev-list --reverse "$2..$3"); do
@@ -120,8 +126,11 @@ replay() {
         -c merge.factory-newest-first.driver="bash '$here/factory_branch.sh' keep-both replayed %O %A %B" \
         -c merge.factory-appended.driver="bash '$here/factory_branch.sh' keep-both main %O %A %B next-id" \
         cherry-pick --allow-empty "$c" >&2 || return 1
+    echo "$c $(g -C "$tree" rev-parse HEAD)" >> "$picked"
   done
-  g -C "$tree" rev-parse HEAD
+  head=$(python3 -I "$here/moved_commits.py" commits "$tree" "$onto" "$picked" "${tree%/*}/moved-commits") || return 1
+  g -C "$tree" checkout -q --detach "$head" >&2 || return 1
+  echo "$head"
 }
 
 case "$cmd" in
@@ -283,6 +292,8 @@ print(bad[0] if bad else "")' "$here" "$stage")
     g checkout -q --detach "$onto"
     g update-ref -d refs/factory/head 2> /dev/null || true
     rm -rf "$RUNNER_TEMP/out"
+    # The PR's description and comments come from the result: it names the published commits too.
+    if [ -f "$RUNNER_TEMP/result.json" ]; then python3 -I "$here/moved_commits.py" result "$work/moved-commits" "$RUNNER_TEMP/result.json" >&2; fi
     echo "$onto"
     ;;
 

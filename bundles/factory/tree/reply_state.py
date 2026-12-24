@@ -86,6 +86,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import gates  # noqa: E402
 import halt  # noqa: E402
 import json_lines  # noqa: E402
 import implement_guard  # noqa: E402
@@ -289,6 +290,28 @@ def owed(app_comments, settled):
                             **({"gate": data["gate"]} if isinstance(data.get("gate"), str)
                                and re.fullmatch(r"G[1-9][0-9]?", data["gate"]) else {})})
     return list(out.values())
+
+
+def first_asked(comments, app_id, gate_id):
+    """The App's comment that first asked CD for the gate, or None."""
+    for c in sorted(comments, key=lambda c: (c["created_at"], c["id"])):
+        name, payload = gates.parse_marker(c.get("body")) or (None, {})
+        if is_app(c.get("user") or {}, app_id) and name == gates.REQUEST \
+                and (payload.get("request") or {}).get("gate") == gate_id:
+            return c
+    return None
+
+
+def results_given(written, asked, gate_id, is_cd, is_session):
+    """Whether CD has answered what a gate done by hand asks for (report_back.py), in anything written since it was
+    first asked for (asked: that comment). Any words of CD's own do: CD never says a thing twice. A session of CD's
+    writes on these threads as it works, too, so its comment counts when a line of it opens with "<gate>'s results:":
+    one that said "Gate G1 isn't done yet", beside four of its 62 values, read as the answer (#494)."""
+    since = asked and asked["created_at"]
+    # The mark may close, or the line end, in the colon's place: "**G1's results.**", "## G1's results".
+    opens = re.compile(rf"^[ \t#*_]*(?:gate )?{re.escape(gate_id)}['\u2019]s results?[ \t*_]*(?:[:.]|\r?$)", re.I | re.M)
+    return any((c.get("body") or "").strip() and (since is None or c["created_at"] > since) and is_cd(c.get("user"))
+               and (not is_session(c.get("user")) or opens.search(c["body"])) for c in written)
 
 
 EPOCH = "1970-01-01T00:00:00Z"
@@ -612,6 +635,9 @@ class GitHub:
         at = dt.datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
         return (at - dt.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    def is_session(self, user):
+        return self.people.is_session(user)
+
     def is_cd(self, user):
         try:
             return self.people.is_cd(user)
@@ -643,6 +669,13 @@ class CachedGitHub(GitHub):
             if p["repo"] == self.repo and hit and hit[0] == issue:
                 out.append({**p, "kind": hit[1]})
         return sorted(out, key=lambda p: p["number"])
+
+
+def as_submitted(reviews, inline):
+    """A PR's inline comments, each said when its review was submitted, however long before it was drafted: it counts
+    from then, so a cutoff between the two never makes it history."""
+    submitted = {r["id"]: r["created_at"] for r in reviews}
+    return [{**c, "created_at": max(c["created_at"], submitted.get(c.get("review"), ""))} for c in inline]
 
 
 def gather(gh, key, app_id, sources="all", open_pr=False):
@@ -694,11 +727,7 @@ def gather(gh, key, app_id, sources="all", open_pr=False):
         if t != item["issue"]:
             got = gh.reviews(t)
             reviews += got
-            # An inline comment is said when its review is submitted, however long before it was drafted: it counts
-            # from then, so a cutoff between the two never makes it history.
-            submitted = {r["id"]: r["created_at"] for r in got}
-            inline += [{**c, "created_at": max(c["created_at"], submitted.get(c.get("review"), ""))}
-                       for c in gh.inline(t)]
+            inline += as_submitted(got, gh.inline(t))
     app_comments = sorted((c for c in comments if is_app(c["user"], app_id)), key=lambda c: (c["created_at"], c["id"]))
     replies = [{**c, "kind": "comment"} for c in comments if not is_app(c["user"], app_id)] + reviews + inline
     if sources == "issue":
@@ -733,6 +762,14 @@ def read(gh, key, app_id, finished_run=None, sources="all", registry=None, cap=N
     st = state(item, labels, app_comments, gh.runs(), registry, finished_run,
                follow_up=item["issue"] is not None and filed_follow_up(issue, app_id), unfinished=records, heads=heads,
                takeable={(r["kind"], r["id"]) for r in replies if r.get("cd")})
+    for hold in st["owed"] if sources == "all" else []:
+        # What it waits for isn't given yet, so no reply starts it (reply_act.settle). Where report_back.py looks: the PR
+        # that asked, and the issue.
+        if hold.get("gate"):
+            asked_at = first_asked(app_comments, app_id, hold["gate"])
+            there = [r for r in replies if asked_at is None or r["on"] in (asked_at.get("on"), item["issue"])]
+            if not results_given(there, asked_at, hold["gate"], gh.is_cd, gh.is_session):
+                hold["missing"] = True
     book = ledger(app_comments)
     cutoff = history_cutoff(book, app_comments, cap)
     todo = pending(replies, book, cutoff, st["revise_started"], item["kind"] == "improve")

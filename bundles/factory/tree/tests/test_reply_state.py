@@ -13,6 +13,7 @@ import unittest
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 
+import gates  # noqa: E402
 import markers  # noqa: E402
 import questions  # noqa: E402
 import reply_state as rs  # noqa: E402
@@ -435,6 +436,9 @@ class Rows(unittest.TestCase):
         self.assertEqual(self.choose(["factory:advisor"])[:2], ("anything else", ["answer", "unclear"]))
 
 
+SESSION = {"login": "sessions[bot]", "id": 77, "type": "Bot"}
+
+
 class FakeGitHub:
     """reply_state.GitHub's reads, from fixed data."""
 
@@ -474,7 +478,10 @@ class FakeGitHub:
     def is_cd(self, user):
         if self.cd_fails:
             raise rs.Failed("the permission check failed")
-        return user == CD
+        return user in (CD, SESSION)
+
+    def is_session(self, user):
+        return user == SESSION
 
 
 def issue(n, labels, state="open", user=CD, body="", pull=False):
@@ -680,6 +687,30 @@ class Owed(unittest.TestCase):
         # Malformed or another version: not a held step.
         bad = app(5, markers.marker("owed", {"v": 2, "workflow": "factory-plan.yml", "item": 7, "run": 72}), T1)
         self.assertEqual(rs.owed([bad], set()), [])
+
+    def test_a_hold_for_a_gates_results_says_while_theyre_missing(self):
+        asked = app(20, gates.marker(gates.REQUEST, {"request": {"gate": "G2"}, "run_url": "https://run"}) + "\nDo it.", T2)
+        hold = app(21, markers.marker("owed", {"v": 1, "workflow": "factory-implement.yml", "item": 7, "run": 71, "gate": "G2"})
+                   + "\nWaiting for you.", T3)
+        plain = app(22, markers.marker("owed", {"v": 1, "workflow": "factory-plan.yml", "item": 7, "run": 72}) + "\nHeld.", T3)
+
+        def missing(*said, on=40):
+            gh = FakeGitHub([issue(7, ["factory:gate"], user={"id": APP, "type": "Bot"}), issue(40, [], pull=True)],
+                            [pull(40, "factory/7-impl"), pull(41, "factory/7-plan")],
+                            {7: [hold, plain], 40: [asked], 41: []})
+            gh._comments[on] = gh._comments[on] + list(said)
+            return [(o["run"], o.get("missing")) for o in rs.read(gh, "7", APP)["state"]["owed"]]
+
+        waits, given = [(71, True), (72, None)], [(71, None), (72, None)]
+        self.assertEqual(missing(), waits)
+        self.assertEqual(missing(c(30, T4, "Checked it, all looks fine.", SESSION)), waits)
+        self.assertEqual(missing(c(30, T4, "**G2's results.** `version`: abc", SESSION)), given)
+        self.assertEqual(missing(c(30, T4, "nothing to report"), on=7), given)
+        # On another PR of the issue: report_back.py, which the held run reads, doesn't look there.
+        self.assertEqual(missing(c(30, T4, "**G2's results.** `version`: abc", SESSION), on=41), waits)
+        # From before the gate was asked for, or not CD's.
+        self.assertEqual(missing(c(30, T1, "nothing to report")), waits)
+        self.assertEqual(missing(c(30, T4, "G2's results: abc", {"login": "pm", "id": 5, "type": "User"})), waits)
 
     def test_waiting_is_cds_pending_replies(self):
         world = Read().world()

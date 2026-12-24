@@ -207,8 +207,10 @@ PY
   fi
   # The plan as it is on the default branch, and its next gate this PR hasn't passed (by the broker's results):
   # the one gate a revision may stop before. Empty when the plan has none left, and in a project with no
-  # production tier (no operations catalog), where no gate can run.
-  next_gate=""
+  # production tier (no operations catalog), where no gate can run. gate_asked: execution is stopped at that gate
+  # already (the tracker says so, whatever became of the request for it), so the work before it was done, and a revision
+  # that moves the PR leaves what was asked behind.
+  next_gate="" gate_asked=""
   if [ -n "$plan" ]; then
     if ! gh api "repos/$GH_REPO/contents/$plan" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/plan.md" 2> /dev/null; then
       plan="" gate_state=unknown
@@ -221,12 +223,14 @@ import json_lines  # noqa: E402
 factory, plan, comments, app_id, pr = sys.argv[1:]
 state = gates.pr_state(json_lines.read(comments), int(app_id), int(pr))
 try:
-    print(next((g["id"] for g in gates.parse_gates(pathlib.Path(plan).read_text())
-                if gates.gate_status(state, g["id"])[0] != "done"), ""))
+    gate = next((g["id"] for g in gates.parse_gates(pathlib.Path(plan).read_text())
+                 if gates.gate_status(state, g["id"])[0] != "done"), "")
+    print(gate + (" asked" if gate and (state["tracker"] or {}).get("stopped_at") == gate else ""))
 except gates.Invalid:
     sys.exit(3)
 PY
 ) || { echo "::warning::couldn't read the gates of $plan: no production gate for this revision"; next_gate=""; gate_state=unknown; }
+      case $next_gate in *" asked") gate_asked=yes next_gate=${next_gate% asked} ;; esac
     fi
   fi
 fi
@@ -384,6 +388,7 @@ if [ "$revision" -gt "$REVISION_LIMIT" ]; then count="Revision $revision, past t
     echo "merge_first=$merge_first"
   else
     echo "plan=$plan"; echo "next_gate=$next_gate"; echo "merge_first=$merge_first"
+    if [ -n "$gate_asked" ]; then echo "gate_asked=yes"; fi
     # An execution whose plan or gates couldn't be read: whether a gate is left isn't known (a carry-on's finish).
     if [ "${execution:-}" = yes ] && [ "${gate_state:-}" = unknown ]; then echo "gates_unknown=yes"; fi
   fi

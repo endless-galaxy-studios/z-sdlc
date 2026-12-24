@@ -169,6 +169,8 @@ jobs:
       # The plan an execution PR executes, and its next gate this PR hasn't passed; empty for a direct fix.
       plan: ${{ steps.gate.outputs.plan }}
       next_gate: ${{ steps.gate.outputs.next_gate }}
+      # yes when execution is stopped at that gate already.
+      gate_asked: ${{ steps.gate.outputs.gate_asked }}
       # yes when an execution's plan or gates couldn't be read: whether a gate is left isn't known.
       gates_unknown: ${{ steps.gate.outputs.gates_unknown }}
       # A revision: whether it merges the default branch first when they conflict (yes), the PR is into another branch
@@ -262,7 +264,8 @@ jobs:
         --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
         --security-opt systempaths=unconfined
     outputs:
-      result: ${{ steps.claude.outputs.structured_output }}
+      # The agent's, or the package step's when it made it a stop before the gate.
+      result: ${{ steps.package.outputs.result || steps.claude.outputs.structured_output }}
       prepared: ${{ steps.prepare.outcome }}
       # A resolve: the default branch's commit the job merged in, whether it merged cleanly (nothing to resolve), and what
       # stopped it before the agent: a workflow the merge brings in, or a conflicted dependency file.
@@ -555,6 +558,7 @@ jobs:
         env:
           RESULT: ${{ steps.claude.outputs.structured_output }}
           MERGED: ${{ steps.prepare.outputs.merged }}
+          GATE_ASKED: ${{ needs.gate.outputs.gate_asked }}
         run: |
           set -euo pipefail
           # Nothing the agent started may outlive its step, and git runs only on a repository that checks out.
@@ -571,6 +575,17 @@ jobs:
                  else (.resolve | length) == 0 end)
           ' > /dev/null || { echo "::error::the agent's result breaks the output rules"; exit 1; }
           status=$(printf '%s' "$RESULT" | jq -r .status)
+          # A revision that finished on a PR stopped at its next gate already has moved the PR past what was asked, which
+          # nobody can approve any more. So it stops before the gate, as an agent that says so itself does, and the factory
+          # asks again at the new commit (D4 rule 17): agents sometimes say only that they're done. Not one that changed
+          # nothing (the request stands) or left something for CD's call.
+          if [ "$status" = done ] && [ "$GATE_ASKED" = yes ] && [ "${RESOLVE:-}" != true ] && [ -z "${CI_RUN:-}" ] \
+             && [ "$(git -c core.hooksPath=/dev/null rev-list --count HEAD "^$BASE")" != 0 ] \
+             && ! printf '%s' "$RESULT" | jq -e 'any(.responses[]; .action == "needs-your-call")' > /dev/null; then
+            status=awaiting-approval
+            printf 'result=%s\n' "$(printf '%s' "$RESULT" | jq -c '.status = "awaiting-approval" | .gate = env.NEXT_GATE')" >> "$GITHUB_OUTPUT"
+            echo "The revision finished, and $NEXT_GATE was asked for on an older commit: asking again." >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "status=$status" >> "$GITHUB_OUTPUT"
           if [ "${RESOLVE:-}" != true ] && [ -n "${MERGED:-}" ] && { [ "$status" = failed ] || { [ "$status" = escalated ] \
                && { [ "$(printf '%s' "$RESULT" | jq '.responses | length')" = 0 ] \
@@ -731,7 +746,7 @@ jobs:
         shell: bash
         env:
           EXEC: ${{ steps.claude.outputs.execution_file }}
-          RESULT: ${{ steps.claude.outputs.structured_output }}
+          RESULT: ${{ steps.package.outputs.result || steps.claude.outputs.structured_output }}
           LOST: ${{ steps.lost.outputs.why }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}

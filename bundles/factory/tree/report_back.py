@@ -6,9 +6,10 @@ Usage: python3 -I report_back.py missing <issue> <pr> <plan path> [--gate <G1>] 
   Prints the gate's ID when its values are asked for and CD has written nothing since it was first asked for, on the PR
   (a comment, a review or a line of one) or on the issue; prints nothing otherwise. --gate: the gate to look at (the report job's, whose result isn't posted
   yet); without it, the last gate the PR's results show done. --words: where to write what the hold says to CD.
-  Any reply from CD counts, "nothing to report" included: this says whether CD has answered, and the agent, which reads
-  the answer, whether every value is there (process/production-gates.md § At a Gate). A reply to an earlier request for
-  the same gate counts too: CD never says a thing twice.
+  Any words of CD's own count, "nothing to report" included; a session of CD's opens its comment with "G1's results:",
+  so its other notes there don't (reply_state.results_given). This says whether CD has answered, and the agent, which
+  reads the answer, whether every value is there (process/production-gates.md § At a Gate). A reply to an earlier
+  request for the same gate counts too: CD never says a thing twice.
        python3 -I report_back.py replies <issue> <pr>
   Everything CD has written on the PR and the issue, oldest first, as [{"author", "created_at", "on", "body"}]: where the
   restarted agent finds the values, wherever CD posted them. The reply handler answers a reply in any of those places
@@ -35,25 +36,14 @@ import settings  # noqa: E402
 
 def thread(gh, issue, pr):
     """(the PR's comments, everything written on the PR and the issue), as the reply handler reads them."""
-    on_pr = gh.comments(pr)
-    return on_pr, [*on_pr, *gh.reviews(pr), *gh.inline(pr), *gh.comments(issue)]
+    on_pr, reviews = gh.comments(pr), gh.reviews(pr)
+    return on_pr, [*on_pr, *reviews, *reply_state.as_submitted(reviews, gh.inline(pr)), *gh.comments(issue)]
 
 
 def last_done(state):
     """The newest gate whose result says it's done, by the order the PR's requests were posted in."""
     return next((e["request"]["gate"] for e in reversed(state["requests"])
                  if gates.gate_status(state, e["request"].get("gate"))[0] == "done"), None)
-
-
-def first_asked(on_pr, app_id, gate_id):
-    """When the PR first asked CD for the gate, or None."""
-    for c in sorted(on_pr, key=lambda c: (c["created_at"], c["id"])):
-        user = c.get("user") or {}
-        name, payload = gates.parse_marker(c.get("body")) or (None, {})
-        if user.get("type") == "Bot" and user.get("id") == app_id and name == gates.REQUEST \
-                and (payload.get("request") or {}).get("gate") == gate_id:
-            return c["created_at"]
-    return None
 
 
 def asked_back(plan_text, gate_id):
@@ -64,9 +54,9 @@ def asked_back(plan_text, gate_id):
         return {"Report back": "This step's results, as its section in the plan asks for them: it couldn't be shown here."}
 
 
-def missing(on_pr, written, plan_text, app_id, pr, is_cd, gate_id=None):
+def missing(on_pr, written, plan_text, app_id, pr, who, gate_id=None):
     """The gate CD hasn't answered, as gates.parse_gates gives it, or None. on_pr: the PR's comments, which hold its
-    requests and results; written: everything on the PR and the issue."""
+    requests and results; written: everything on the PR and the issue; who: people.People, which says who wrote it."""
     gate_id = gate_id or last_done(gates.pr_state(on_pr, app_id, pr))
     if gate_id is None:
         return None
@@ -74,10 +64,8 @@ def missing(on_pr, written, plan_text, app_id, pr, is_cd, gate_id=None):
     # Only a gate CD does by hand: the runner's own results carry its values, and a release gate is a check it makes.
     if g["block"] is not None or g["release"] or not text.reports(asked_back(plan_text, gate_id)):
         return None
-    since = first_asked(on_pr, app_id, gate_id)
-    answered = any((c.get("body") or "").strip() and (since is None or c["created_at"] > since) and is_cd(c.get("user"))
-                   for c in written)
-    return None if answered else g
+    asked = reply_state.first_asked(on_pr, app_id, gate_id)
+    return None if reply_state.results_given(written, asked, gate_id, who.is_cd, who.is_session) else g
 
 
 def words(repo, pr, plan_text, g):
@@ -89,6 +77,7 @@ def words(repo, pr, plan_text, g):
         "it uses its results.", "",
         "**Post this here or on that PR,** and the work goes on by itself:", "", asks, "",
         "- **Nothing to report?** Say so, and it goes on.",
+        f"- **A Claude session** opens its comment with `{g['id']}'s results:`, so its other notes aren't taken for them.",
         "- **Not done yet?** It has to be done first: the request on that PR has the steps, and a Claude session can "
         "handle them when you tell it to. Until the results are posted, nothing more runs."])
 
@@ -118,7 +107,7 @@ def main(argv):
     # From the default branch, as the broker reads it: what CD approved.
     content = reply_state.gh_lines("api", f"repos/{repo}/contents/{a.plan}", "--jq", "{content}")[0]["content"]
     plan_text = base64.b64decode(content).decode()
-    g = missing(on_pr, written, plan_text, app_id, a.pr, gh.people.is_cd, a.gate)
+    g = missing(on_pr, written, plan_text, app_id, a.pr, gh.people, a.gate)
     if g:
         if a.words:
             pathlib.Path(a.words).write_text(words(repo, a.pr, plan_text, g) + "\n")

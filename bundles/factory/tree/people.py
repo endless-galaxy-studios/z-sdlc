@@ -56,14 +56,19 @@ class People:
         self.sessions = (sessions_login() if sessions is None else sessions).casefold()
         self._seen = {}
 
+    def is_session(self, user):
+        """Whether user is the App CD's own Claude Code sessions work as."""
+        login = user.get("login") if isinstance(user, dict) and user.get("type") == "Bot" else None
+        # GitHub keeps [bot] for Apps and App names are unique; its APIs have given a login in another case.
+        return bool(self.sessions) and isinstance(login, str) and login.casefold() == self.sessions
+
     def is_cd(self, user):
         """Whether user ({login, type}) is CD. Raises Unknown when the permission check failed."""
         if not isinstance(user, dict):
             return False
         login = user.get("login")
         if user.get("type") == "Bot":
-            # GitHub keeps [bot] for Apps and App names are unique; its APIs have given a login in another case.
-            return bool(self.sessions) and isinstance(login, str) and login.casefold() == self.sessions
+            return self.is_session(user)
         if user.get("type") != "User":
             return False
         if not isinstance(login, str) or not LOGIN.fullmatch(login):

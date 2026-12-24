@@ -497,7 +497,7 @@ class Schemas(unittest.TestCase):
 class Writers(unittest.TestCase):
     """Each writer's needs-input comment, run as Actions runs the step, with a stand-in gh."""
 
-    def post(self, workflow, step, result, **env):
+    def post(self, workflow, step, result, checked=None, **env):
         import yaml
         from test_starts import GH
         steps = [s for j in yaml.safe_load((FACTORY.parent / "workflows" / workflow).read_text())["jobs"].values()
@@ -511,9 +511,13 @@ class Writers(unittest.TestCase):
             issue = {"user": {"id": 1}, "body": "", "labels": [], "state": "OPEN"}
             (root / "fixture.json").write_text(json.dumps({"issue": issue, "repos/o/r/issues/7": issue}))
             (root / "gh.log").write_text("")
+            (root / "temp").mkdir()
+            if checked:
+                (root / "temp" / "result.json").write_text(checked)
             full = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "GH_TOKEN": "t", "GH_REPO": "o/r",
                     "FAKE_GH_FIXTURE": str(root / "fixture.json"), "FAKE_GH_LOG": str(root / "gh.log"),
                     "GITHUB_OUTPUT": str(root / "out"), "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                    "RUNNER_TEMP": str(root / "temp"),
                     "ISSUE_NUMBER": "7", "RUN_URL": RUN, "RESULT": json.dumps(result), **env}
             r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", steps[0]["run"]], env=full,
                                cwd=root, capture_output=True, text=True)
@@ -544,6 +548,16 @@ class Writers(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("question 1 has 1 options", r.stdout)
         self.assertIn("questions.py check triage", step("factory-triage.yml", "Validate the result")["run"])
+
+    def test_the_comment_names_the_commits_as_published(self):
+        # The check step's result.json, renamed when the commits moved (moved_commits.py), is what the comment is made from.
+        result = {"status": "needs-input", "reason": "The script is at f44ca35c.", "notes": "", "questions": [FORMATS],
+                  "document": "", "title": "", "findings": [], "deferred": [], "outbound": []}
+        moved = json.dumps({**result, "reason": "The script is at f62ddb86."})
+        for there, said in ((None, "f44ca35c"), (moved, "f62ddb86")):
+            r, body, _ = self.post("factory-plan.yml", "Comment and label", result, checked=there, STAGE="plan", PR_URL="", PARTS="")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"The script is at {said}.", body)
 
     def test_plan(self):
         result = {"status": "needs-input", "reason": "A choice for @cd.", "notes": "What was found.",

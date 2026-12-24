@@ -237,6 +237,110 @@ class Commits(unittest.TestCase):
         _, paths = self.check()
         self.assertEqual(paths, ["api/pytest.ini", "web/package.json"])
 
+    def on_the_base(self, files):
+        """Files the default branch holds already."""
+        for path, text in files.items():
+            self.write(path, text)
+        self.commit("base files")
+        self.base = self.rev("HEAD")
+
+    def move(self, old, new, edit=""):
+        text = (self.src / old).read_text()
+        (self.src / old).unlink()
+        self.write(new, text + edit)
+
+    @staticmethod
+    def document(name, size):
+        return "".join(f"{name} line {n}: {'x' * 60}\n" for n in range(size // 80))
+
+    def test_a_moved_file_counts_once(self):
+        # A finished deliverable's documents move to completed/, the plan with a Status line added: about 900 KB of
+        # patches when each move is a file deleted and another added (#62's last stage was refused for that).
+        self.on_the_base({f"docs/work/d{n}.md": self.document(f"d{n}", 150_000) for n in range(3)})
+        for n in range(3):
+            self.move(f"docs/work/d{n}.md", f"docs/work/completed/d{n}.md", "**Status:** Complete\n")
+        self.commit("archive")
+        _, paths = self.check()
+        # The other checks still see both paths.
+        self.assertEqual(paths, sorted(f"docs/work/{d}d{n}.md" for d in ("", "completed/") for n in range(3)))
+
+    def test_moving_many_files_counts_each_once(self):
+        self.on_the_base({f"docs/a/{n}.md": self.document(f"a{n}", 400) for n in range(guard.MAX_FILES + 1)})
+        for n in range(guard.MAX_FILES):
+            self.move(f"docs/a/{n}.md", f"docs/b/{n}.md")
+        self.commit("move")
+        # Moved on, in a later commit: still the same file.
+        self.move("docs/b/0.md", "docs/c/0.md")
+        self.commit("move again")
+        self.check()
+
+    def test_moving_more_files_than_the_cap_is_refused(self):
+        self.on_the_base({f"docs/a/{n}.md": self.document(f"a{n}", 400) for n in range(guard.MAX_FILES + 1)})
+        for n in range(guard.MAX_FILES + 1):
+            self.move(f"docs/a/{n}.md", f"docs/b/{n}.md")
+        self.commit("move")
+        with self.assertRaisesRegex(guard.Refused, rf"^{guard.MAX_FILES + 1} files changed"):
+            self.check()
+
+    def test_a_large_file_may_move_and_change(self):
+        self.on_the_base({"docs/log.md": self.document("log", guard.MAX_BLOB_BYTES + 50_000)})
+        self.move("docs/log.md", "docs/old/log.md", "one more line\n")
+        self.commit("move")
+        self.check()
+
+    def test_a_path_used_again_is_a_file_of_its_own(self):
+        self.on_the_base({"docs/log.md": self.document("log", guard.MAX_BLOB_BYTES + 50_000),
+                          **{f"docs/a/{n}.md": self.document(f"a{n}", 400) for n in range(guard.MAX_FILES)}})
+        # Moved on twice, edited each time: every version keeps the large file's allowance.
+        self.move("docs/log.md", "docs/b.md", "one\n")
+        self.commit("move")
+        self.move("docs/b.md", "docs/c.md", "two\n")
+        self.commit("move on")
+        self.check()
+        shutil.rmtree(pathlib.Path(self.tmp.name) / "dst")
+        # Another large file where it stood for a while doesn't.
+        self.write("docs/b.md", self.document("new", guard.MAX_BLOB_BYTES + 50_000))
+        self.commit("another")
+        with self.assertRaisesRegex(guard.Refused, "a file version is"):
+            self.check()
+        shutil.rmtree(pathlib.Path(self.tmp.name) / "dst")
+        # Nor is a new file at a path another moved from the same file.
+        run("git", "checkout", "-q", "-B", "try", self.base, cwd=self.src)
+        for n in range(guard.MAX_FILES):
+            self.move(f"docs/a/{n}.md", f"docs/z/{n}.md")
+        self.commit("archive")
+        self.write("docs/a/0.md", "Moved to docs/z.\n")
+        self.commit("leave a note")
+        with self.assertRaisesRegex(guard.Refused, rf"^{guard.MAX_FILES + 1} files changed"):
+            self.check()
+
+    def test_a_moved_file_written_anew_counts_whole(self):
+        self.on_the_base({f"docs/{n}.md": self.document(f"d{n}", 150_000) for n in range(4)})
+        for n in range(4):
+            (self.src / f"docs/{n}.md").unlink()
+            self.write(f"docs/new/{n}.md", self.document(f"other{n}", 150_000).replace("x", "y"))
+        self.commit("replace")
+        with self.assertRaisesRegex(guard.Refused, "patches are"):
+            self.check()
+
+    def test_a_move_is_still_checked_at_both_its_paths(self):
+        self.on_the_base({".github/notes.md": self.document("n", 2_000), "docs/n.md": self.document("m", 2_000)})
+        for old, new in ((".github/notes.md", "docs/notes.md"), ("docs/n.md", ".github/n.md")):
+            with self.subTest(old):
+                run("git", "checkout", "-q", "-B", "try", self.base, cwd=self.src)
+                self.move(old, new)
+                self.commit("move")
+                with self.assertRaisesRegex(guard.Refused, "own configuration"):
+                    self.check()
+                shutil.rmtree(pathlib.Path(self.tmp.name) / "dst")
+
+    def test_a_credential_in_a_moved_file_is_still_found(self):
+        self.on_the_base({"docs/n.md": self.document("n", 4_000)})
+        self.move("docs/n.md", "docs/m.md", "ghp_" + "a" * 36 + "\n")
+        self.commit("move")
+        with self.assertRaisesRegex(guard.Refused, "credential-like"):
+            self.check()
+
     def test_accepts_a_lockfile(self):
         self.write("web/package-lock.json", "{}\n")
         self.write("api/uv.lock", "version = 1\n")

@@ -1031,6 +1031,15 @@ def commit_changes(sha, auto=None):
     return git("diff-tree", "-r", "-z", "--no-renames", "--root", "--no-commit-id", sha, binary=True)
 
 
+def moves(against):
+    """{new path: old path} of the files one commit moved, as git's rename detection sees them (a moved file may be
+    edited too). against: diff-tree's own words for what the commit is compared with. Only the caps read it, so a move
+    is one file and its patch is what changed in it: every other check sees both paths (commit_changes)."""
+    fields = git("diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--name-status", *against, binary=True).split(b"\0")
+    return {new.decode(errors="replace"): old.decode(errors="replace")
+            for _, old, new in zip(fields[0::3], fields[1::3], fields[2::3])}
+
+
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -1244,22 +1253,33 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
                     raise Refused(f"{path}: the merge commit still holds a conflict marker")
     elif merges:
         raise Refused("the commits include a merge")
+    # What each commit is compared with: its parent, or git's own merge for a resolve's.
+    against = {sha: [auto, sha] if sha == merge else ["--root", "--no-commit-id", sha] for sha in commits}
     # Every commit, not only the final tree: each is pushed and each can be checked out.
-    paths = set()
-    for sha in commits:
+    # moved: where a file now at a path was on the base; origin: the same for each version of a file; left: the paths
+    # moved away from, and not used again since.
+    paths, moved, origin, left = set(), {}, {}, set()
+    for sha in reversed(commits):
+        # Oldest first, each move followed back to the path the file had on the base.
+        renames, names = moves(against[sha]), set()
+        came = {new: moved.get(old, old) for new, old in renames.items()}
+        moved = {**{path: was for path, was in moved.items() if path not in renames.values()}, **came}
         raw = commit_changes(sha, auto if sha == merge else None)
         fields = raw.split(b"\0")
         for meta, path in zip(fields[0::2], fields[1::2]):
             if not meta:
                 continue
-            new_mode = meta.decode().split()[1]
+            _, new_mode, _, blob, _ = meta.decode().split()
             try:
                 name = path.decode()
             except UnicodeDecodeError:
                 raise Refused("a changed file's name isn't UTF-8")
             if new_mode in (SYMLINK, GITLINK):
                 raise Refused(f"{name}: symlinks and submodules aren't allowed")
-            paths.add(name)
+            names.add(name)
+            origin[blob] = moved.get(name, name)
+        paths |= names
+        left = (left - names) | set(renames.values())
     infrastructure = fallback_paths()
     for path in sorted(paths):
         why = refused(path, infrastructure)
@@ -1271,8 +1291,9 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
         outside = [path for path in sorted(paths) if not path.startswith(allowed)]
         if outside:
             raise Refused(f"{outside[0]}: this stage may only change {' or '.join(allowed)}")
-    if len(paths) > MAX_FILES:
-        raise Refused(f"{len(paths)} files changed (cap {MAX_FILES})")
+    files = len(paths - left)
+    if files > MAX_FILES:
+        raise Refused(f"{files} files changed (cap {MAX_FILES})")
     # Every object the push would carry (commits with all their headers, trees with their names,
     # every file version including ones a later commit deletes): blobs size-capped, and the raw bytes
     # of all of them scanned. diff-tree --binary encodes binary contents and log formats skip extra
@@ -1295,17 +1316,16 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
         size = int(size)
         body = raw[header_end + 1:header_end + 1 + size]
         pos = header_end + 1 + size + 1
-        if kind == "blob" and size > MAX_BLOB_BYTES and not grows_a_large_file(base, names.get(sha), size):
+        if kind == "blob" and size > MAX_BLOB_BYTES and not grows_a_large_file(base, origin.get(sha, names.get(sha)), size):
             raise Refused(f"a file version is {size} bytes (cap {MAX_BLOB_BYTES})")
         if TOKEN.search(body.decode("latin-1")):
             raise Refused(f"a {kind} contains a credential-like string")
     # Each commit's patch (binary contents included) and message, not just the final diff.
     total = 0
     for sha in commits:
-        against = [auto, sha] if sha == merge else ["--root", "--no-commit-id", sha]
-        patch = git("diff-tree", "-p", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "-U0",
-                    *against, binary=True)
-        total += len(patch)
+        patch, size = (git("diff-tree", "-p", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "-U0",
+                           how, *against[sha], binary=True) for how in ("--no-renames", "-M"))
+        total += len(size)
         # Hunk by hunk: an added line that starts with `++` is still an added line (a `+++` test would skip it). The
         # whole-object scan above already sees every new file version; this names the commit.
         for _, _, text in added_lines(patch.decode("utf-8", errors="replace")):

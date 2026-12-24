@@ -1142,7 +1142,8 @@ jobs:
           LEFTOVERS: ${{ needs.plan.outputs.leftovers }}
         run: |
           set -euo pipefail
-          printf '%s' "$RESULT" > result.json
+          # The check step's copy when there is one: it names the run's commits as published (moved_commits.py).
+          if [ -f "$RUNNER_TEMP/result.json" ]; then cp "$RUNNER_TEMP/result.json" result.json; else printf '%s' "$RESULT" > result.json; fi
           printf '%s' "${PARTS:-[]}" > parts.json
           .github/factory/report.sh check plan result.json '[.reason, .notes, .questions[]]'
           status=$(jq -r .status result.json)

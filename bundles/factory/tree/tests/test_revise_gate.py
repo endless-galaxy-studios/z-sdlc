@@ -384,6 +384,37 @@ class Code(ReviseGate):
                 # Gates it couldn't read: whether one is left isn't known, so a carry-on never marks the PR ready.
                 self.assertEqual(self.outputs().get("gates_unknown"), unknown)
 
+    def test_it_says_when_execution_is_stopped_at_that_gate_already(self):
+        def stopped(gate, user=APP_USER_ID, kind="Bot"):
+            return comment(gates.marker(gates.TRACKER, {"plan": LITE_PLAN, "stopped_at": gate}) + "\nhuman text", user, kind)
+
+        def asked(gate):
+            # As the factory posts it: the marker holds only these of the request.
+            name, payload = gates.parse_marker(passed(gate)[0]["body"])
+            payload["request"] = {k: payload["request"][k] for k in ("attempt", "digest", "gate", "kind")}
+            return comment(gates.marker(name, payload) + "\nhuman text")
+        digest = gates.parse_marker(asked("G1")["body"])[1]["request"]["digest"]
+        rejected = comment(gates.marker(gates.RESULT, {"digest": digest, "status": "rejected", "unsigned": True}) + "\nhuman text")
+        for name, comments, want in (
+                ("never stopped", [], ("G1", None)),
+                ("waiting", [stopped("G1"), asked("G1")], ("G1", "yes")),
+                ("rejected", [stopped("G1"), asked("G1"), rejected], ("G1", "yes")),
+                # No request to be found: a release gate's is its release PR, and one can fail to be built.
+                ("stopped, nothing asked", [stopped("G1")], ("G1", "yes")),
+                # Past G1 and not at G2 yet: the work before G2 may be unfinished.
+                ("on to the next", [stopped(""), *passed("G1")], ("G2", None)),
+                ("a tracker left at the last", [stopped("G1"), *passed("G1")], ("G2", None)),
+                ("stopped at the next", [stopped("G2"), *passed("G1"), asked("G2")], ("G2", "yes")),
+                ("all passed", [stopped(""), *passed("G1"), *passed("G2")], ("", None)),
+                ("by someone else", [stopped("G1", 1, "User")], ("G1", None))):
+            with self.subTest(name):
+                self.fresh()
+                self.data["repos/o/r/issues/5/comments"] += comments
+                self.execution([("docs/current_work/sdlc-lite/d19_x_result.md", "added")])
+                r = self.run_gate("code", 3)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual((self.outputs()["next_gate"], self.outputs().get("gate_asked")), want)
+
     def test_no_gate_without_a_production_tier(self):
         # A project with no production tier has no operations catalog: no gate can run there.
         (self.factory / "production" / "ops.json").unlink()
@@ -985,6 +1016,72 @@ class CiFix(ReviseGate):
         r = self.run_ci()
         self.assertEqual(r.returncode, 1)
         self.assertIn("isn't an open factory code PR", r.stdout + r.stderr)
+
+
+class Packaged(unittest.TestCase):
+    """factory-revise.yml's package step: a revision that only says it's done, on a PR stopped at its next gate
+    already, stops before that gate. One did say so, and the request at the older commit waited (#504)."""
+
+    def package(self, result, commits=1, **env):
+        from test_starts import step
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo, checks = root / "repo", root / "checks"
+            repo.mkdir()
+            checks.mkdir()
+            (checks / "agent_job.sh").write_text('#!/usr/bin/env bash\necho "$*" >> "$CALLS"\n')
+            (checks / "agent_job.sh").chmod(0o755)
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgSign=false", *args],
+                                      cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "the PR's head")
+            base = git("rev-parse", "HEAD")
+            for n in range(commits):
+                git("commit", "-q", "--allow-empty", "-m", str(n))
+            r = subprocess.run(["bash", "-c", step("factory-revise.yml", "Package the commits")["run"]], cwd=repo,
+                               env={**os.environ, "CHECKS": str(checks), "CALLS": str(root / "calls"), "BASE": base,
+                                    "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": str(root / "out"),
+                                    "GITHUB_STEP_SUMMARY": str(root / "summary"), "PLAN": LITE_PLAN, "NEXT_GATE": "G2",
+                                    "GATE_ASKED": "yes", "RESOLVE": "", "CI_RUN": "", "MERGED": "",
+                                    "RESULT": json.dumps(result), **env}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = dict(line.split("=", 1) for line in (root / "out").read_text().splitlines())
+            return out, (root / "calls").read_text()
+
+    DONE = {"status": "done", "gate": "", "summary": "Say so\nput back.", "resolve": [],
+            "responses": [{"request": "Put it back", "action": "done", "note": "Did."}]}
+
+    def test_done_becomes_a_stop_before_the_gate(self):
+        out, calls = self.package(self.DONE)
+        self.assertEqual(out["status"], "awaiting-approval")
+        self.assertEqual(json.loads(out["result"]), {**self.DONE, "status": "awaiting-approval", "gate": "G2"})
+        self.assertIn(" awaiting-approval done? escalated awaiting-approval\n", calls)
+
+    def test_what_stays_as_the_agent_said(self):
+        asks = {**self.DONE, "responses": [*self.DONE["responses"], {"request": "x", "action": "needs-your-call", "note": "y"}]}
+        for name, result, commits, env in (
+                ("the gate was never asked for", self.DONE, 1, {"GATE_ASKED": ""}),
+                ("it changed nothing", self.DONE, 0, {}),
+                ("it left a call for CD", asks, 1, {}),
+                ("escalated", {**self.DONE, "status": "escalated"}, 1, {}),
+                ("stopped there itself", {**self.DONE, "status": "awaiting-approval", "gate": "G2"}, 1, {}),
+                ("a resolve", {**self.DONE, "responses": []}, 1, {"RESOLVE": "true"}),
+                ("a CI fix", {**self.DONE, "responses": []}, 1, {"CI_RUN": "9"})):
+            with self.subTest(name):
+                out, _ = self.package(result, commits, **env)
+                self.assertEqual(out, {"status": result["status"]})
+
+    def test_the_jobs_after_it_read_what_the_step_decided(self):
+        from test_starts import jobs
+        revise = jobs("factory-revise.yml")
+        self.assertEqual(revise["revise"]["outputs"]["result"],
+                         "${{ steps.package.outputs.result || steps.claude.outputs.structured_output }}")
+        self.assertEqual(revise["gate"]["outputs"]["gate_asked"], "${{ steps.gate.outputs.gate_asked }}")
+        self.assertIn("needs.revise.outputs.status == 'awaiting-approval'", revise["stop-at-gate"]["if"])
+        metrics = next(x for x in revise["revise"]["steps"] if x.get("name") == "Record the run's metrics")
+        self.assertEqual(metrics["env"]["RESULT"], revise["revise"]["outputs"]["result"])
 
 
 class StopAtGate(ReviseGate):

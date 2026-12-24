@@ -238,7 +238,8 @@ def carry_on_case(now):
     revise: CD's requests a revision kept for the next one (reply_state.py's kept), which that revision answers;
     explain: a spec or plan PR (CD's merge is what starts the next stage); gate: a fresh gate request at the code PR's
     head (the issue is at factory:gate); resume: the next segment of execution is held for CD's reply (a factory-owed
-    implement run), so it's re-run; continue: the code PR's head is its newest unfinished-work record's, so implement
+    implement run), so it's re-run; waits: that segment is held for a gate's results, which nobody has given yet
+    (settle), and a session's "carry on" isn't them; continue: the code PR's head is its newest unfinished-work record's, so implement
     carries on from there; retired: that record is a retired advisor comparison's, which implement no longer continues;
     unfinished: a draft whose current head still has work left (unfinished.head_state: a revision that ran out of time,
     production gates still to pass, or a head that moved past an unfinished stop with no record that the work got
@@ -257,10 +258,12 @@ def carry_on_case(now):
         return "explain", pr["number"]
     if pr["kind"] != "impl":
         return None, None
-    if now["state"].get("label") == "factory:gate":
+    held = [o for o in now["state"].get("owed") or [] if o["workflow"] == "factory-implement.yml"]
+    # A segment held for a gate's results comes after that gate, so the label is only one that wasn't taken off.
+    if now["state"].get("label") == "factory:gate" and not any(o.get("gate") for o in held):
         return "gate", pr["number"]
-    if any(o["workflow"] == "factory-implement.yml" for o in now["state"].get("owed") or []):
-        return "resume", pr["number"]
+    if held:
+        return ("waits" if all(o.get("missing") for o in held) else "resume"), pr["number"]
     rec = (now["state"].get("unfinished") or {}).get(str(pr["number"]))
     # A question stop's record (asked) is continued by CD's answer to the question, never by a carry-on.
     if rec and rec.get("head") == pr.get("head") and not rec.get("asked"):
@@ -292,13 +295,19 @@ def effects(read):
     """What each action the classifier may pick does here, in words: it picks by what CD asked for, never by what a
     word in the reply resembles."""
     st, row = read["state"], read["row"]
-    held = ", ".join(f"`{o['workflow']}`" for o in st.get("owed") or [])
+    held = ", ".join(f"`{o['workflow']}`" for o in st.get("owed") or [] if not o.get("missing"))
     then = f", then starts the held {held} (it waited for this reply)" if held else "; nothing moves"
     out = {"answer": "posts your answer" + then, "unclear": "posts your question back" + then}
-    gate = next((o["gate"] for o in st.get("owed") or [] if o.get("gate")), None)
-    if gate:
-        out["answer"] += (f". The held work waits for CD's results from production gate {gate}, which CD did by hand: a "
-                          "reply that gives them, or says there is nothing to report, is this action, never a revision")
+    hold = next((o for o in st.get("owed") or [] if o.get("gate")), None)
+    if hold and hold.get("missing"):
+        out["answer"] += (f". The held `{hold['workflow']}` goes on waiting: it needs the results of production gate "
+                          f"{hold['gate']}, done by hand, and no reply gives them yet. A session's reply counts as them only "
+                          f"when it opens with \"{hold['gate']}'s results:\"")
+    elif hold:
+        out["answer"] += (f". The held work waits for CD's results from production gate {hold['gate']}, which CD did by "
+                          "hand: a reply that gives them, or says there is nothing to report, is this action, never a "
+                          "revision. The work reads the reply for each value the gate asks for, and stops to ask for any "
+                          "that's missing")
     stage = label_stage(st)
     stop = (st.get("conflicted") or {}).get(str(read.get("target")), {})
     last = stop.get("status", "stopped")
@@ -340,6 +349,8 @@ def effects(read):
             "explain": f"says what CD's merge of PR #{pr} starts; nothing else moves (a spec or plan PR is ready)",
             "gate": f"asks for a fresh production gate run at PR #{pr}'s head (it never approves one)",
             "resume": f"starts the next segment of PR #{pr}'s execution, held for this reply",
+            "waits": f"nothing: the next segment of PR #{pr}'s execution waits for a production gate's results, which no "
+                     "reply gives yet",
             "continue": f"carries the unfinished execution in PR #{pr} on from where it stopped",
             "retired": f"nothing: PR #{pr} is a retired advisor comparison's, which the factory no longer continues",
             "parked": f"nothing: the factory can't tell PR #{pr}'s execution finished, so it stays a draft",
@@ -613,11 +624,24 @@ def owe(gh, issue, workflow, item, run, cutoff=None, gate=None, said=None):
 
 def settle(now, action):
     """How the claim settles the held steps: {"rerun": [...]} for an answer (the step runs, with CD's reply in its
-    thread), {"dropped": [...]} when CD's reply asked for something else; None when there are none."""
-    runs = [o["run"] for o in now["state"].get("owed") or []]
+    thread), {"dropped": [...]} when CD's reply asked for something else; None when there are none. An answer leaves a
+    step whose gate results still aren't given held: it would only hold again, and ask again."""
+    other = action in ("revise", "continue", "carry-on")
+    runs = [o["run"] for o in now["state"].get("owed") or [] if other or not o.get("missing")]
     if not runs:
         return None
-    return {"dropped": runs} if action in ("revise", "continue", "carry-on") else {"rerun": runs}
+    return {"dropped": runs} if other else {"rerun": runs}
+
+
+STILL_TEXT = ("**Still waiting for {gate}'s results:** no reply gives them yet, so the work after that step doesn't start. The "
+              "comment that asks for them lists what to post, and a Claude session opens its comment with `{gate}'s "
+              "results:`.")
+
+
+def still_waits(now):
+    """What an answer says of a step it leaves held (settle), so no reply reads as if the results were taken."""
+    gate = next((o["gate"] for o in now["state"].get("owed") or [] if o.get("missing")), None)
+    return "\n\n" + STILL_TEXT.format(gate=gate) if gate else ""
 
 
 RERUN_FAILED = ("The held `{workflow}` didn't start again: GitHub refused its re-run ({why}). Re-run [its run]({url}) "
@@ -659,6 +683,8 @@ CARRY_ON_TEXT = {
     "gate": "**Carrying on:** the factory asks for a fresh production gate run at #{pr}'s current head. It never "
             "approves one: approve the gate run when you want it to run.",
     "resume": "**Carrying on:** the factory starts the next segment of #{pr}'s execution, which waited for your reply.",
+    # What it waits for is said by still_waits.
+    "waits": "**Not carried on.**",
     "continue": "**Carrying on:** the factory continues the unfinished execution in #{pr} from where it stopped.",
     "retired": "**Not carried on:** #{pr} is a retired advisor comparison's: review it as it is, or close it.",
     "parked": "**Not carried on:** the factory can't tell #{pr}'s execution finished, so it stays a draft. Mark it "
@@ -694,11 +720,11 @@ def carry_on(gh, now, where, base, replies, answer, owed, dropped, classified_as
     kept = (now["state"].get("kept") or {}).get(str(pr), 0)
     text = (answer.strip() + "\n\n" if answer.strip() else "") \
         + CARRY_ON_TEXT[case].format(pr=pr, kept=kept, readies=readies(now, pr)) \
-        + ("" if case == "resume" else dropped)
+        + (still_waits(now) if case == "waits" else "" if case == "resume" else dropped)
     # A revision's claim is a revision's in the ledger (it takes these replies, so no other revision does), and its run
     # cites it in its title (claim-<id>), as a conflicted PR's continue does.
     payload = {**base, "action": "revise" if case == "revise" else "carry-on", "replies": ids(replies),
-               **({"owed": owed} if owed else {})}
+               **({"owed": owed} if owed and case != "waits" else {})}
     if case == "revise":
         # CD said carry on, which means finish it: the revision this starts marks the draft ready once it finishes
         # with nothing left (finish_carry_on, in factory-revise.yml's writer).
@@ -707,7 +733,7 @@ def carry_on(gh, now, where, base, replies, answer, owed, dropped, classified_as
     if case == "resume":
         # The held implement run waited for this reply: carry-on runs it (settle's rerun), not a new one.
         payload["owed"] = {"rerun": [o["run"] for o in now["state"]["owed"]
-                                     if o["workflow"] == "factory-implement.yml"]}
+                                     if o["workflow"] == "factory-implement.yml" and not o.get("missing")]}
     if case in ("ready", "merge"):
         # Before the claim: one that fails leaves the reply pending, and the next pass finds the PR handed over (merge),
         # which takes the label off if it's still there.
@@ -980,13 +1006,13 @@ def _act(gh, intake, answer="", action="", retry=False, run_id=None, only=None):
         # A held step waits for every reply: with some still pending (a partial batch), it's settled by the last.
         owed = None if only else settle(now, "answer")
         cid = post(gh, where, {**base, "action": "answer", "replies": ids(replies), **({"owed": owed} if owed else {})},
-                   why)
+                   why + still_waits(now))
         return {"did": "refused", "action": action, "comment": cid, "reran": rerun_owed(gh, now, owed)}
     if action in ANSWER_ONLY:
         # A bare "stop" settles nothing: the held step neither runs nor goes until CD halts or says more.
         owed = None if intake.get("mode") == "shortcut" or only else settle(now, action)
         cid = post(gh, where, {**base, "action": action, "replies": ids(replies), **({"owed": owed} if owed else {})},
-                   answer.strip())
+                   answer.strip() + ("" if intake.get("mode") == "shortcut" else still_waits(now)))
         return {"did": action, "comment": cid, "reran": rerun_owed(gh, now, owed)}
     if action == "continue" and continue_route(intake) != continue_route(now):
         # A retry acts on a second move, but only to do what CD was read as asking for: continue starts something
@@ -1362,10 +1388,12 @@ def main(argv):
             cutoff = argv[6] if len(argv) == 7 else None
             print(json.dumps({"owed": owe(gh, int(argv[1]), argv[2], int(argv[3]), int(argv[4]), cutoff)}))
             return 0
-        if argv[:1] == ["owe"] and len(argv) == 8 and "/" in repo and argv[1].isdigit() and argv[3].isdigit() \
+        if argv[:1] == ["owe"] and len(argv) in (8, 10) and "/" in repo and argv[1].isdigit() and argv[3].isdigit() \
                 and argv[4].isdigit() and re.fullmatch(r"factory-[a-z-]+\.yml", argv[2]) and argv[5] == "--gate" \
-                and re.fullmatch(r"G[1-9][0-9]?", argv[6]):
-            print(json.dumps({"owed": owe(gh, int(argv[1]), argv[2], int(argv[3]), int(argv[4]), gate=argv[6],
+                and re.fullmatch(r"G[1-9][0-9]?", argv[6]) \
+                and (len(argv) == 8 or (argv[8] == "--from" and re.fullmatch(TIME, argv[9]))):
+            print(json.dumps({"owed": owe(gh, int(argv[1]), argv[2], int(argv[3]), int(argv[4]),
+                                          argv[9] if len(argv) == 10 else None, gate=argv[6],
                                           said=pathlib.Path(argv[7]).read_text().strip())}))
             return 0
         if argv[:1] == ["finish-carry-on"] and len(argv) >= 3 and "/" in repo and argv[1].isdigit() \

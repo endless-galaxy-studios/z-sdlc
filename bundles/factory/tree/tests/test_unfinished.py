@@ -514,7 +514,7 @@ def report_step():
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class Report(unittest.TestCase):
     def comment(self, res, plan="", continue_pr="", paused="", knowledge=None, fixture=None, tier=None,
-                pr_url="https://github.com/o/r/pull/45", bundle="yes"):
+                pr_url="https://github.com/o/r/pull/45", bundle="yes", checked=None):
         """The report step's comment. tier: whether the copy has the production tier (its operations catalog);
         None leaves it as the project has it."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -532,9 +532,13 @@ class Report(unittest.TestCase):
             (root / "fixture.json").write_text(json.dumps({"issue": {"labels": [], "state": "OPEN"},
                                                            "repos/o/r/issues/7": {"labels": []}, **(fixture or {})}))
             (root / "gh.log").write_text("")
+            (root / "temp").mkdir()
+            if checked:
+                (root / "temp" / "result.json").write_text(json.dumps(checked))
             env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "GH_TOKEN": "t", "READ_TOKEN": "t",
                    "GH_REPO": "o/r", "FAKE_GH_FIXTURE": str(root / "fixture.json"), "FAKE_GH_LOG": str(root / "gh.log"),
                    "GITHUB_STEP_SUMMARY": str(root / "summary"), "RESULT": json.dumps(res),
+                   "RUNNER_TEMP": str(root / "temp"),
                    "PR_URL": pr_url, "PUBLISHED_HEAD": HEAD if pr_url else "", "FOCUS": "", "PLAN": plan, "BUNDLE": bundle,
                    "DEFAULT_BRANCH": "main", "RUN_ID": "9", "ISSUE_NUMBER": "7", "RUN_URL": "https://run",
                    "CONTINUE_PR": continue_pr, "PAUSED": paused}
@@ -544,6 +548,15 @@ class Report(unittest.TestCase):
                                env=env, cwd=root, capture_output=True, text=True)
             body = (root / "comment.md").read_text() if (root / "comment.md").exists() else ""
             return r, body
+
+    def test_the_comment_names_the_commits_as_published(self):
+        # The check step's copy of the result, renamed when the commits moved, is what the comment is made from.
+        old, new = result(left="Finish what f44ca35c started."), result(left="Finish what f62ddb86 started.")
+        for checked, said in ((None, "f44ca35c"), (new, "f62ddb86")):
+            r, body = self.comment(old, plan=Continue.PLAN, checked=checked)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"Finish what {said} started.", body)
+            self.assertEqual(body.count("f44ca35c") > 0, checked is None)
 
     def test_an_unfinished_stop_leads_with_its_record_and_says_how_to_carry_on(self):
         r, body = self.comment(result(left=LEFT + " See @cd and #12."), plan=Continue.PLAN)

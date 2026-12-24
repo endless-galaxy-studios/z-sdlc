@@ -53,6 +53,11 @@ class Rule(unittest.TestCase):
         permission, _ = perms({"app[bot]": "admin"})
         p = people.People(permission, sessions="")
         self.assertFalse(p.is_cd({"login": "app[bot]", "type": "Bot"}))
+        self.assertFalse(p.is_session({"login": "app[bot]", "type": "Bot"}))
+        sessions = people.People(lambda login: "admin", "Sessions[bot]")
+        for user, want in (({"login": "sessions[bot]", "type": "Bot"}, True), ({"login": "sessions[bot]", "type": "User"}, False),
+                           (CD, False), (None, False), ({"type": "Bot"}, False)):
+            self.assertEqual(sessions.is_session(user), want)
         self.assertFalse(p.is_cd({"login": "", "type": "Bot"}))
         self.assertFalse(p.is_cd(None))
         self.assertFalse(p.is_cd({"login": "cd"}), "no type: not a person")

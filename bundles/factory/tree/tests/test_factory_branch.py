@@ -3,6 +3,7 @@ fast-forwarding it in a writer job (push), and publishing a new one (onto, creat
 in for GitHub; push and create reach the local remote through a url.insteadOf rewrite of the https URL they
 build."""
 
+import json
 import os
 import pathlib
 import shutil
@@ -469,12 +470,14 @@ class NewBranch(unittest.TestCase):
         self.tmp.cleanup()
 
     def agent(self, *commits):
-        """The agent's commits on the base, (files, message) each, as the agent job bundles them."""
+        """The agent's commits on the base, (files, message) each, or a function of the commit before that gives them,
+        as the agent job bundles them."""
         agent = self.root / f"agent{len(list(self.root.glob('agent[0-9]*')))}"
         git("clone", "-q", str(self.remote), str(agent), cwd=self.root)
         git("checkout", "-q", "-B", "work", self.base, cwd=agent)
         env = {**os.environ, **self.AGENT}
-        for files, message in commits:
+        for commit in commits:
+            files, message = commit(git("rev-parse", "HEAD", cwd=agent)) if callable(commit) else commit
             write(agent, files)
             git("add", "-A", cwd=agent)
             git("commit", "-q", "-m", message, cwd=agent, env=env)
@@ -570,6 +573,66 @@ class NewBranch(unittest.TestCase):
         r = self.run_script("create", self.BRANCH)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.remote_branch(), head)
+
+    def test_what_the_run_wrote_of_its_own_commits_names_the_published_ones(self):
+        # A result doc told an operator to fetch a script from a commit GitHub never had (#494).
+        doc = "script_commit: `{}`, in short {} ({}x is no commit, nor is " + "f" * 40 + ")\nbase {}\n"
+        self.agent(({"api/b.py": "b = 1\n"}, "Add b\n\nRefs #9"),
+                   lambda old: ({"docs/x.md": doc.format(old, old[:7], old[:9], self.base)},
+                                f"Record {old[:12]}\n\nRefs #9"))
+        self.writer()
+        old = git("rev-parse", "refs/factory/head~1", cwd=self.ws)
+        result = {"summary": f"The script is at {old}.", "notes": f"{old[:8]} and {self.head[:10]}"}
+        (self.temp / "result.json").write_text(json.dumps(result))
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n"})
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+        head = self.guard_again(tip)
+        new = git("rev-parse", f"{head}~1", cwd=self.ws)
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.show(head, "docs/x.md"), doc.format(new, new[:7], old[:9], self.base))
+        self.assertEqual(git("log", "-1", "--format=%B", head, cwd=self.ws), f"Record {new[:12]}\n\nRefs #9")
+        self.assertEqual(json.loads((self.temp / "result.json").read_text()),
+                         {"summary": f"The script is at {new}.", "notes": f"{new[:8]} and {head[:10]}"})
+        # Who made it and when are the agent's still.
+        who = "--format=%an <%ae> %ad%n%cn <%ce> %cd"
+        self.assertEqual(git("log", who, "--date=raw", f"{tip}..{head}", cwd=self.ws),
+                         git("log", who, "--date=raw", f"{self.base}..{self.head}", cwd=self.ws))
+        # The writer job re-run after its push replays to the same commits, and finds its own branch.
+        self.assertEqual(self.run_script("create", self.BRANCH).returncode, 0)
+        self.writer()
+        (self.temp / "result.json").write_text(json.dumps(result))
+        self.assertEqual(self.onto().stdout, tip + "\n")
+        self.assertEqual(self.guard_again(tip), head)
+        self.assertIn(new, (self.temp / "result.json").read_text())
+
+    def test_a_later_edit_beside_a_renamed_commit_still_replays(self):
+        # Renamed as they were replayed, the run's own next commit to the line, or the one beside it, conflicted.
+        self.agent(({"api/b.py": "b = 1\n"}, "Add b"),
+                   lambda old: ({"docs/x.md": f"commit: {old}\nstate: started\n"}, "Record b"),
+                   lambda _: ({"docs/x.md": f"commit: {self.first()}\nstate: done\n", "api/c.py": "c = 1\n"}, "Finish"),
+                   lambda _: ({"docs/x.md": f"commit: {self.first()} (checked)\nstate: done\n"}, "Check"))
+        self.writer()
+        tip = self.move_main({self.WORKFLOW: "on: [push, pull_request]\n"})
+        r = self.onto()
+        self.assertEqual((r.returncode, r.stdout), (0, tip + "\n"), r.stderr)
+        git("fetch", "-q", str(self.temp / "in/onto.bundle"), "HEAD:refs/factory/head", cwd=self.ws)
+        shas = git("rev-list", "--reverse", f"{tip}..refs/factory/head", cwd=self.ws).split()
+        self.assertEqual(len(shas), 4)
+        self.assertEqual([self.show(sha, "docs/x.md") for sha in shas[1:]],
+                         [f"commit: {shas[0]}\nstate: started\n", f"commit: {shas[0]}\nstate: done\n",
+                          f"commit: {shas[0]} (checked)\nstate: done\n"])
+        self.assertEqual(self.show(shas[3], "api/c.py"), "c = 1\n")
+
+    def first(self):
+        """The agent's first commit, in the clone it's working in."""
+        agent = max(self.root.glob("agent[0-9]*"), key=lambda p: int(p.name[5:]))
+        return git("rev-list", "--reverse", f"{self.base}..HEAD", cwd=agent).split()[0]
+
+    def test_a_branch_that_doesnt_move_names_its_commits_as_they_are(self):
+        (self.temp / "result.json").write_text(json.dumps({"summary": self.head}))
+        self.assertEqual(self.onto().stdout, self.base + "\n")
+        self.assertIn(self.head, (self.temp / "result.json").read_text())
 
     def test_the_writers_fetch_starts_no_repack(self):
         # In the foreground (autoDetach off), so the trace holds all the fetch started.

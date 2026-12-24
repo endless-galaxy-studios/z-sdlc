@@ -37,6 +37,40 @@ Each entry contains:
 
 ---
 
+## 2026-12-24: a finished revision asks for its gate again, and four small factory fixes (the factory imported from the incubator, 67e2d14..da8855e)
+
+**Origin:** faults seen in the live runs of the entries below. CD: "fix the revision bug and fix the five improvements". The fifth improvement, the runner's live check refusing paths with capitals, is the incubator's own production tier and isn't imported.
+
+**What happened, and the changes made:**
+
+1. **A revision that finished asked for no gate:** its agent said only that it was done, so the request at the older commit kept waiting, which nobody could approve. Now the job that packages a revision makes it a stop before the gate when it finished with commits, left nothing for CD's call, and the gate tracker says execution was stopped at that gate already. **`revise_gate.sh`**, **`templates/factory-revise.yml`**; `process/factory.md` D4 rules 5 and 17.
+2. **The publish limits counted a moved file twice:** a move is now one file, and its patch is what changed in it. A large file may move and change too. Every other check still sees both paths. **`implement_guard.py`**.
+3. **A result doc named a commit GitHub never had:** when a run's commits move onto a newer base as they're published, they get new SHAs. What the run wrote of its earlier ones, in its files, messages, PR text and comments, now names the new ones. **`moved_commits.py`** (new), **`factory_branch.sh`**, **`templates/factory-implement.yml`**, **`templates/factory-plan.yml`**; `process/factory.md` § Publishing on a newer default branch.
+4. **Any comment by a session counted as a gate's results:** one saying the gate wasn't done yet would have. A session's comment counts now when a line of it opens with "G1's results:". CD's own words count whatever they are. The gate's request and the hold say so. **`report_back.py`**, **`reply_state.py`**, **`people.py`**, **`approval_text.py`**; `process/factory.md` D4 rule 8.
+5. **The answer to a vague reply said it was taken as the gate's result:** it now says what is still missing, and the held step stays held. **`reply_act.py`**, **`skills/sdlc-reply/SKILL.md`**.
+6. **`bundles/factory/tree/tests/test_report_back.py`**, here first: a test of 4 needed the project to have a sessions login, which the import's proof in an empty project found.
+
+**Reviewed by Codex,** two rounds: 32 findings, 17 fixed. The ones that mattered: commits were renamed while they were replayed, so a run's own next edit to that line conflicted and stopped the publish; a release gate wasn't asked for again; and a check added for the first round read a field the factory never posts, so nothing was asked again. That check is gone, so one case stays: a plan given new work before a gate that execution already stopped at can be asked for again too early, and CD's approval is what holds it.
+
+**Run live** in the incubator, through one trial that changed nothing in production (2026-12-24):
+- **Three large documents moved:** published, at about 627,000 bytes by the old count against a limit of 550,000 (51538506877).
+- **An agent told to finish as if it had forgotten the gate:** it returned `done`, and the factory asked for the gate at the new commit (51543474948). It was asked for again after a rejection too, by an agent that remembered (51540927928).
+- **A revision that only answered a question:** the request that waited stayed as it was (51544541190).
+- **A revision that left a decision for CD:** no gate asked for (51545472437).
+- **Approved with only a session's "not done yet" note posted:** the next segment held for the results (51548336638), and the note was answered as no result.
+- **"All looks fine", then "carry on", from a session:** each answered as giving no results, and nothing started (51548563894, 51549012495).
+- **Results that open with "G1's results:":** the held run started again (51548336638, attempt 2).
+
+**Not run live,** so CD hears it before a tag ships this:
+- **Commits that move as they're published:** it needs a workflow to change on the default branch during a run. The commits of the run that showed the fault were published again on a private copy of that day's default branch, by the real script: the old code made the same commits as then, and the new code names the one that was published.
+- **A release gate asked for again,** and a plan stage's commits that move: the incubator has no release branch, and the plan stage uses the same script.
+- **A "carry on" the reply agent reads as the action of that name:** in the trial it read it as needing only an answer, with the same outcome.
+- **A held step beside another one, results in a line comment, and a gate label that wasn't taken off:** unit tests only.
+
+**Checked:** the import's proof: the incubator takes the bundle with only change 6, and an empty project renders all 27 templates, passes the policy and passes every test.
+
+---
+
 ## 2026-12-23: the production operator is told when their request is off (the factory imported from the incubator, da6d87f..67e2d14)
 
 **Origin:** the live trial of the entry below, where a session had to put the operator's waiting change on hold by hand. CD: "fix 1&2".

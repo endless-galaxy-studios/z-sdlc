@@ -228,12 +228,13 @@ jobs:
 
       # A gate CD does by hand, approved with nothing posted (CD, 2026-12-22): its approval only records CD's word, so
       # the segment after it waits for the values the gate asks for, or for CD to say there are none. Any reply from CD
-      # on the PR or the issue ends the wait: the reply handler answers it and re-runs this run, which looks again.
+      # on the PR or the issue ends the wait: the reply handler answers it and re-runs this run, which looks again. Read
+      # with a reply waiting too: one that doesn't give the values must not be answered as if it did.
       - name: Did CD post what the last gate asks for
         id: values
         if: >-
           inputs.continuation != '' && inputs.continue_pr != '' && inputs.plan != '' &&
-          steps.halt.outputs.halted == '' && steps.replies.outputs.waiting == ''
+          steps.halt.outputs.halted == ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -312,16 +313,16 @@ jobs:
             .github/factory/report.sh pr-labels
             echo "go=false" >> "$GITHUB_OUTPUT"
             echo "Started nothing: #$ISSUE_NUMBER's code PR is open in #$CODE_PR" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -z "$HALTED" ] && [ -n "$VALUES_GATE" ]; then
+            python3 -I .github/factory/reply_act.py owe "$ISSUE_NUMBER" factory-implement.yml "$ISSUE_NUMBER" "$RUN_ID" \
+              --gate "$VALUES_GATE" "$RUNNER_TEMP/values.md" ${CUTOFF:+--from "$CUTOFF"} > /dev/null
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "Held for what gate $VALUES_GATE asks CD to post: CD's reply starts this run again." >> "$GITHUB_STEP_SUMMARY"
           elif [ -z "$HALTED" ] && [ -n "$WAITING" ]; then
             python3 -I .github/factory/reply_act.py owe "$ISSUE_NUMBER" factory-implement.yml "$ISSUE_NUMBER" "$RUN_ID" \
               ${CUTOFF:+--from "$CUTOFF"} > /dev/null
             echo "go=false" >> "$GITHUB_OUTPUT"
             echo "Held for CD's replies ($WAITING): the reply handler acts on them first." >> "$GITHUB_STEP_SUMMARY"
-          elif [ -z "$HALTED" ] && [ -n "$VALUES_GATE" ]; then
-            python3 -I .github/factory/reply_act.py owe "$ISSUE_NUMBER" factory-implement.yml "$ISSUE_NUMBER" "$RUN_ID" \
-              --gate "$VALUES_GATE" "$RUNNER_TEMP/values.md" > /dev/null
-            echo "go=false" >> "$GITHUB_OUTPUT"
-            echo "Held for what gate $VALUES_GATE asks CD to post: CD's reply starts this run again." >> "$GITHUB_STEP_SUMMARY"
           elif [ -z "$HALTED" ]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
@@ -1090,7 +1091,8 @@ jobs:
           BUNDLE: ${{ needs.implement.outputs.bundle }}
         run: |
           set -euo pipefail
-          printf '%s' "$RESULT" > result.json
+          # The check step's copy when there is one: it names the run's commits as published (moved_commits.py).
+          if [ -f "$RUNNER_TEMP/result.json" ]; then cp "$RUNNER_TEMP/result.json" result.json; else printf '%s' "$RESULT" > result.json; fi
           # The implement job checked the output rules; these are the posting checks.
           .github/factory/report.sh check implement result.json '[.reason, .questions[], .findings[]?.summary]'
           status=$(jq -r .status result.json)

@@ -894,6 +894,51 @@ class Act(unittest.TestCase):
         self.assertIn("The held `factory-plan.yml` won't start", gh.posts[0][1])
         self.assertEqual(gh.reruns, [])
 
+    def test_a_step_that_waits_for_a_gates_results_starts_only_once_they_are_given(self):
+        held = {"workflow": "factory-implement.yml", "item": 7, "run": 70, "at": T1, "gate": "G2"}
+        other = {"workflow": "factory-plan.yml", "item": 7, "run": 71, "at": T1}
+        still = "**Still waiting for G2's results:**"
+        for action, answer in (("answer", "Noted."), ("unclear", "Which one?"), ("continue", "")):
+            with self.subTest(action):
+                # A vague reply: it's answered, the step stays held, and the comment never reads as if it were taken.
+                gh = FakeGitHub(reading(row="in flight", actions=("answer", "unclear"), owed=[{**held, "missing": True}, other]))
+                got = ra.act(gh, {**gh.now, "mode": "classify"}, answer, action)
+                self.assertEqual((gh.marker(0)["owed"], gh.reruns, got["reran"]), ({"rerun": [71]}, [71], [71]))
+                self.assertIn(still, gh.posts[0][1])
+        gh = FakeGitHub(reading(row="in flight", actions=("answer", "unclear"), owed=[{**held, "missing": True}]))
+        ra.act(gh, {**gh.now, "mode": "classify"}, "Noted.", "answer")
+        self.assertNotIn("owed", gh.marker(0))
+        self.assertEqual(gh.reruns, [])
+        # Given: it starts, and nothing says it waits.
+        gh = FakeGitHub(reading(row="in flight", actions=("answer", "unclear"), owed=[held]))
+        ra.act(gh, {**gh.now, "mode": "classify"}, "Got G2's results.", "answer")
+        self.assertEqual((gh.marker(0)["owed"], gh.reruns), ({"rerun": [70]}, [70]))
+        self.assertNotIn(still, gh.posts[0][1])
+        # "Carry on" from a session isn't the results either: nothing starts, and the step stays held.
+        pr = {"number": 40, "kind": "impl", "draft": True, "head": "c" * 40, "labels": []}
+        for hold, case, reran in (({**held, "missing": True}, "waits", []), (held, "resume", [70])):
+            with self.subTest(case):
+                gh = FakeGitHub(reading(row="code PR", label="factory:x", actions=("answer", "unclear", "revise", "carry-on"),
+                                        target=40, prs=[pr], owed=[hold]))
+                self.assertEqual(ra.carry_on_case(gh.now), (case, 40))
+                ra.act(gh, {**gh.now, "mode": "classify", "carry_on": ra.classified(gh.now)}, "", "carry-on")
+                self.assertEqual((gh.reruns, gh.dispatches), (reran, []))
+                self.assertEqual(gh.marker(0).get("owed"), {"rerun": [70]} if reran else None)
+                self.assertEqual(still in gh.posts[0][1], not reran)
+                self.assertEqual("Carrying on" in gh.posts[0][1], bool(reran))
+                self.assertIn("nothing" if not reran else "starts the next segment", ra.effects(gh.now)["carry-on"])
+        # The gate's label, left on by a removal that failed, never comes before a step held for that gate's results.
+        for hold, case in ((held, "resume"), ({**held, "missing": True}, "waits"),
+                           ({k: v for k, v in held.items() if k != "gate"}, "gate")):
+            self.assertEqual(ra.carry_on_case(reading(row="code PR", label="factory:gate", target=40, prs=[pr], owed=[hold]))[0], case)
+        # Of two held runs, only the one that waits for nothing more starts.
+        gh = FakeGitHub(reading(row="code PR", label="factory:x", actions=("answer", "unclear", "revise", "carry-on"), target=40,
+                                prs=[pr], owed=[{**held, "missing": True}, {**held, "run": 72, "gate": None}]))
+        ra.act(gh, {**gh.now, "mode": "classify", "carry_on": ra.classified(gh.now)}, "", "carry-on")
+        self.assertEqual((gh.marker(0)["owed"], gh.reruns), ({"rerun": [72]}, [72]))
+        # A reply that asks for something else drops it, given or not.
+        self.assertEqual(ra.settle(reading(owed=[{**held, "missing": True}]), "revise"), {"dropped": [70]})
+
     def test_a_bare_stop_settles_nothing(self):
         held = [{"workflow": "factory-plan.yml", "item": 7, "run": 70, "at": T1}]
         now = reading(replies=[pending(11, "stop")], owed=held)

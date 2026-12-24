@@ -451,7 +451,8 @@ def written_request(request, run_url, catalog, plan_text, pr, whole=True):
             if names else []
     if kind == "cd" and reports(fields):
         todo += [f"**Post these in a comment on {here}.** The factory doesn't go on until you have; if there is nothing "
-                 "to report, say so:", ""]
+                 f"to report, say so. A Claude session opens that comment with `{gate_id}'s results:`, so its other notes "
+                 "aren't taken for them:", ""]
         todo += folded("What to post", fields["Report back"])
     todo += [f"**Then approve or reject:** [the gate run]({run_url}) → **Review deployments** → "
              f"`{production_environment()}`.", "",
@@ -548,7 +549,8 @@ def result_text(plain, request, plan_text, pr, unreported=False):
     nxt = f"{after(plan_text, request['gate'])}."
     if unreported:
         nxt = (f"the factory waits for the values this step asks for, which aren't posted yet. Post them in a comment "
-               f"here (or say there is nothing to report), and then {nxt}")
+               f"here (or say there is nothing to report; a Claude session opens it with `{request['gate']}'s results:`), "
+               f"and then {nxt}")
     rest = [f"**Next:** {nxt}" if line == "Execution continues on this PR." else line
             for line in lines[at + 1:]]
     return sized("\n".join(lines[:at] + head + rest))
