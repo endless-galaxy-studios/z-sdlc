@@ -311,10 +311,9 @@ def effects(read):
     stage = label_stage(st)
     stop = (st.get("conflicted") or {}).get(str(read.get("target")), {})
     last = stop.get("status", "stopped")
-    # A stop before the agent (a workflow or dependency file the merge brings in): resolving again stops the same way
-    # while that holds, and a revision answers without merging. CD merges it.
-    blocked = {"workflows": "a workflow the merge brings in", "dependency": "a dependency file in conflict"}.get(
-        stop.get("why", ""))
+    # A stop before the agent (a dependency file in conflict): resolving again stops the same way while that holds, and a
+    # revision answers without merging. CD merges it.
+    blocked = {"dependency": "a dependency file in conflict"}.get(stop.get("why", ""))
     # Requests a revision that stopped in its resolution kept: going on is that revision's, not a bare resolve.
     kept = (st.get("kept") or {}).get(str(read.get("target")), 0)
     cont = {"needs-input": (f"restarts the stage that asked ({st.get('stage')}), with the replies continue claims as "
@@ -1121,7 +1120,7 @@ def _act(gh, intake, answer="", action="", retry=False, run_id=None, only=None):
         # A revision that stopped in its resolution kept CD's requests: going on is that revision again, which merges
         # first and takes them with this reply. Otherwise the resolve again.
         revising = bool((now["state"].get("kept") or {}).get(str(pr)))
-        blocked_merge = (now["state"].get("conflicted") or {}).get(str(pr), {}).get("why") in ("workflows", "dependency")
+        blocked_merge = (now["state"].get("conflicted") or {}).get(str(pr), {}).get("why") == "dependency"
         # The ledger's action is what the claim starts: a revision's (it takes these replies, so no other revision
         # does), though CD said to go on.
         # Its route (resolve or revise, the PR, its head) says it's the PR's: it answers no question of the issue's.
@@ -1129,8 +1128,8 @@ def _act(gh, intake, answer="", action="", retry=False, run_id=None, only=None):
                                "route": list(continue_route(now)), **({"owed": owed} if owed else {})},
                    (answer.strip() + "\n\n" if answer.strip() else "")
                    + (f"**Revising** #{pr}: the factory answers the requests its last revision kept, with this reply"
-                      + (", without merging the default branch: that merge is yours (a workflow or dependency file "
-                         "it would bring in)." if blocked_merge else ", merging the default branch in first.")
+                      + (", without merging the default branch: that merge is yours (it leaves a dependency file in "
+                         "conflict)." if blocked_merge else ", merging the default branch in first.")
                       if revising else
                       f"**Resolving** #{pr} again: the factory merges the default branch in and resolves the conflicts.")
                    + dropped)

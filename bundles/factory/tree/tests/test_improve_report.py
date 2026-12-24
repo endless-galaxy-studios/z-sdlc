@@ -186,11 +186,9 @@ class Render(unittest.TestCase):
         self.assertIn("last report #60", body)
         self.assertEqual(state(body)["cost"], 2.5)
 
-    def test_cost_from_pr_records_without_metrics(self):
-        d = digest([signal("pr:1", "pr-outcome", outcome="merged", cost=4.5), signal("revision:2", "revision", cost=1.25),
-                    signal("pr:3", "pr-outcome", outcome="merged", cost=None)])
-        _, body = ir.render(d, result(), "https://run")
-        self.assertIn("- **Cost:** no metrics records; the window's PRs and revisions record $5.75 at API rates", body)
+    def test_no_cost_without_metrics(self):
+        _, body = ir.render(digest([signal("pr:1", "pr-outcome", outcome="merged")]), result(), "https://run")
+        self.assertIn("- **Cost:** not recorded (no metrics records in the window)", body)
         self.assertIsNone(state(body)["cost"])
 
     def test_marker_round_trips_through_the_harvest(self):

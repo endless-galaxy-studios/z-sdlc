@@ -167,11 +167,7 @@ def facts(digest):
         if len(known) < len(digest["metrics"]):
             cost += f" ({len(digest['metrics']) - len(known)} more with no cost recorded)"
     else:
-        # Before metrics records existed, PR bodies and revision comments carried the run's cost.
-        recorded = [s["cost"] for s in digest["signals"] if s["kind"] in ("pr-outcome", "revision")
-                    and isinstance(s.get("cost"), (int, float))]
-        cost = (f"no metrics records; the window's PRs and revisions record ${sum(recorded):.2f} at API rates"
-                if recorded else "not recorded (no metrics records in the window)")
+        cost = "not recorded (no metrics records in the window)"
     previous = digest.get("previous_report") or {}
     if isinstance(previous.get("cost"), (int, float)):
         cost += f"; last report ${previous['cost']:.2f}"

@@ -381,7 +381,7 @@ The factory repeats mistakes nobody tells it about, while CD's corrections alrea
 
 1. **Report only.** The loop posts one report issue a week and changes nothing. Hygiene PRs wait for a dedicated `improve` guard stage (exact allowlist, its own schema, evidence validated). Skills, agents, process docs and anything code-owned stay CD-applied.
 2. **Metrics at the source.** Every agent job uploads an allowlisted record (stage, status, cost, turns, models, dispatch inputs, how a lost run ended) for at least 30 days. Never agent text. A missing value is unknown, not zero.
-3. **The harvest is code, not an agent.** It runs on a hosted runner with a read-only token, gives every signal a stable id, and caps quoted text, which stays untrusted data.
+3. **The harvest is code, not an agent.** It runs on a hosted runner with a read-only token, gives every signal a stable id, and caps quoted text, which stays untrusted data. **It leaves out what wasn't the factory's real work, or a fault of it** (CD, 2026-12-23): a trial, which is an issue titled `Scratch: ...`, `Scratch trial: ...` or `Trial: ...` (the colon tells it from a project's own issue about trials), with its PRs and their runs; a label of CD's that says what triage already decided, which overrides nothing; and a gate run CD rejected, which GitHub records as a failure and the report counts as rejected. What a trial cost stays in the week's total: its metrics records are kept, marked `trial`, and are evidence of nothing else.
 4. **Trust.** CD is a person the repository lets push (a permission check), or CD's own Claude Code sessions, never `author_association`, which the workflow token reads as `CONTRIBUTOR` for a private organization member. Who counts is whoever the repository's permissions let push: there is no list of people in the factory's settings. **CD's sessions count as CD** (CD, 2026-12-22: "i do work as my session and would like to separate what i do as myself from what i do with my sessions"): the label, reply or review of the App they work as (Enablement step 13), which `factory.json`'s `sessions.login` names, does what CD's would, and shows who wrote it. No other bot's does, the factory's own App included, and without that setting no bot's does. GitHub itself takes two things only from a person: the `main` ruleset's team review (D2 rule 6) and a protected environment's approval. A session gives either when CD tells it to, for the PR or the gate CD names, through CD's login and with a comment that says so (Enablement step 13; CD, 2026-12-22). `people.py` makes this check for every start and every stage: the label starts (`factory:triage`, `factory:ready-to-plan` and `factory:ready-for-dispatch`, in `factory-start.yml` before it dispatches the stage), revise, `factory:go`, `factory:gate-retry` and resume's restart; the `cd` flag on each comment in the issue context, revise's requests and the report-back after a CD gate (R3, CD, 2026-12-13). A start that isn't CD's is refused with a comment, and a label it came from is removed. Factory content counts only from the App's bot user, by ID, in the marker grammar. A failed permission check fails the step or the harvest; it never silently drops CD's signals.
 5. **The analysis holds no write credential and no shell.** It runs `sdlc-audit` improvement mode headless on the strict tier with Read, Grep and Glob only, and returns proposals in a schema: section, route, severity, target, change, why, effect, evidence ids, and the earlier proposal it matches.
 6. **The writer owns the report's structure.** It renders from the schema, escapes every agent string, builds links from the digest only, removes evidence ids the harvest didn't produce, and drops a proposal left with none, saying so. It never drops one silently.
@@ -571,7 +571,7 @@ Before this rule, nothing in the factory looked at other open PRs (CD, 2026-12-1
 
 7. **A factory PR a merge left conflicted is resolved by the factory** (CD, 2026-12-13, Q4: "factory"), by merging the default branch into it, never by rebasing (§ Resolving conflicts):
    - a resolve is a mode of the revise workflow (`resolve`), not a stage: no request, no revision counted;
-   - the merge is a job step (`factory_branch.sh switch --merge`); the agent resolves only the files git couldn't merge, and the publish guard holds the merge commit to them, against git's own merge of the same two commits;
+   - the merge of a conflicted PR is a job step (`factory_branch.sh switch --merge`); the agent resolves only the files git couldn't merge, and the publish guard holds the merge commit to them, against git's own merge of the same two commits;
    - CD sees what the resolution chose: the merge's remerge diff, made by the writer;
    - an execution with a production gate to pass, a halted issue and a PR with a revise run in flight are held, with one notice per PR head and reason;
    - a resolve that stops pushes nothing, and the PR stays conflicted.
@@ -583,7 +583,7 @@ Before this rule, nothing in the factory looked at other open PRs (CD, 2026-12-1
 3. Starting a stage's agent on an issue another open PR says it fixes, but for the issue's own factory PRs and a continued execution.
 4. Holding back a PR's publish for an overlap, or for a merge test that failed.
 5. A force push to a factory branch, or a rebase: it would replace the commits CD reviewed and the gates ran on.
-6. An agent merging the default branch itself, or a merge commit that changes a file git merged cleanly.
+6. A merge of anything but the default branch, or a merge commit that changes a file git merged cleanly.
 
 ### Costs
 
@@ -641,7 +641,7 @@ CD reads the factory's issues, PRs and comments as a CTO reads reports from peop
 - **What happened** comes from the stage that opens the PR (`what_happened`, dates from the issue and git log). A document
   revision publishes the description again, so it keeps those lines and adds its own; a code revision's comment is dated by
   itself, and the description stays as it was. An execution carried on to its end writes the whole PR's story.
-- **Strings a program reads keep their words:** the markers, `**Models and cost:**`, `**Escalated:**`, `**Stopped before
+- **Strings a program reads keep their words:** the markers, `**Escalated:**`, `**Stopped before
   production gate`, `### What you asked for`, `### Questions`, `**Triage blocked:**`. Before renaming a heading or a label,
   search for its readers; one that reads old posts too accepts both forms (`improve_harvest.py`).
 
@@ -849,10 +849,10 @@ branch but the default one isn't resolved.
    branch changed, which sandboxed Bash can't at the root (`package.json`, lock files, `.github`, `.claude`).
    - **A clean merge** (the conflict is gone): nothing to resolve; the run says so, with a `clean` marker, which
      tried nothing.
-   - **A workflow the default branch changed since the PR left it:** the merge would bring the change in, and GitHub
-     refuses a push that changes a workflow from the factory's App, which has no workflows permission (D2 rule 6). The
-     run stops before the agent, and CD merges it. (Not yet seen on a runner: if GitHub accepts such a merge, this stop
-     goes.)
+   - **A workflow the default branch changed since the PR left it** comes in with the merge. GitHub takes that push from
+     the App, which has no workflows permission (D2 rule 6), when the workflows are the default branch's as they are now,
+     so the writer merges its tip on top when one changed there while the run worked (`factory_branch.sh merged-in`, as
+     for a merge CD asks for, below). Until 2026-12-24 such a PR stopped here and was CD's to merge.
    - **A protected path the merge would change** (git carried the PR's edit into a file the default branch moved
      to a protected name): the merge is aborted before the install runs from that tree.
    - **A dependency file in conflict** (a manifest or lock file a profile installs from): the run stops before the
@@ -893,8 +893,7 @@ the agent resolves (`sdlc-revise` § A revision of a conflicted PR) and answers 
 - **Whether it merges:** git's own merge, on objects, says whether the PR conflicts before anything is switched to
   (`factory_branch.sh test-merge`, which a resolve asks too). A PR that merges cleanly, or is only behind, merges
   nothing. Nor does a PR into another branch, where the default branch's commits don't belong.
-- **When it answers without merging, and says why:** the merge would bring a workflow change in, leave a dependency
-  file in conflict, stop with no conflicted file to name, carry the PR's edit into a protected path, or leave more
+- **When it answers without merging, and says why:** the merge would leave a dependency file in conflict, stop with no conflicted file to name, carry the PR's edit into a protected path, or leave more
   conflicted files than a result notes (40); or the PR's head is where the factory carries it on from (the hold
   `continuation` below, and an execution whose plan, gates or gate tracker couldn't be read), which a merge would strand.
 - **What CD reads:** it counts as a revision, since CD asked. Its comment carries the `factory-revise` count and
@@ -913,6 +912,23 @@ the agent resolves (`sdlc-revise` § A revision of a conflicted PR) and answers 
   The agent reads the requests first, so the decision reaches the file's resolver.
 - **On an execution with a gate to pass:** the revision stops before that gate, as every revision there does (D4
   rule 17), so the gate runs on code that includes the merge.
+
+**A merge CD asks for,** on a PR that doesn't conflict (CD, 2026-12-24: "factory should not reject merges"): the
+revision makes it, on a code, spec or plan PR. Until then the guard took the default branch's commits for the run's own,
+and a revision CD asked to bring `main` in lost all its work as "80 commits" (2026-12-22).
+- **The agent runs `/opt/factory/merge-default`** (its prompt says so with the publish limits, `implement_guard.py
+  limits`). It merges the default branch's head as the job checked it out. `git merge` can't: it writes every file the
+  default branch changed, and the sandbox keeps `.github/`, `.claude/` and some files at the root read-only. The command
+  makes the merge on objects, then brings each file up to date that it can, and hides the others from git, so an old copy
+  is never committed over the default branch's.
+- **The guard checks it** (`check_commits`, `may_merge`): each merge brings in a commit of the default branch, and is
+  git's own merge of the two, but for files that conflicted. The default branch's commits and files count toward no limit
+  and no rule, and the comment says what was merged and lists only the run's own files. So a merge that undoes the default
+  branch's work, or brings in another branch, is still refused.
+- **The writer merges once more when a workflow changed on the default branch meanwhile** (`factory_branch.sh
+  merged-in`). GitHub takes a workflow change from the App, which has no workflows permission, only when it leaves the
+  branch's workflows as the default branch has them now: tried on 2026-12-24 with a token like the App's, a merge of the
+  default branch's tip went through, with 19 workflows changed, and one of an older commit was refused.
 
 **CD's ways forward** from a resolve that stopped (`escalated` or `failed` for the PR's current head), by reply
 (the reply handler's `conflicted code PR`, `conflicted spec PR` and `conflicted plan PR` rows, § The reply handler's
@@ -1942,11 +1958,6 @@ project's previous version with the release's.
 - **Smoke's own jobs:** `templates/factory-smoke.yml` changed → run `factory-smoke` once the migration's PR merges,
   so what a stage relies on is proven on the new jobs (D2 rule 5). A `factory.json` that still sets
   `smoke.host_probes` renders with a note: the project deletes it (CD, 2026-12-21).
-- **Open factory PRs, when the migration changes a workflow:** the release's templates, or the project's
-  own CI (`ci.yml`) in the same PR, change a file under `.github/workflows/` → a factory PR that conflicts with
-  the default branch after the merge can't be resolved by the factory: its resolver stops on a workflow the
-  default branch changed since the PR left it, since the App has no workflows permission (§ Resolving
-  conflicts). CD merges the default branch into each such PR by hand, or closes it.
 - **The Context7 key:** `agent_job.sh` stops a stage that has no `CONTEXT7_API_KEY` (required since
   2026-12-18, Enablement step 7) → the project has none (`bootstrap.py` reports it missing) → set the
   repository secret before the migration's PR merges, or every stage stops at its first step.

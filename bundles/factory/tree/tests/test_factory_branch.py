@@ -183,6 +183,28 @@ class Switch(FactoryBranch):
         self.assertIn("S .claude/settings.json", git("ls-files", "-v", ".claude", cwd=self.ws))
 
 
+@unittest.skipUnless(subprocess.run(["git", "merge-tree", "--write-tree", "HEAD", "HEAD"], cwd=FACTORY,
+                                    capture_output=True).returncode == 0, "needs git merge-tree --write-tree")
+class MergeDefault(FactoryBranch):
+    def test_a_revision_merges_the_head_the_job_checked_out(self):
+        # The checkout merge-default finds: main's agent configuration over the PR's, hidden from git, one file of it new.
+        main = git("rev-parse", "HEAD", cwd=self.ws)
+        self.assertEqual(self.run_script("check", self.BRANCH, self.head, "code").returncode, 0)
+        self.assertEqual(self.run_script("switch", self.head).returncode, 0)
+        git("remote", "remove", "origin", cwd=self.ws)
+        r = subprocess.run(["bash", str(FACTORY / "merge-default")], cwd=self.ws, capture_output=True, text=True, env={
+            **self.env, **{f"GIT_{who}_{what}": "t@e" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(git("rev-list", "--parents", "-n", "1", "HEAD", cwd=self.ws).split()[1:], [self.head, main])
+        self.assertEqual(git("status", "--porcelain", cwd=self.ws), "")
+        # Committing everything afterwards adds nothing of it.
+        write(self.ws, {"api/b.py": "b fixed\n"})
+        git("add", "-A", cwd=self.ws)
+        git(*IDENTITY, "commit", "-q", "-m", "fix", cwd=self.ws)
+        self.assertEqual(git("diff", "--name-only", "HEAD~1", "HEAD", cwd=self.ws), "api/b.py")
+        self.assertEqual(git("show", "HEAD:.claude/skills/s/SKILL.md", cwd=self.ws), "skill")
+
+
 class SwitchMerge(FactoryBranch):
     """switch --merge (a resolve): the job merges the default branch into the PR's head, so the files sandboxed Bash
     can't write (a root package.json, .claude/) land, and the agent is left only the conflicted files."""
@@ -320,9 +342,11 @@ class TestMerge(SwitchMerge):
         self.assertEqual(self.verdict(), "clean\n")
         self.assertEqual(self.verdict(self.merged), "clean\n")
 
-    def test_a_workflow_the_merge_brings_in_is_cds(self):
+    def test_a_workflow_the_merge_brings_in_is_no_reason_to_stop(self):
         self.main_moves({".github/workflows/ci.yml": "on: push\n"})
-        self.assertEqual(self.verdict(), "workflows .github/workflows/ci.yml\n")
+        self.assertEqual(self.verdict(), "conflicts\n")
+        self.main_moves({"api/a.py": "a from the PR\n"})
+        self.assertEqual(self.verdict(), "clean\n")
 
     def test_a_dependency_file_in_conflict_is_cds(self):
         for path in ("package.json", "web/package-lock.json", "api/requirements-dev.txt", "pyproject.toml",

@@ -77,7 +77,7 @@ class Freeze(AgentJob):
         self.assertTrue(os.access(self.checks / "git_guard.sh", os.X_OK))
         # The scripts the workspace step installs at /opt/factory from the frozen copy (agent_job.sh's $here is
         # $CHECKS in a stage): a file workspace installs that freeze doesn't copy stops every agent job.
-        for name in ("with-browser", "verify-gates"):
+        for name in ("with-browser", "verify-gates", "merge-default"):
             self.assertTrue(os.access(self.checks / name, os.X_OK), name)
         script = (FACTORY / "agent_job.sh").read_text()
         workspace = script.split("\n  workspace)\n", 1)[1].split("\n    ;;\n", 1)[0]
@@ -292,6 +292,14 @@ class IssueContext(AgentJob):
             "comments": self.COMMENTS, "questions": None, "answers": []})
         self.assertEqual(list(self.context()), ["repo", "base", "issue", "comments", "questions", "answers"])
         self.assertEqual(json.loads((self.temp / "issue.json").read_text()), self.ISSUE)
+
+    def test_every_stage_with_an_agent_on_an_issue_gives_it_this(self):
+        # Revise wrote the issue's title and body only, so "do what I decided on the issue" pointed at nothing.
+        for name, call in (("factory-implement.yml", 'issue-context "$base"'), ("factory-plan.yml", 'issue-context "$base"'),
+                           ("factory-revise.yml", 'issue-context "$BASE"'), ("factory-revise-doc.yml", 'issue-context "$BASE"')):
+            text = (FACTORY / "templates" / name).read_text()
+            self.assertIn(f'"$CHECKS/agent_job.sh" {call}', text, name)
+            self.assertNotIn('> "$GITHUB_WORKSPACE/.factory/issue-context.json"', text, name)
 
     def test_with_a_deliverable(self):
         r = self.run_script("issue-context", "abc123", "D12a")
@@ -951,20 +959,6 @@ class ReviseContext(AgentJob):
                 self.assertFalse((self.workspace / ".factory/revise-context.json").exists())
 
 
-@NEEDS_JQ
-class Stats(AgentJob):
-    def test_cost_turns_and_models_of_the_last_result(self):
-        exec_file = self.root / "exec.json"
-        exec_file.write_text(json.dumps([
-            {"type": "result", "total_cost_usd": 1, "num_turns": 2},
-            {"type": "result", "total_cost_usd": 4.5, "num_turns": 40,
-             "modelUsage": {"claude-sonnet-5-5": {}, "claude-opus-5-5": {}}}]))
-        r = self.run_script("stats", env={**self.env, "EXEC": str(exec_file)})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.lines("output"),
-                         ['stats={"cost":4.5,"turns":40,"models":["claude-opus-5-5","claude-sonnet-5-5"]}'])
-
-
 class Lost(AgentJob):
     def test_reports_why_and_whether_the_log_was_kept(self):
         # A copy of the script beside a stand-in session_log.sh that echoes what it was given.
@@ -1106,7 +1100,7 @@ class WorkspaceRecordHook(Repo):
         (self.tree / "profiles/stub").mkdir(parents=True)
         text = SCRIPT.read_text().replace("/opt/factory", str(self.opt)).replace("/usr/local/bin/python3", sys.executable)
         (self.tree / "agent_job.sh").write_text(text)
-        for name in ("with-browser", "evidence_film.mjs", "verify-gates"):
+        for name in ("with-browser", "evidence_film.mjs", "verify-gates", "merge-default"):
             shutil.copy(FACTORY / name, self.tree)
         (self.tree / "factory.json").write_text(json.dumps({"app": APP, "stack": {
             "profile": "stub", "python": ".", "node": ".", "env_file": ".env", "database": "demo-x", "env": {}}}))

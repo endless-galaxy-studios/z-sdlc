@@ -204,6 +204,66 @@ class Resolve(Fixture):
         self.assertNotIn(TOKEN, comment)
         self.assertIn("<sub>factory resolve", comment)
 
+    def tip_on_top(self, bundle, files):
+        """main moves on by <files>, and factory_branch.sh merged-in runs in a writer job's checkout of its new tip."""
+        git(self.src, "checkout", "-q", "main")
+        write(self.src, files)
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "main moves on")
+        tip = git(self.src, "rev-parse", "HEAD")
+        pub = self.root / "pub"
+        git(self.root, "clone", "-q", "-c", "gc.auto=0", "--no-local", "--branch", "main", f"file://{self.src}", str(pub))
+        git(pub, "fetch", "-q", "origin", "factory/7-impl")
+        r = subprocess.run(["bash", str(FACTORY / "factory_branch.sh"), "merged-in", self.base, str(bundle), "factory/7-impl"],
+                           cwd=pub, env={**os.environ, "RUNNER_TEMP": str(self.root), "READ_TOKEN": "t"},
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return tip, r.stdout.strip()
+
+    def with_a_workflow(self):
+        """main's side of the conflict brings a workflow in: the PR stopped there for CD until 2026-12-24."""
+        git(self.work, "merge", "--abort")
+        git(self.src, "checkout", "-q", "main")
+        write(self.src, {".github/workflows/ci.yml": "on: push\n"})
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "ci")
+        self.merged = git(self.src, "rev-parse", "HEAD")
+        git(self.work, "fetch", "-q", "origin", "main")
+        git(self.work, "merge", "-q", "--no-ff", "--no-commit", self.merged, check_=False)
+        self.resolve()
+        self.fix({"api/c.py": "c fixed\n"})
+        return self.bundle()[0]
+
+    def test_a_merge_that_brings_a_workflow_in_publishes(self):
+        _, comment = self.publish(self.with_a_workflow())
+        self.assertIn("- **Files the resolution changed:** 2", comment)
+        self.assertNotIn("ci.yml", comment)
+
+    def test_a_workflow_that_changed_meanwhile_brings_the_tip_in_on_top(self):
+        bundle = self.with_a_workflow()
+        tip, newest = self.tip_on_top(bundle, {".github/workflows/ci.yml": "on: [push]\n", "web/late.ts": "late\n"})
+        self.assertEqual(newest, tip)
+        _, comment = self.publish(bundle)
+        # The resolve is what it was: main's merge the agent resolved, and its own fix. Nothing the tip brought in.
+        self.assertEqual(markers.find(comment, "resolve")["merged"], self.merged)
+        self.assertIn("- **Files the resolution changed:** 2", comment)
+        self.assertIn("fix\\: call the renamed helper", comment)
+        for late in ("late", "ci.yml", "main moves on"):
+            self.assertNotIn(late, comment)
+        head = (self.root / "out/head").read_text().strip()
+        self.assertEqual(git(self.root / "pub", "diff", "--name-only", tip, head, "--", ".github/workflows"), "")
+        # A revision that merged first counts the same way.
+        _, comment = self.publish(bundle, res=self.revision(), env={"REVISION": "2", "REVISION_LIMIT": "3",
+                                                                    "REVISION_LEDGER": LEDGER})
+        self.assertIn("- **Files changed in this revision:** 2", comment)
+
+    def test_main_moving_on_without_a_workflow_adds_nothing(self):
+        bundle = self.with_a_workflow()
+        head = git(self.work, "rev-parse", "HEAD")
+        _, newest = self.tip_on_top(bundle, {"web/late.ts": "late\n"})
+        self.assertEqual(newest, self.merged)
+        self.assertEqual(git(self.root / "pub", "ls-remote", str(bundle), "HEAD").split()[0], head)
+
     def test_a_resolves_follow_ups_reach_cd(self):
         # The shared schema lets a resolve's review report work outside this PR: the comment lists it, as a revision's.
         self.resolve()
@@ -358,16 +418,26 @@ class Resolve(Fixture):
         r, _ = self.publish(out, merged=other, expect=1)
         self.assertIn("refused", r.stdout)
 
-    def test_a_second_merge_is_refused(self):
+    def test_a_second_merge_is_the_default_branchs_too_or_refused(self):
         self.resolve()
+        resolved = git(self.work, "rev-parse", "HEAD")
         git(self.src, "checkout", "-q", "main")
         write(self.src, {"README.md": "readme again\n"})
         git(self.src, "commit", "-q", "-am", "main again")
         git(self.work, "fetch", "-q", "origin", "main")
         git(self.work, "merge", "-q", "--no-ff", "-m", "merge again", "FETCH_HEAD")
         bundle, _ = self.bundle()
+        self.publish(bundle)
+        git(self.work, "checkout", "-q", "-b", "side", self.base)
+        write(self.work, {"api/side.py": "side\n"})
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", "side")
+        git(self.work, "checkout", "-q", "--detach", resolved)
+        git(self.work, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+        bundle, _ = self.bundle()
+        git(self.root / "pub", "update-ref", "-d", "refs/factory/head")
         r, _ = self.publish(bundle, expect=1)
-        self.assertIn("one merge, the first", r.stdout)
+        self.assertIn("something other than the default branch", r.stdout)
 
     def revision(self, **kw):
         return result(responses=[{"request": "Rename parse_bool", "action": "done", "note": "Now parse_flag."}], **kw)
@@ -415,12 +485,12 @@ class Resolve(Fixture):
         self.assertIn("one note per conflicted file", r.stdout)
 
     def test_a_revision_that_couldnt_merge_first_says_why(self):
-        comment = guard.revise_comment(self.revision(resolve=[]), 2, 3, RUN_URL, ["api/a.py"], skipped="workflows")
-        self.assertIn("**Not merged first:** this PR conflicts with the default branch, but a workflow changed there",
-                      comment)
+        comment = guard.revise_comment(self.revision(resolve=[]), 2, 3, RUN_URL, ["api/a.py"], skipped="dependency")
+        self.assertIn("**Not merged first:** this PR conflicts with the default branch, but a dependency file would be in "
+                      "conflict", comment)
         self.assertLess(comment.index("**Not merged first:**"), comment.index("### What you asked for"))
         # Each reason has its line, and resolve_notice.py prints the same for an answer with no commit.
-        for why in ("workflows", "dependency", "manual", "continuation"):
+        for why in ("dependency", "manual", "continuation"):
             with self.subTest(why=why):
                 r = subprocess.run([sys.executable, "-I", str(FACTORY / "resolve_notice.py"), "skipped", why],
                                    capture_output=True, text=True)
@@ -549,12 +619,6 @@ class Notice(unittest.TestCase):
         self.assertEqual(markers.find(text, "resolve"), {"v": 1, "head": self.BASE, "merged": self.MERGED,
                                                          "status": "clean"})
 
-    def test_a_workflow_the_merge_brings_in_is_cds(self):
-        text = self.body(WORKFLOWS=".github/workflows/ci.yml")
-        self.assertEqual(markers.find(text, "resolve")["why"], "workflows")
-        self.assertIn("`.github/workflows/ci.yml`", text)
-        self.assertIn("no workflows permission", text)
-
     def test_a_dependency_conflict_is_cds(self):
         text = self.body(DEPENDENCY="web/package-lock.json")
         self.assertEqual(markers.find(text, "resolve"), {"v": 1, "head": self.BASE, "merged": self.MERGED,
@@ -645,7 +709,7 @@ class Workflow(unittest.TestCase):
         self.assertIn('verdict=$("$CHECKS/factory_branch.sh" test-merge "$BASE" "$merged")', run)
         resolve = run[run.index("# A resolve: the job, never the agent"):
                       run.index("A revision of a PR the default branch conflicts with")]
-        for word, output in (("clean)", 'echo "clean=yes"'), ("workflows\\ *)", 'echo "workflows=${verdict#* }"'),
+        for word, output in (("clean)", 'echo "clean=yes"'),
                              ("dependency\\ *)", 'echo "dependency=${verdict#* }"')):
             with self.subTest(word=word):
                 self.assertLess(resolve.index(word), resolve.index(output))
@@ -655,8 +719,7 @@ class Workflow(unittest.TestCase):
         # Before the install reads the merged tree.
         self.assertLess(run.index("switch \"$BASE\" --merge"), run.index('"$CHECKS/agent_job.sh" workspace'))
         self.assertEqual(self.step("revise", "id", "claude")["if"],
-                         "steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.workflows == '' && "
-                         "steps.prepare.outputs.dependency == ''")
+                         "steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.dependency == ''")
 
     def test_a_revision_of_a_conflicted_pr_merges_first(self):
         run = self.step("revise", "id", "prepare")["run"]
@@ -696,7 +759,9 @@ class Workflow(unittest.TestCase):
         # A failed resolve's way forward is a reply too, when its try is recorded.
         self.assertIn('if [ -n "$record" ]; then again="reply on this PR that the factory should continue', failure)
         # Its overlap list counts its own files from git's merge of the two.
-        self.assertIn('merge-tree --write-tree --no-messages "$BASE" "$MERGED"', check["run"])
+        self.assertIn('merge-tree --write-tree --no-messages "$BASE" "$merged_in"', check["run"])
+        # Asked for a conflicted PR's merge too: the tip goes in on top when a workflow changed there meanwhile.
+        self.assertIn('if [ -z "${CI_RUN:-}" ]; then\n  merged_in=$(.github/factory/factory_branch.sh merged-in', check["run"])
         self.assertIn('"$RUNNER_TEMP/in/revise.bundle" "$since" "$BRANCH"', check["run"])
         self.assertEqual(check["env"]["MERGE_SKIPPED"], "${{ needs.revise.outputs.merge-skipped }}")
 
@@ -866,8 +931,7 @@ class DocWorkflow(unittest.TestCase):
         for name in ("Write MCP config", "Mark the agent's start", "Revise the document"):
             with self.subTest(step=name):
                 self.assertEqual(self.step("revise", "name", name)["if"],
-                                 "steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.workflows == '' && "
-                                 "steps.prepare.outputs.dependency == ''")
+                                 "steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.dependency == ''")
 
     def test_what_it_publishes(self):
         package = self.step("revise", "id", "package")

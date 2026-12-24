@@ -300,6 +300,47 @@ from test_resolve import NEEDS_MERGE_TREE  # noqa: E402
 
 
 @NEEDS_MERGE_TREE
+class Merged(Fixture):
+    """A revision of a plan PR that merged the default branch in because CD asked (/opt/factory/merge-default)."""
+
+    def merge(self):
+        git("checkout", "-q", "main", cwd=self.src)
+        self.write("api/new.py", "main's code\n")
+        self.commit("main: code")
+        main = git("rev-parse", "HEAD", cwd=self.src)
+        git("checkout", "-q", "factory/15-plan", cwd=self.src)
+        git("merge", "-q", "--no-ff", "-m", "merge main", main, cwd=self.src)
+        return main
+
+    def test_it_publishes_with_none_of_mains_files(self):
+        main = self.merge()
+        self.revise()
+        out, o = self.run_guard(result(), DEFAULT_BRANCH="main")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn(f"**Merged `main` into this PR** at `{main[:7]}`", (o / "comment.md").read_text())
+        body = (o / "pr-body.md").read_text()
+        self.assertNotIn("api/new.py", body)
+        self.assertIn("files changed: 2", body)
+
+    def test_out_of_time_the_next_revision_starts_from_the_merge(self):
+        self.merge()
+        merge = git("rev-parse", "HEAD", cwd=self.src)
+        self.revise()
+        out, o = self.run_guard(result(status="escalated", reason="time", findings=[
+            {"severity": "major", "location": DOC, "summary": "Unfinished: the table request is left"}]), DEFAULT_BRANCH="main")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        kept = markers.read({"user": {"id": 1, "type": "Bot"}, "body": (o / "comment.md").read_text().split("\n")[1]},
+                            "replies", 1)
+        self.assertEqual((kept["action"], kept["base"]), ("stopped", merge))
+
+    def test_its_own_commits_stay_in_the_stages_paths(self):
+        self.merge()
+        self.revise()
+        self.write("api/mine.py", "code\n")
+        self.commit("code in a plan PR")
+        self.refused(result(), "api/mine.py", DEFAULT_BRANCH="main")
+
+
 class Resolve(Fixture):
     """A spec or plan PR the default branch conflicts with (process/factory.md § Resolving conflicts): main and the PR
     each added a row at the catalog's end. A resolve keeps both rows and publishes the resolve's comment; a revision

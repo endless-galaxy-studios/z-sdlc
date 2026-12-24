@@ -25,13 +25,17 @@
 #                         for a clean merge, which is left staged). The configuration is laid over after the
 #                         merge, so it's the merged tree's that git hides. Exit 2 when the merge fails
 #                         otherwise.
+#   merged-in <base> <bundle> <branch>
+#                         (a revision's or a resolve's writer job, before the guard) print the newest commit of the
+#                         default branch the run's commits merged in: a conflicted PR's merge, or one CD asked for
+#                         (/opt/factory/merge-default); or nothing. When it brings in a workflow, and one changed on the default branch since, its tip is merged too:
+#                         GitHub takes the App's push of a workflow only as the default branch has it now. Exit 3 when
+#                         that conflicts
 #   test-merge <head> <onto> [doc]
 #                         whether merging <onto> (the default branch's head) into <head> leaves conflicts, and whether
 #                         the factory may merge it, from git's own merge on objects (merge-tree: nothing checked out,
 #                         nothing of either side run). One line: clean (it merges cleanly, or <head> has <onto>
-#                         already); workflows <path> (a workflow differs between the two, which the merge would bring
-#                         in, and the App can't push one); manual (git stops with no conflicted file to name);
-#                         dependency <path> (a dependency file in conflict: the install reads it, and a lock file is
+#                         already); manual (git stops with no conflicted file to name); dependency <path> (a dependency file in conflict: the install reads it, and a lock file is
 #                         regenerated, never merged by hand); protected <path> (the merge would carry this PR's edit
 #                         into a path the factory never changes, which switch --merge refuses); many <n> (more
 #                         conflicted files than a run's result can note, MAX_CONFLICTS); else conflicts. A resolve and
@@ -165,6 +169,8 @@ sys.exit(1 if bad else 0)' "$here" "$kind"; then :; else
       [[ $merged =~ ^[0-9a-f]{40}$ ]] && [ -n "$conflicts" ] || { echo "::error::switch --merge needs <merged> and <conflicts>" >&2; exit 2; }
     fi
     main=$(git rev-parse HEAD)
+    # What /opt/factory/merge-default merges, when CD asks a revision to bring the default branch in.
+    git update-ref refs/factory/default "$main"
     git checkout -q --detach "$head"
     if [ -n "$merged" ] && git merge-base --is-ancestor "$merged" HEAD; then
       # The PR has the default branch's head already (a repeat dispatch after a resolve): nothing to merge or resolve.
@@ -225,7 +231,6 @@ sys.exit(1 if bad else 0)' "$here"; then :; else
     # The first record is the tree; the rest are the conflicted files.
     tree=$(tr '\0' '\n' < "$out" | sed -n 1p)
     files=$(tr '\0' '\n' < "$out" | sed 1d); rm -f "$out"
-    workflow=$(g diff --name-only "$head" "$onto" -- .github/workflows | sed -n 1p)
     # Every stack profile's dependency inputs: what its install reads, and the lock files it keeps.
     deps='(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|uv\.lock|poetry\.lock|pyproject\.toml|requirements[^/]*\.txt|pipfile|pipfile\.lock|[^/]+\.(cs|fs|vb)proj|[^/]+\.slnx?|packages\.lock\.json|directory\.packages\.props|directory\.build\.(props|targets)|nuget\.config|dotnet-tools\.json|global\.json|firebase\.json)$'
     dependency=$(printf '%s\n' "$files" | grep -iE "$deps" | sed -n 1p || true)
@@ -237,12 +242,49 @@ bad = [p for p in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").spl
        g.refused(p, infrastructure) or (sys.argv[2] == "doc" and not p.startswith(g.DOC_STAGE_PATHS)))]
 print(bad[0] if bad else "")' "$here" "$stage")
     count=$(printf '%s\n' "$files" | grep -c . || true)
-    if [ -n "$workflow" ]; then echo "workflows $workflow"
-    elif [ -z "$files" ]; then echo manual
+    if [ -z "$files" ]; then echo manual
     elif [ -n "$dependency" ]; then echo "dependency $dependency"
     elif [ -n "$protected" ]; then echo "protected $protected"
     elif [ "$count" -gt "$MAX_CONFLICTS" ]; then echo "many $count"
     else echo conflicts; fi
+    ;;
+
+  merged-in)
+    base=$1 bundle=$2 branch=$3
+    case "$bundle" in /*) ;; *) bundle="$PWD/$bundle" ;; esac
+    # Its one line of output is the commit, so anything else goes to stderr.
+    g bundle verify -q "$bundle" >&2
+    g update-ref -d refs/factory/head 2> /dev/null || true
+    g fetch -q --no-tags "$bundle" HEAD:refs/factory/head >&2
+    head=$(g rev-parse --verify 'refs/factory/head^{commit}')
+    g update-ref -d refs/factory/head
+    merged=$(python3 -I "$here/implement_guard.py" merged-in "$head" "$base")
+    [ -n "$merged" ] || exit 0
+    tip=$(g rev-parse HEAD) new=""
+    # This job's earlier push, when it runs again after a later step failed: the run's commits, perhaps with the tip as it
+    # was then merged on top. Kept as it is, whatever the default branch has done since.
+    now=$(authed git ls-remote origin "refs/heads/$branch" | cut -f1)
+    if [ "$now" = "$head" ]; then :
+    elif [ -n "$now" ] && [ "$(g rev-parse -q --verify "$now^1")" = "$head" ] && g rev-parse -q --verify "$now^2" > /dev/null; then
+      new=$now tip=$(g rev-parse "$now^2")
+    elif ! g diff --quiet "$base" "$head" -- .github/workflows && ! g diff --quiet "$merged" "$tip" -- .github/workflows; then
+      # GitHub takes the App's push of a workflow only as the default branch has it now, and one changed there while the
+      # run worked. So the default branch's tip goes in too, on top of the run's commits.
+      tree=$(g merge-tree --write-tree --no-messages "$head" "$tip") \
+        || { echo "::error::a workflow changed on the default branch since this run merged it, so its tip has to go in too, and that conflicts with the run's work; ask for it again. The commits are in this run's bundle artifact." >&2; exit 3; }
+      app_id=$(jq -r .app.user_id "$here/factory.json") app_login=$(jq -r .app.login "$here/factory.json")
+      new=$(g -c user.name="$app_login" -c user.email="$app_id+$app_login@users.noreply.github.com" commit-tree "$tree" \
+        -p "$head" -p "$tip" -m "chore: merge the default branch again, for the workflows it changed meanwhile")
+    fi
+    if [ -n "$new" ]; then
+      work="$RUNNER_TEMP/merged-in"
+      rm -rf "$work"
+      g worktree add -q --detach --no-checkout "$work" "$new" >&2
+      g -C "$work" bundle create -q "$bundle" HEAD "^$base"
+      g worktree remove --force "$work"
+      merged=$tip
+    fi
+    echo "$merged"
     ;;
 
   push)

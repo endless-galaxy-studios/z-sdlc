@@ -48,6 +48,9 @@ def the_halts_own_runs(issue=7, rid=200):
 
 def runs_by_status(runs):
     out = {f"{R}/actions/runs?status={s}&per_page=100": {"workflow_runs": []} for s in (*halt.ACTIVE, *halt.WAITING)}
+    # The newest runs whatever their status: finished ones too.
+    out[f"{R}/actions/runs?per_page=100"] = {"workflow_runs": [
+        *runs, run(90, "factory-implement #7", "factory-implement.yml", "completed")]}
     for r in runs:
         out[f"{R}/actions/runs?status={r['status']}&per_page=100"]["workflow_runs"].append(r)
         # No job yet, as GitHub answers for a run that hasn't started; a case that needs jobs sets them after.
@@ -556,11 +559,12 @@ class Pause(Halting):
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
 class RunsReadTwice(unittest.TestCase):
     """GitHub lists runs one status at a time, so a run that moves between two statuses during a read is missing from
-    it. The halt reads the list twice: a run missing from one read is found in the other, with the newer status."""
+    it. The halt reads the list twice: a run missing from one read is found in the other, with the newer status. Then it
+    reads the newest runs whatever their status, for one that moved during both."""
 
-    def reads(self, *passes):
-        """Halt.runs() against gh answers per read: each pass maps a status to its runs."""
-        answers = [p.get(s, []) for p in passes for s in (*halt.ACTIVE, *halt.WAITING)]
+    def reads(self, *passes, newest=()):
+        """Halt.runs() against gh answers per read: each pass maps a status to its runs; newest is the last read's."""
+        answers = [p.get(s, []) for p in passes for s in (*halt.ACTIVE, *halt.WAITING)] + [list(newest)]
         calls = []
 
         def fake(*args, actions=False):
@@ -580,12 +584,31 @@ class RunsReadTwice(unittest.TestCase):
         other = run(102, "factory-triage #7", "factory-triage.yml", "in_progress")
         found, calls = self.reads({"in_progress": [other]}, {"queued": [moving], "in_progress": [other]})
         self.assertEqual([r["id"] for r in found], [102, 101])
-        self.assertEqual(len(calls), 2 * len((*halt.ACTIVE, *halt.WAITING)))
+        self.assertEqual(len(calls), 2 * len((*halt.ACTIVE, *halt.WAITING)) + 1)
 
     def test_a_run_in_both_reads_is_listed_once_with_the_newer_status(self):
         found, _ = self.reads({"in_progress": [run(101, "factory-implement #7", "factory-implement.yml", "in_progress")]},
                               {"queued": [run(101, "factory-implement #7", "factory-implement.yml", "queued")]})
         self.assertEqual([(r["id"], r["status"]) for r in found], [(101, "queued")])
+
+    def test_a_run_that_moves_during_both_reads_is_found_among_the_newest(self):
+        # As a stop met it (2026-12): "Nothing was running", while a triage was publishing.
+        moving = run(101, "factory-triage #7", "factory-triage.yml", "in_progress")
+        found, calls = self.reads({}, {}, newest=[moving, run(100, "factory-triage #7", "factory-triage.yml", "completed")])
+        self.assertEqual([(r["id"], r["status"]) for r in found], [(101, "in_progress")])
+        # One page: every page would be the repository's whole history. The reads by status take them all.
+        self.assertEqual([("--paginate" in c, "status=" in " ".join(c)) for c in calls], [(True, True)] * 10 + [(False, False)])
+
+    def test_the_newest_read_brings_a_run_up_to_date(self):
+        found, _ = self.reads({"queued": [run(101, "factory-implement #7", "factory-implement.yml", "queued")]}, {},
+                              newest=[run(101, "factory-implement #7", "factory-implement.yml", "in_progress")])
+        self.assertEqual([(r["id"], r["status"]) for r in found], [(101, "in_progress")])
+
+    def test_a_run_that_finished_meanwhile_is_left_out(self):
+        # A gate CD rejected while the halt was reading: nothing waits for CD's approval any more.
+        gate = lambda status: run(105, "factory-gate #45", "factory-gate.yml", status)  # noqa: E731
+        found, _ = self.reads({"waiting": [gate("waiting")]}, {"waiting": [gate("waiting")]}, newest=[gate("completed")])
+        self.assertEqual(found, [])
 
     def test_a_set_holds_the_run_the_first_read_missed(self):
         # The case itself: implement's agent would run under the stop if the halt didn't see it.

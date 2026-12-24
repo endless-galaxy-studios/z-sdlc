@@ -64,8 +64,8 @@ def comment(cid, user, at, body, **kw):
             **kw}
 
 
-def issue(n, updated=IN, user=CD, body="", pr=False):
-    out = {"number": n, "user": user, "updated_at": updated, "body": body, "html_url": f"https://github.com/{REPO}/issues/{n}"}
+def issue(n, updated=IN, user=CD, body="", pr=False, title="Real work"):
+    out = {"number": n, "title": title, "user": user, "updated_at": updated, "body": body, "html_url": f"https://github.com/{REPO}/issues/{n}"}
     if pr:
         out["pull_request"] = {}
     return out
@@ -229,8 +229,7 @@ class Signals(unittest.TestCase):
 
     def test_pr_outcomes_reviews_and_revisions(self):
         pulls = [self.pr(20, "factory/9-impl", "2026-10-13T10:00:00Z", "2026-10-13T12:00:00Z"),
-                 self.pr(21, "factory/9-impl", "2026-10-14T10:00:00Z", "2026-10-16T12:00:00Z", "2026-10-16T12:00:00Z",
-                         "- **Models and cost:** claude-sonnet-5-5; $4.20 at API rates; 30 turns"),
+                 self.pr(21, "factory/9-impl", "2026-10-14T10:00:00Z", "2026-10-16T12:00:00Z", "2026-10-16T12:00:00Z"),
                  self.pr(22, "factory/8-impl", "2026-10-13T10:00:00Z", "2026-10-13T20:00:00Z"),
                  self.pr(23, "factory/8-impl-opus", "2026-10-13T10:05:00Z", "2026-10-13T20:00:00Z", "2026-10-13T20:00:00Z"),
                  self.pr(24, "factory/7-plan", "2026-10-13T10:00:00Z", "2026-10-14T10:00:00Z")]
@@ -261,7 +260,9 @@ class Signals(unittest.TestCase):
         rejected, = [s for s in kinds(digest, "pr-outcome") if s["pr"] == 24]
         self.assertEqual((rejected["text"], rejected["stage"], rejected["issue"]), ("Wrong approach; plan the cache first.", "plan", 7))
         merged, = [s for s in kinds(digest, "pr-outcome") if s["pr"] == 21]
-        self.assertEqual((merged["cost"], merged["turns"], merged["revisions"], merged["changes_requested"]), (4.2, 30, 3, 1))
+        self.assertEqual((merged["revisions"], merged["changes_requested"]), (3, 1))
+        # What a run cost is its metrics record's to say, never the PR's (CD, 2026-12-23).
+        self.assertFalse({"cost", "turns", "models"} & {k for s in digest["signals"] for k in s})
         review, = kinds(digest, "review")
         self.assertEqual((review["id"], review["inline_comments"], review["state"]), ("review:70", 1, "changes_requested"))
         self.assertIn("[a.py] here", review["text"])
@@ -304,6 +305,105 @@ class Signals(unittest.TestCase):
         self.assertEqual(digest["runs"], {"factory-plan": {"failure": 1}, "factory-triage": {"success": 1}})
         commit, = kinds(digest, "commit")
         self.assertEqual((commit["id"], commit["files"], commit["text"]), ("commit:" + "a" * 12, [".github/factory/a.py"], "fix(factory): x"))
+
+    def test_a_trials_title(self):
+        for title in ("Scratch: smoke wait trial (close after)", "Scratch trial: a docstring", "Scratch trial M: a label",
+                      "Trial: the factory asks", "trial 12: x", " Scratch: x"):
+            self.assertTrue(ih.TRIAL.match(title), title)
+        for title in ("Trial subscriptions expire early", "Trial users can't log in: 500", "Scratchpad: loses text",
+                      "Close out the trial: remove its flag", ""):
+            self.assertFalse(ih.TRIAL.match(title), title)
+
+    def test_a_trial_leaves_nothing_in_the_digest(self):
+        # The issue, its PR by its branch, and the runs of both; the real issue beside them stays.
+        labelled = lambda i: [{"id": i, "event": "labeled", "created_at": IN, "actor": CD, "label": {"name": "factory:go"}}]  # noqa: E731
+        ran = lambda i, title: {"id": i, "path": ".github/workflows/factory-implement.yml", "conclusion": "failure",  # noqa: E731
+                                "created_at": IN, "display_title": title}
+        pulls = [self.pr(41, "factory/40-impl", IN, IN), self.pr(51, "factory/50-impl", IN, IN)]
+        data = {f"repos/{REPO}/issues": [issue(40, title="Scratch: a trial (close after)"), issue(41, pr=True), issue(50),
+                                         issue(51, pr=True)],
+                f"repos/{REPO}/pulls": pulls, **{f"repos/{REPO}/pulls/{p['number']}": p for p in pulls},
+                **{f"repos/{REPO}/issues/{n}/events": labelled(n) for n in (40, 41, 50, 51)},
+                f"repos/{REPO}/actions/runs": [ran(1, "factory-implement #40"), ran(2, "factory-revise: PR #41 claim-none"),
+                                               ran(3, "factory-implement #50"), ran(4, "factory-revise: PR #51 claim-none")]}
+        digest, api, _ = harvest(data)
+        self.assertEqual({s["issue"] for s in digest["signals"]}, {50, 51})
+        self.assertEqual({s["id"] for s in digest["signals"]}, {"label:50", "label:51", "pr:51", "failure:3:1", "failure:4:1"})
+        self.assertEqual(digest["runs"], {"factory-implement": {"failure": 2}})
+        self.assertFalse([c for c in api.calls if "/issues/40/" in c or "/issues/41/" in c or "/pulls/41" in c])
+
+    def test_every_run_title_of_a_trial_is_left_out(self):
+        # Each shape a factory workflow's run title has, as GitHub listed them in December 2026.
+        on_40 = ["factory-implement #40", "factory-start: #40 factory:working", "factory-release #40 claim-none",
+                 "factory-reply: 40", "factory-reply: 40 (drain)", "factory-ci for factory/40-impl",
+                 "factory-advance: factory/40-impl", "factory-reply: pr-41", "factory-reply: pr-41 (drain)", "factory-waiting: pr-41",
+                 "factory-ci for PR 41", "factory-conflicts for PR 41", "factory-gate #41", "factory-merged: PR #41",
+                 "factory-revise: PR #41 claim-none", "Trial: the factory asks at a gate"]
+        kept = ["factory-reply: 50", "factory-reply: ", "factory-ci for PR 51", "factory-ci for factory/50-impl",
+                "factory-advance: fix/40-things", "factory-conflicts", "factory-smoke", "feat(api): a real PR's title"]
+        ran = lambda i, title, branch="main": {"id": i, "path": ".github/workflows/factory-x.yml", "conclusion": "failure",  # noqa: E731
+                                               "created_at": IN, "display_title": title, "head_branch": branch}
+        runs = [ran(i, title) for i, title in enumerate(on_40 + kept, 1)]
+        # factory-pause-stop on a PR: the PR's title, on its branch.
+        runs += [ran(97, "fix: a regression from #50", "factory/40-impl"), ran(98, "docs: the trial's note", "factory/40-impl"),
+                 ran(99, "docs: a real note", "factory/50-impl")]
+        digest, _, _ = harvest({f"repos/{REPO}/issues": [issue(40, title="Trial: x"), issue(41, pr=True), issue(50)],
+                                f"repos/{REPO}/pulls": [self.pr(41, "factory/40-impl", IN)], f"repos/{REPO}/actions/runs": runs})
+        failures = kinds(digest, "failure")
+        self.assertEqual([s["id"] for s in sorted(failures, key=lambda s: int(s["id"].split(":")[1]))],
+                         [f"failure:{i}:1" for i in range(len(on_40) + 1, len(on_40 + kept) + 1)] + ["failure:99:1"])
+        self.assertEqual(digest["runs"], {"factory-x": {"failure": len(kept) + 1}})
+        self.assertEqual({s["issue"] for s in failures}, {50, 51, None})
+
+    def test_a_label_that_agrees_with_triage_overrides_nothing(self):
+        said = lambda state, advisor: (f'<!-- factory-triage: {{"state":"{state}","tier":"lite","estimate":{{}},'  # noqa: E731
+                                       f'"advisor":"{advisor}"}} -->\nx')
+        for state, advisor, action, label, override in (
+                ("ready-to-plan", "none", "labeled", "factory:ready-to-plan", False),
+                ("ready-to-plan", "none", "labeled", "factory:ready-for-dispatch", True),
+                ("ready-for-dispatch", "none", "labeled", "factory:ready-for-dispatch", False),
+                ("needs-input", "none", "labeled", "factory:ready-to-plan", True),
+                ("ready-to-plan", "fable", "labeled", "factory:advisor", False),
+                ("ready-to-plan", "none", "labeled", "factory:advisor", True),
+                ("ready-to-plan", "fable", "unlabeled", "factory:advisor", True),
+                # Triage again is a request for another decision, whatever it says.
+                ("ready-to-plan", "none", "labeled", "factory:triage", True)):
+            with self.subTest(state=state, advisor=advisor, action=action, label=label):
+                digest, _, _ = harvest({
+                    f"repos/{REPO}/issues": [issue(5)],
+                    f"repos/{REPO}/issues/5/comments": [comment(10, APP, "2026-10-15T09:00:00Z", said(state, advisor))],
+                    f"repos/{REPO}/issues/5/events": [{"id": 90, "event": action, "created_at": IN, "actor": CD,
+                                                       "label": {"name": label}}]})
+                self.assertEqual(len(kinds(digest, "override")), int(override))
+
+    def test_a_label_after_a_second_triage_is_read_against_that_one(self):
+        first = TRIAGE.replace("ready-to-plan", "needs-input")
+        digest, _, _ = harvest({
+            f"repos/{REPO}/issues": [issue(5)],
+            f"repos/{REPO}/issues/5/comments": [comment(10, APP, "2026-10-15T08:00:00Z", first),
+                                                comment(11, APP, "2026-10-15T09:00:00Z", TRIAGE)],
+            f"repos/{REPO}/issues/5/events": [{"id": 90, "event": "labeled", "created_at": IN, "actor": CD,
+                                               "label": {"name": "factory:ready-to-plan"}}]})
+        self.assertEqual(kinds(digest, "override"), [])
+
+    def test_a_gate_cd_rejected_is_no_failed_run(self):
+        gate = lambda i: {"id": i, "path": ".github/workflows/factory-gate.yml", "conclusion": "failure", "created_at": IN,  # noqa: E731
+                          "display_title": f"factory-gate #{i}"}
+        waited = [{"name": "prepare", "conclusion": "success", "steps": []}, {"name": "execute", "conclusion": "failure", "steps": []}]
+        data = {f"repos/{REPO}/actions/runs": [gate(601), gate(602), gate(603), gate(604)],
+                # Rejected; lost before a step ran, with no review; rejected, then approved on a re-run and lost before a
+                # step ran; rejected once, then run and failed.
+                f"repos/{REPO}/actions/runs/601/approvals": [{"state": "rejected", "user": CD}],
+                f"repos/{REPO}/actions/runs/603/approvals": [{"state": "rejected", "user": CD}, {"state": "approved", "user": CD}],
+                f"repos/{REPO}/actions/runs/604/approvals": [{"state": "rejected", "user": CD}, {"state": "approved", "user": CD}],
+                **{f"repos/{REPO}/actions/runs/{i}/attempts/1/jobs": waited for i in (601, 602, 603)},
+                f"repos/{REPO}/actions/runs/604/attempts/1/jobs": [
+                    {"name": "execute", "conclusion": "failure", "steps": [{"name": "Run the gate", "conclusion": "failure"}]}]}
+        digest, api, _ = harvest(data)
+        self.assertEqual([s["id"] for s in kinds(digest, "failure")], ["failure:602:1", "failure:603:1", "failure:604:1"])
+        self.assertEqual(digest["runs"], {"factory-gate": {"rejected": 1, "failure": 3}})
+        # Asked only of a run with no failed step.
+        self.assertEqual([c for c in api.calls if c.endswith("/604/approvals")], [])
 
     def test_commits_alone_are_an_empty_window(self):
         data = {f"repos/{REPO}/commits": [{"sha": "a" * 40, "commit": {"message": "x", "committer": {"date": IN}}}],
@@ -388,6 +488,17 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("text", digest["metrics"][0])
         self.assertEqual(digest["metrics"][0]["cost"], 3.0)
         self.assertFalse(digest["empty"])
+
+    def test_a_trials_record_counts_for_its_cost_alone(self):
+        record = lambda run, n: self.zip({"v": 1, "stage": "implement", "run_id": run, "run_attempt": 1, "issue": n, "cost": 2.0})  # noqa: E731
+        issues = [issue(40, title="Trial: x", updated="2026-09-01T00:00:00Z"), issue(50, updated="2026-09-01T00:00:00Z")]
+        for numbers, marks, empty in (((40,), [True], True), ((40, 50), [True, None], False)):
+            arts = [{"id": n, "created_at": IN, "expired": False} for n in numbers]
+            raw = {f"repos/{REPO}/actions/artifacts/{n}/zip": record(n, n) for n in numbers}
+            digest, _, _ = harvest({f"repos/{REPO}/issues": issues, f"repos/{REPO}/actions/artifacts": arts}, raw=raw)
+            self.assertEqual([m.get("trial") for m in sorted(digest["metrics"], key=lambda m: m["issue"])], marks)
+            # A week of nothing but trials posts no report.
+            self.assertEqual(digest["empty"], empty)
 
 
 if __name__ == "__main__":

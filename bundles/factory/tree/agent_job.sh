@@ -76,8 +76,6 @@
 #                       come back with no commit: then there is no bundle, and the same check of the tree.
 #                       needs-input, which implement passes only when the agent committed before asking, never
 #                       fails on a tracked change: the question must reach CD, so it's a warning.
-#   stats               the run's cost, turns and models (from EXEC, the execution file) as the step
-#                       output stats, for the agent record the publish guard checks
 #   knowledge           which knowledge files the run's agents opened (knowledge_record.py record: from EXEC, or
 #                       from the session files written since the agent's start when the step left no EXEC), as
 #                       $RUNNER_TEMP/knowledge.json and the step output record, for the writer's dropdown and
@@ -196,8 +194,9 @@ case "$cmd" in
       install -d -m 700 "$CHECKS/production"
       install -m 644 "$here/production/config.json" "$CHECKS/production/"
     fi
-    # The browser route's wrapper and smoke probe (D6), and the project gates' runner (verify-gates).
-    install -m 755 "$here/with-browser" "$here/verify-gates" "$CHECKS/"
+    # The browser route's wrapper and smoke probe (D6), the project gates' runner (verify-gates), and a revision's merge
+    # of the default branch (merge-default).
+    install -m 755 "$here/with-browser" "$here/verify-gates" "$here/merge-default" "$CHECKS/"
     install -m 644 "$here"/*.mjs "$CHECKS/"
     # The stack profile's scripts, at the same path below $CHECKS.
     stack
@@ -248,6 +247,7 @@ case "$cmd" in
     install -D -m 755 "$here/profiles/$profile/verify" /opt/factory/verify
     # The project's own CI checks, which every profile's verify runs as its gates area (stack.gates).
     install -D -m 755 "$here/verify-gates" /opt/factory/verify-gates
+    install -D -m 755 "$here/merge-default" /opt/factory/merge-default
     # Every stage has the wrapper; without browser.conf (agent_job.sh browser) it reports the browser host
     # unavailable, so a run without the route says `blocked` rather than guessing.
     install -D -m 755 "$here/with-browser" /opt/factory/with-browser
@@ -539,10 +539,6 @@ case "$cmd" in
     fi
     ;;
 
-  stats)
-    echo "stats=$(jq -c '[.[] | select(.type == "result")] | last | {cost: .total_cost_usd, turns: .num_turns, models: (.modelUsage // {} | keys)}' "$EXEC")" >> "$GITHUB_OUTPUT"
-    ;;
-
   knowledge)
     # The runtime's own account of the run, outside the workspace: the execution file, or the session files (a fresh
     # session under HOME's projects directory; a resumed one beside the file it resumed from, in $CHECKS).
@@ -575,7 +571,7 @@ case "$cmd" in
     ;;
 
   *)
-    echo "usage: agent_job.sh freeze|mcp|services|workspace|excludes|browser|issue-context|issue-comments|open-work|schema|resolve-context|advisor|revise-context|knowledge-map|quiesce|bundle|stats|knowledge|lost|metrics ..." >&2
+    echo "usage: agent_job.sh freeze|mcp|services|workspace|excludes|browser|issue-context|issue-comments|open-work|schema|resolve-context|advisor|revise-context|knowledge-map|quiesce|bundle|knowledge|lost|metrics ..." >&2
     exit 2
     ;;
 esac

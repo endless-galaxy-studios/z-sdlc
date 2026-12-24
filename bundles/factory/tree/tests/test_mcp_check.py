@@ -760,7 +760,7 @@ class PlanningPlacement(unittest.TestCase):
             source = "steps.soft.outputs.soft" if name == "factory-plan.yml" else "steps.mcp.outputs.soft"
             self.assertEqual(job["outputs"]["mcp-soft"], "${{ " + source + " }}", name)
             guards = [s for jb in flow["jobs"].values() for s in jb.get("steps") or []
-                      if re.search(r"python3 -I \.github/factory/(implement|revise_doc)_guard\.py", str(s.get("run", "")))]
+                      if re.search(r"python3 -I \.github/factory/(implement|revise_doc)_guard\.py(?! limits)", str(s.get("run", "")))]
             self.assertTrue(guards, name)
             for step in guards:
                 self.assertEqual(step["env"].get("MCP_SOFT"), f"${{{{ needs.{job_name}.outputs.mcp-soft }}}}", name)

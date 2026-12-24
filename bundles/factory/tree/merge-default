@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# /opt/factory/merge-default: merge the default branch into the PR's branch, for a revision CD asked to (z-sdlc
+# process/factory.md § Resolving conflicts, A merge CD asks for). Run by the agent, in its sandbox.
+#
+# git merge can't do it there: it writes every file the default branch changed, and the sandbox keeps .github/, .claude/
+# and some files at the root read-only. So the merge is made on objects, exactly as git makes it (the publish guard holds
+# it to that), and then each file it changed is brought up to date in the checkout. One the sandbox won't let it write is
+# left as it was and hidden from git, so it's never committed back over the default branch's.
+#
+# What it merges is refs/factory/default, the default branch's head as the job checked it out (factory_branch.sh switch).
+# Exit 0: merged, or nothing to merge. Exit 1: nothing changed, and it says why.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+theirs=$(git rev-parse -q --verify 'refs/factory/default^{commit}') \
+  || { echo "merge-default: this stage has no default branch to merge" >&2; exit 1; }
+ours=$(git rev-parse HEAD)
+if git merge-base --is-ancestor "$theirs" "$ours"; then echo "merge-default: the branch has the default branch's head already"; exit 0; fi
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "merge-default: commit your changes first, or drop them" >&2; exit 1
+fi
+code=0
+out=$(git merge-tree --write-tree --name-only --no-messages "$ours" "$theirs") || code=$?
+if [ "$code" != 0 ]; then
+  echo "merge-default: the default branch conflicts with this branch, so nothing was merged. The files:" >&2
+  sed 1d <<< "$out" >&2
+  echo "Answer the request needs-your-call, naming them: the factory resolves conflicts in a run of its own." >&2
+  exit 1
+fi
+# A file of the agent's that git doesn't track, where the default branch now has one: bringing that up to date would lose it.
+mine=()
+while IFS= read -r -d '' path; do
+  if [ -f "$path" ] && [ "$(git hash-object -- "$path")" != "$(git rev-parse "$out:$path")" ]; then mine+=("$path"); fi
+done < <(git diff --name-only --no-renames --diff-filter=A -z "$ours" "$out")
+if [ "${#mine[@]}" -gt 0 ]; then
+  echo "merge-default: the default branch adds files you have uncommitted ones in place of. Commit or move them first:" >&2
+  printf '  %s\n' "${mine[@]}" >&2
+  exit 1
+fi
+merge=$(git commit-tree "$out" -p "$ours" -p "$theirs" -m "chore: merge the default branch into this PR" \
+  ${ISSUE_NUMBER:+-m "Refs #$ISSUE_NUMBER"})
+git update-ref -m "merge-default" HEAD "$merge" "$ours"
+git read-tree "$merge"
+stale=() updated=0
+# The files it deleted first, with the folders that leaves empty: another may take a folder's name, or the other way round.
+while IFS= read -r -d '' path; do
+  if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
+  if rm -f -- "$path" 2> /dev/null; then
+    updated=$((updated + 1)) dir=$(dirname -- "$path")
+    while [ "$dir" != . ] && rmdir -- "$dir" 2> /dev/null; do dir=$(dirname -- "$dir"); done
+  else
+    # Untracked now, so `git add -A` would bring it back: git ignores it, by its exact name.
+    printf '/%s\n' "$(sed 's/[][\\*?]/\\&/g' <<< "$path")" >> "$(git rev-parse --git-path info/exclude)"
+    stale+=("$path")
+  fi
+done < <(git diff --name-only --no-renames --diff-filter=D -z "$ours" "$merge")
+while IFS= read -r -d '' path; do
+  if git diff --quiet -- "$path" 2> /dev/null; then continue; fi
+  if git checkout-index -q -f -- "$path" 2> /dev/null; then updated=$((updated + 1)); continue; fi
+  git update-index --skip-worktree -- "$path"
+  stale+=("$path")
+done < <(git diff --name-only --no-renames --diff-filter=d -z "$ours" "$merge")
+git update-index -q --refresh || true
+echo "merge-default: merged the default branch (${theirs:0:12}) as ${merge:0:12}; $updated files brought up to date."
+if [ "${#stale[@]}" -gt 0 ]; then
+  echo "The sandbox can't write ${#stale[@]} of them, so your checkout keeps the older copy. The commit has the default branch's:"
+  printf '  %s\n' "${stale[@]:0:20}"
+fi
+echo "Your own changes are what you commit from here: review them with git diff ${merge:0:12}, not from the PR's head."

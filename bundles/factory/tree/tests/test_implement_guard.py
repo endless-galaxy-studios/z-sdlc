@@ -411,7 +411,20 @@ class Commits(unittest.TestCase):
         self.write("b.txt", "b\n")
         self.commit("main")
         run("git", "merge", "-q", "--no-edit", "side", cwd=self.src)
-        with self.assertRaisesRegex(guard.Refused, "merge"):
+        with self.assertRaisesRegex(guard.Refused, "the commits include a merge"):
+            self.check()
+
+    def test_a_long_branch_merged_in_is_refused_as_a_merge(self):
+        # CD asked a revision to bring the default branch in (2026-12-22): 80 commits, "cap 20", and no word of the merge.
+        run("git", "checkout", "-q", "-b", "side", cwd=self.src)
+        for i in range(guard.MAX_COMMITS + 1):
+            self.write("side.txt", f"{i}\n")
+            self.commit(f"side {i}")
+        run("git", "checkout", "-q", "main", cwd=self.src)
+        self.write("main.txt", "x\n")
+        self.commit("main")
+        run("git", "merge", "-q", "--no-edit", "side", cwd=self.src)
+        with self.assertRaisesRegex(guard.Refused, r"include a merge \([0-9a-f]{12}\): only a revision merges"):
             self.check()
 
     def test_refuses_a_token_in_an_added_line(self):
@@ -706,13 +719,13 @@ class SoftNotice(unittest.TestCase):
         notice = guard.soft_notice("sentry:not-connected")
         r = Result()
         for stage in ("implement", "execute"):
-            body = guard.pr_body(r.ok(), "7", "https://r", ["a"], stage, None, lambda p: True, notes=notice)
+            body = guard.pr_body(r.ok(), "7", "https://r", ["a"], stage, lambda p: True, notes=notice)
             self.assertIn(notice + "\n", body)
-        body = guard.pr_body(r.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, notes=notice,
+        body = guard.pr_body(r.plan(), "7", "https://r", ["a"], "plan", lambda p: True, notes=notice,
                              document="## The problem\n\nThe plan's own words.\n")
         self.assertIn(notice + "\n", body)
         self.assertLess(body.index(notice), body.index("## The problem"))
-        self.assertNotIn("Optional services missing", guard.pr_body(r.ok(), "7", "https://r", ["a"], "implement", None,
+        self.assertNotIn("Optional services missing", guard.pr_body(r.ok(), "7", "https://r", ["a"], "implement", 
                                                                    lambda p: True))
         comment = guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["a"], notes=notice)
         self.assertIn(notice, comment)
@@ -782,6 +795,68 @@ class EmailNote(unittest.TestCase):
         self.assertIn("a file whose name looks like an email address line 1", note)
         self.assertNotIn("ann", note)
         self.assertNotIn("corp.io", note)
+
+
+class Limits(unittest.TestCase):
+    """The publish limits in each stage's prompt (CD, 2026-12-23): a run finished 649 KB of patches against a limit of
+    550 KB no prompt mentioned. They're the guard's own values, so the two can't differ."""
+
+    STAGES = guard.CODE_STAGES + guard.DOC_STAGES + ("revise", "revise-doc")
+
+    def test_the_line_says_the_guards_values(self):
+        with mock.patch.multiple(guard, MAX_COMMITS=3, MAX_FILES=7, MAX_DIFF_BYTES=1234567, MAX_BLOB_BYTES=7654):
+            for stage in self.STAGES:
+                line = guard.limits(stage)
+                for value in ("3 commits", "7 changed files", "1,234,567 bytes", "7,654 bytes"):
+                    self.assertIn(value, line, stage)
+        for stage in guard.CODE_STAGES:
+            target = guard.WORD_TARGET[stage]
+            self.assertIn(f"past {target * guard.WORD_LIMIT_FACTOR} words above its dropdown (aim for {target})",
+                          guard.limits(stage))
+        # A document is refused for no length, and the planning skills give its target.
+        for stage in guard.DOC_STAGES + ("revise", "revise-doc"):
+            self.assertNotIn("dropdown", guard.limits(stage))
+
+    def test_what_to_do_when_the_work_will_not_fit(self):
+        for stage in self.STAGES:
+            # A planning run goes on from the same base after a question, so stopping doesn't help it.
+            self.assertEqual("stop as at the time limit" in guard.limits(stage), stage not in guard.DOC_STAGES, stage)
+            self.assertEqual("stopping makes no room" in guard.limits(stage), stage in guard.DOC_STAGES, stage)
+
+    def test_only_a_revision_is_told_how_to_merge(self):
+        for stage in self.STAGES:
+            revision = stage in ("revise", "revise-doc")
+            self.assertEqual("/opt/factory/merge-default" in guard.limits(stage), revision, stage)
+            self.assertEqual("A merge commit is refused too" in guard.limits(stage), not revision, stage)
+
+    def test_it_goes_through_a_shell_string_as_one_line(self):
+        for stage in self.STAGES:
+            self.assertNotRegex(guard.limits(stage), r"[\n\"`$\\]")
+
+    def test_the_command(self):
+        command = lambda *args: subprocess.run(  # noqa: E731
+            [sys.executable, "-I", str(FACTORY / "implement_guard.py"), "limits", *args], capture_output=True, text=True)
+        self.assertEqual(command("execute").stdout, guard.limits("execute") + "\n")
+        for args in ((), ("triage",)):
+            r = command(*args)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), args)
+
+    def test_every_prompt_that_publishes_carries_them(self):
+        import render
+        rendered = render.render_all(FACTORY, FACTORY / "templates")
+        for name, asked, carried in (
+                ("factory-implement.yml", 'limits "$([ -n "$PLAN" ] && echo execute || echo implement)")', 1),
+                ("factory-plan.yml", 'limits "$STAGE")', 1),
+                ("factory-revise.yml", "limits revise)", 2),            # a revision; a resolve or a CI fix
+                ("factory-revise-doc.yml", "limits revise-doc)", 2)):   # a revision; a resolve
+            text = rendered[name]
+            self.assertEqual(text.count(asked), 1, name)
+            # Read into a variable first, so a failure stops the step instead of leaving them out.
+            self.assertRegex(text, r"\n +limits=\$\(python3 -I [^\n]*implement_guard\.py\"? " + re.escape(asked) + r"\n", name)
+            budgets = [line for line in text.split("\n") if "Time budget: this run is stopped after $AGENT_MINUTES" in line]
+            self.assertEqual(len(budgets), carried, name)
+            for line in budgets:
+                self.assertTrue(line.endswith(' $limits"'), f"{name}: {line[-80:]}")
 
 
 class UserDataPrompt(unittest.TestCase):
@@ -876,8 +951,8 @@ class Result(unittest.TestCase):
         r.update(kw)
         return r
 
-    def body(self, result, stage="implement", paths=("a",), stats=None, exists=lambda p: True):
-        return guard.pr_body(result, "7", "https://r", list(paths), stage, stats, exists)
+    def body(self, result, stage="implement", paths=("a",), exists=lambda p: True):
+        return guard.pr_body(result, "7", "https://r", list(paths), stage, exists)
 
     def test_accepts(self):
         guard.check_result(self.ok())
@@ -944,7 +1019,7 @@ class Result(unittest.TestCase):
         self.assertEqual(guard.plan_gate_lines("### Phase 1: Code\n", catalog), [])
         with self.assertRaisesRegex(guard.Refused, "production gates"):
             guard.plan_gate_lines(plan.replace('"op": "health"', '"op": "rm-rf"'), catalog)
-        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, plan_gates=lines,
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", lambda p: True, plan_gates=lines,
                              document=guard.published_document(PLAN_DOC, "plan"))
         self.assertIn("This plan touches production", body)
         self.assertLess(body.index("This plan touches production"), body.index("## The problem"))
@@ -960,16 +1035,16 @@ class Result(unittest.TestCase):
         with self.assertRaisesRegex(guard.Refused, "Why"):
             guard.release_line("### Release\n\nsoon\n", "release/production")
         release = ("release/production", "users need the new endpoint.")
-        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, release=release,
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", lambda p: True, release=release,
                              document=guard.published_document(PLAN_DOC, "plan"))
         self.assertIn("**This plan releases.**", body)
         self.assertNotIn("<!-- factory-release v1 -->", body)
         # The execution PR carries the marker factory-advance looks for.
-        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "execute", None, lambda p: True, release=release)
+        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "execute", lambda p: True, release=release)
         self.assertIn("<!-- factory-release v1 -->", body.splitlines())
         self.assertIn("**Merging this releases.**", body)
         self.assertNotIn("<!-- factory-release v1 -->", guard.pr_body(self.ok(), "7", "https://r", ["a"], "execute",
-                                                                      None, lambda p: True))
+                                                                       lambda p: True))
 
     def test_no_production_tier_means_no_gates(self):
         """Without an operations catalog (the project has no production tier), a plan may have no gates: CD
@@ -1015,7 +1090,7 @@ class Result(unittest.TestCase):
                 guard.check_result(self.split(**kw), "split")
         with self.assertRaises(guard.Refused):
             guard.check_result(self.split(), "plan")  # only the split stage publishes a split
-        body = guard.pr_body(self.split(), "7", "https://r", ["a"], "split", None, lambda p: True, parts=self.PARTS,
+        body = guard.pr_body(self.split(), "7", "https://r", ["a"], "split", lambda p: True, parts=self.PARTS,
                              document=guard.published_document(self.SPLIT_DOC, "split"))
         self.assertIn("splits into 2 parts", body)
         # The split record itself, below its title: the table CD approves is the one merging registers.
@@ -1058,7 +1133,7 @@ class Result(unittest.TestCase):
         with self.assertRaises(guard.Refused):
             guard.check_result(self.plan(), "implement")
         guard.check_result(self.plan(document="docs/current_work/specs/d15_x_spec.md"), "spec")
-        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True,
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", lambda p: True,
                              document=guard.published_document(PLAN_DOC, "plan"))
         self.assertIn("Refs #7", body)
         self.assertNotIn("Fixes #7", body)
@@ -1077,7 +1152,7 @@ class Result(unittest.TestCase):
         # No ref that would close an issue on merge, no mention, no marker.
         for text in ("#12", "@someone", "<!--"):
             self.assertNotIn(text, published)
-        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True, document=published)
+        body = guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", lambda p: True, document=published)
         self.assertLess(body.index("**D15 plan, for your approval:**"), body.index("## The problem"))
         self.assertLess(body.index("Refs #7"), body.index("<details><summary>Agent record</summary>"))
         self.assertNotIn("<!--", without_writer_markers(body))
@@ -1092,7 +1167,7 @@ class Result(unittest.TestCase):
         self.assertIn("#### A detail", how[0][1])
         self.assertIn("## fenced", how[0][1])
         told = [{"when": "2026-12-14", "what": "CD asked for it."}, {"when": "2026-12-15", "what": "Review cut a phase."}]
-        body = guard.pr_body(self.plan(what_happened=told, deferred=["Which name?"]), "7", "https://r", ["a"], "plan", None,
+        body = guard.pr_body(self.plan(what_happened=told, deferred=["Which name?"]), "7", "https://r", ["a"], "plan", 
                              lambda p: True, document=document)
         details = body.index("<details><summary>Details: what happened, why, how and when</summary>\n\n### What happened\n\n"
                              "- **2026\\-12\\-14:** CD asked for it\\.\n- **2026\\-12\\-15:** Review cut a phase\\.\n\n### How it works\n")
@@ -1103,20 +1178,20 @@ class Result(unittest.TestCase):
         self.assertLess(body.index("### Learn the change"), body.index("<details><summary>Agent record</summary>"))
         self.assertIn("- **Length:** 11 words above the dropdowns (target 350)", body)
         # A brief with no how, and a run from before the story had a field: no empty dropdown.
-        self.assertNotIn(guard.DETAILS, guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", None, lambda p: True,
+        self.assertNotIn(guard.DETAILS, guard.pr_body(self.plan(), "7", "https://r", ["a"], "plan", lambda p: True,
                                                       document="## The problem\nIt breaks."))
 
     def test_a_document_pr_puts_cd_s_part_where_a_brief_has_it(self):
         document = ("## The problem\nIt breaks.\n\n## What you're approving\n1. **A.**\n\n```\n## fenced\n```\n\n## Review focus\n- B\n\n"
                     "## How it will be verified\n- C\n\n## How it works\nD.")
         body = guard.pr_body(self.plan(outbound=["Close the old issue."], deferred=["Which name?"]), "7", "https://r",
-                             ["ops/sdlc/disciplines/testing.md"], "plan", None, lambda p: True, document=document)
+                             ["ops/sdlc/disciplines/testing.md"], "plan", lambda p: True, document=document)
         self.assertIn("\n\n## What you need to do\n\nThe run couldn't do these itself:\n\n- Close the old issue\\.\n\n## The problem\n"
                       "It breaks.\n\n## What you're approving\n1. **A.**\n\n```\n## fenced\n```\n\n## Open questions\n\nNone of these stopped "
                       "the work:\n\n- Which name\\?\n\n## Review focus\n- B\n- **SDLC knowledge changed** (future agents read these): "
                       "`ops/sdlc/disciplines/testing.md`\n\n## How it will be verified\n- C\n\nRefs #7\n", body)
         # A brief with no Review focus gets one for it.
-        body = guard.pr_body(self.plan(), "7", "https://r", ["ops/sdlc/disciplines/testing.md"], "plan", None, lambda p: True,
+        body = guard.pr_body(self.plan(), "7", "https://r", ["ops/sdlc/disciplines/testing.md"], "plan", lambda p: True,
                              document="## The problem\nIt breaks.")
         self.assertIn("It breaks.\n\n## Review focus\n\n- **SDLC knowledge changed**", body)
 
@@ -1158,7 +1233,7 @@ class Result(unittest.TestCase):
         result = self.plan(status="escalated",
                            findings=[{"severity": "major", "location": "Phase 2", "summary": "No rollback"}])
         guard.check_result(result, "plan")
-        body = guard.pr_body(result, "7", "https://r", ["a"], "plan", None, lambda p: True,
+        body = guard.pr_body(result, "7", "https://r", ["a"], "plan", lambda p: True,
                              document=guard.published_document(PLAN_DOC, "plan"))
         self.assertLess(body.index("**Escalated: findings are open for you to decide:**"),
                         body.index("- **Open major finding** at Phase 2: No rollback"))
@@ -1200,7 +1275,7 @@ class Result(unittest.TestCase):
             self.assertEqual(line.count("`"), 2, line)
 
     def test_the_user_changes_heading_is_the_projects(self):
-        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", lambda p: True,
                              user_changes="What changes for people")
         self.assertIn("\n## What changes for people\n", body)
         self.assertNotIn("for users", body)
@@ -1208,12 +1283,12 @@ class Result(unittest.TestCase):
     def test_the_footer_says_how_to_ask_for_changes(self):
         for stage, result in (("implement", self.ok()), ("execute", self.ok()), ("plan", self.plan())):
             document = guard.published_document(PLAN_DOC, "plan") if stage == "plan" else None
-            footer = guard.pr_body(result, "7", "https://r", ["a"], stage, None, lambda p: True,
+            footer = guard.pr_body(result, "7", "https://r", ["a"], stage, lambda p: True,
                                    document=document).rstrip().split("\n")[-1]
             self.assertIn("submit a review that requests changes, or comment and add the `factory:revise` label",
                           footer, stage)
         # A split's PR isn't revised.
-        footer = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+        footer = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", lambda p: True,
                                revisable=False).rstrip().split("\n")[-1]
         self.assertEqual(footer, "<sub>Opened by the factory, which never merges. It doesn't revise this PR: push "
                                  "fixes yourself or close it.</sub>")
@@ -1380,19 +1455,17 @@ class Result(unittest.TestCase):
     def test_record(self):
         paths = ["api/x.py", "docs/current_work/sdlc-lite/completed/d13_x_plan.md",
                  "docs/current_work/sdlc-lite/completed/d13_x_result.md"]
-        body = self.body(self.ok(), "execute", paths,
-                         stats={"cost": 12.345, "turns": 140, "models": ["claude-opus-5-5", "claude-fable-5-1", "x y"]})
+        body = self.body(self.ok(), "execute", paths)
         record = body[body.index("<details><summary>Agent record</summary>"):]
         self.assertIn("- **Plan:** `docs/current_work/sdlc-lite/completed/d13_x_plan.md`", record)
         self.assertIn("- **Result:** `docs/current_work/sdlc-lite/completed/d13_x_result.md`", record)
-        self.assertIn("claude-opus-5-5, claude-fable-5-1; $12.35 at API rates; 140 turns", record)
         self.assertIn("words above the dropdowns (target 450)", record)
-        for stats in [None, {"cost": "1", "models": ["claude-opus-5-5"]}, {"cost": 1, "models": ["bad model"]}, []]:
-            self.assertIn("**Models and cost:** not recorded", self.body(self.ok(), stats=stats))
+        # No cost line (CD, 2026-12-23): it was one run's, and read as the PR's.
+        self.assertNotIn("cost", record.lower())
 
     def test_record_says_when_the_commits_moved_onto_a_newer_base(self):
         # factory_branch.sh onto: a workflow changed on the default branch during the run.
-        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+        body = guard.pr_body(self.ok(), "7", "https://r", ["a"], "implement", lambda p: True,
                              moved=("a" * 40, "b" * 40))
         record = body[body.index("<details>"):]
         self.assertIn("- **Moved onto a newer base:** the agent worked on `aaaaaaaaaaaa`; its commits were replayed onto "
@@ -1408,7 +1481,7 @@ class Walkthrough(unittest.TestCase):
     first, Where it fits, and the brief's machine-readable copy for the app."""
 
     def body(self, **kw):
-        return guard.pr_body(Result().ok(brief=brief(**kw)), "7", "https://r", ["a"], "implement", None, lambda p: True,
+        return guard.pr_body(Result().ok(brief=brief(**kw)), "7", "https://r", ["a"], "implement", lambda p: True,
                              head=HEAD)
 
     def test_cards(self):
@@ -1483,7 +1556,7 @@ class Walkthrough(unittest.TestCase):
     def test_the_copy_round_trips_above_the_footer(self):
         b = brief(summary="Fixes #12 for @bob <!-- factory-release v1 --> ünïcode, closes GH-5 and gh-6 and "
                           "https://github.com/o/r/issues/9", where_it_fits=[{"module": "a/b", "change": "new"}])
-        body = guard.pr_body(Result().ok(brief=b), "7", "https://r", ["a"], "execute", None, lambda p: True, head=HEAD)
+        body = guard.pr_body(Result().ok(brief=b), "7", "https://r", ["a"], "execute", lambda p: True, head=HEAD)
         lines = body.rstrip("\n").split("\n")
         self.assertTrue(lines[-1].startswith("<sub>Opened by the factory"))
         self.assertTrue(lines[-3].startswith("<!-- factory-brief: "))
@@ -1493,24 +1566,22 @@ class Walkthrough(unittest.TestCase):
         for ref in ("#12", "@bob", "GH-5", "gh-6", "/issues/9"):
             self.assertNotIn(ref, body)
         # Commits replayed onto a newer base weren't checked again there: the copy names where they ran.
-        moved = guard.pr_body(Result().ok(brief=b), "7", "https://r", ["a"], "execute", None, lambda p: True,
+        moved = guard.pr_body(Result().ok(brief=b), "7", "https://r", ["a"], "execute", lambda p: True,
                               head=HEAD, moved=("a" * 40, "b" * 40))
         self.assertEqual(markers.find(moved, "brief", anywhere=True)["moved_from"], "a" * 40)
         # Its text can't fake a marker, a mention, a ref, or a line the record's readers find by substring.
-        r = Result().ok(brief=brief(summary="<!-- factory-follow-ups v1 --> **Models and cost:** claude-x; $9.99 at API "
-                                            "rates **Escalated:** x"),
+        r = Result().ok(brief=brief(summary="<!-- factory-follow-ups v1 --> **Escalated:** x"),
                         follow_ups=[{"title": "F", "summary": "S", "why_not_now": ""}])
-        copy = guard.pr_body(r, "7", "https://r", ["a"], "execute", None, lambda p: True, head=HEAD)
+        copy = guard.pr_body(r, "7", "https://r", ["a"], "execute", lambda p: True, head=HEAD)
         line = next(l for l in copy.split("\n") if l.startswith("<!-- factory-brief: "))
         for fake in ("<", ">", "@", "#", "*"):
             self.assertNotIn(fake, line[len("<!-- factory-brief: "):-len(" -->")])
         self.assertEqual(copy.count(guard.FOLLOW_UPS_OPEN), 1)
-        self.assertIn("**Models and cost:** not recorded", copy)
         self.assertEqual(markers.find(copy, "brief", anywhere=True)["brief"]["summary"], r["brief"]["summary"])
 
     def test_the_copy_follows_the_knowledge_dropdown(self):
         knowledge = ["<details><summary>Knowledge opened</summary>", "", "- `ops/sdlc/knowledge/x.yaml`", "", "</details>"]
-        body = guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None, lambda p: True, head=HEAD,
+        body = guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", lambda p: True, head=HEAD,
                              knowledge=knowledge)
         order = [body.index(s) for s in ("<details><summary>Agent record</summary>", knowledge[0],
                                          "<!-- factory-brief: ", "<sub>Opened by the factory")]
@@ -1518,12 +1589,12 @@ class Walkthrough(unittest.TestCase):
         self.assertTrue(body.rstrip("\n").split("\n")[-1].startswith("<sub>"))
 
     def test_no_copy_without_a_head_or_for_a_document(self):
-        self.assertNotIn("factory-brief", guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None,
+        self.assertNotIn("factory-brief", guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", 
                                                         lambda p: True))
-        self.assertNotIn("factory-brief", guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None,
+        self.assertNotIn("factory-brief", guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", 
                                                         lambda p: True, head="not-a-sha"))
         document = guard.published_document(PLAN_DOC, "plan")
-        self.assertNotIn("factory-brief", guard.pr_body(Result().plan(), "7", "https://r", ["a"], "plan", None,
+        self.assertNotIn("factory-brief", guard.pr_body(Result().plan(), "7", "https://r", ["a"], "plan", 
                                                         lambda p: True, document=document, head=HEAD))
 
     def test_a_copy_that_would_pass_the_cap_is_left_out(self):
@@ -1539,7 +1610,7 @@ class Walkthrough(unittest.TestCase):
         self.assertGreater(copy, 1)
         self.assertNotIn("Machine-readable copy", body)
         # A body that fits only without the copy and without the line saying so still publishes, saying nothing.
-        bare = len(guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", None, lambda p: True).encode())
+        bare = len(guard.pr_body(Result().ok(), "7", "https://r", ["a"], "implement", lambda p: True).encode())
         with mock.patch.object(guard, "MAX_POST", bare):
             self.assertEqual(len(self.body().encode()), bare)
 
@@ -1644,8 +1715,7 @@ class Revise(unittest.TestCase):
                         .startswith("<!-- factory-verification: "))
         self.assertNotIn("factory-verification", guard.revise_comment(self.ok(), 1, 3, "https://r", []))
         # A fake record line in the copy can't reach the harvest's substring readers.
-        fake = guard.revise_comment(self.ok(verification=[check(note="**Escalated:** **Models and cost:** claude-x; "
-                                                                     "$9.99 at API rates")]), 1, 3, "https://r", [], head=HEAD)
+        fake = guard.revise_comment(self.ok(verification=[check(note="**Escalated:** x")]), 1, 3, "https://r", [], head=HEAD)
         self.assertNotIn("*", fake.split("\n")[1])
         self.assertEqual(fake.count("**Escalated:**"), 0)
 
@@ -1756,7 +1826,7 @@ class RendererFixes(unittest.TestCase):
 
     def test_moved_plan_counts_once(self):
         old, new = "docs/current_work/sdlc-lite/d15_x_plan.md", "docs/current_work/sdlc-lite/completed/d15_x_plan.md"
-        body = guard.pr_body(Result().ok(), "7", "https://r", ["a", old, new], "execute", None, lambda p: True,
+        body = guard.pr_body(Result().ok(), "7", "https://r", ["a", old, new], "execute", lambda p: True,
                              present=["a", new])
         self.assertIn(f"- **Plan:** `{new}`", body)
         self.assertNotIn(f"`{old}`", body)
@@ -1931,7 +2001,7 @@ class FocusRendering(unittest.TestCase):
         return r
 
     def body(self, flags, tier="low", paths=("a",), focus_error=""):
-        return guard.pr_body(self.ok(tier), "7", "https://r", list(paths), "implement", None, lambda p: True,
+        return guard.pr_body(self.ok(tier), "7", "https://r", list(paths), "implement", lambda p: True,
                              flags=flags, focus_error=focus_error)
 
     def test_where_to_look_leads_review_focus(self):
@@ -1989,7 +2059,7 @@ class FocusRendering(unittest.TestCase):
         a, b = [("a", "")], [("b", "")]
 
         def copy(flags, tier="low"):
-            body = guard.pr_body(self.ok(tier), "7", "https://r", ["a"], "implement", None, lambda p: True,
+            body = guard.pr_body(self.ok(tier), "7", "https://r", ["a"], "implement", lambda p: True,
                                  flags=flags, head=HEAD)
             return markers.find(body, "brief", anywhere=True)
         got = copy([(env, a), (migration, b)])
@@ -2003,7 +2073,7 @@ class FocusRendering(unittest.TestCase):
         self.assertIn("- **Where to look is off:** the project's review rules didn't load (factory\\.json review\\.focus "
                       "rule 2\\: added isn\\'t a regex). Fix `factory.json`'s `review.focus`", body)
         self.assertIn("## Risk\n\n**Low**:", body)
-        comment = guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["a"], None, [], "broken")
+        comment = guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["a"], [], "broken")
         self.assertIn("### Where to look\n\n- **Where to look is off:**", comment)
 
     def test_changed_paths_render_safely_everywhere(self):
@@ -2013,14 +2083,14 @@ class FocusRendering(unittest.TestCase):
         self.assertIn("  - `app/c.py`", comment)
         self.assertNotIn("`app/a`", comment)
         add = {"what": "Fix", "why": "Same file", "paths": ["app/a`b.py"], "verified": "pytest"}
-        body = guard.pr_body(Result().ok(add_ons=[add]), "7", "https://r", ["app/a`b.py"], "implement", None,
+        body = guard.pr_body(Result().ok(add_ons=[add]), "7", "https://r", ["app/a`b.py"], "implement", 
                              lambda p: True)
         self.assertIn("- **Fix**: Same file\n", body)
         self.assertIn(r"- **Add-on, Fix** (files: app\/a\`b\.py): pytest", body)
 
     def test_a_revision_lists_what_it_flags(self):
         flags = [(focus(MIGRATION)[0], [("app/migrations/0003.py", "")])]
-        comment = guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["app/migrations/0003.py"], None, flags)
+        comment = guard.revise_comment(Revise().ok(), 1, 3, "https://r", ["app/migrations/0003.py"], flags)
         section = comment[comment.index("### Where to look"):comment.index("### How it was verified")]
         self.assertIn("- **Migration** (high risk: changes the database): `app/migrations/0003.py`", section)
         self.assertLess(comment.index("### What you asked for"), comment.index("### Where to look"))
@@ -2720,7 +2790,7 @@ class OverlapRendering(unittest.TestCase):
     def test_in_the_pr_after_where_to_look(self):
         flags = [(focus(ACCESS)[0], [("app/views.py", "")])]
         lines = guard.overlap_lines(overlaps(overlap(9)))
-        body = guard.pr_body(FocusRendering().ok(), "7", "https://r", ["a"], "implement", None, lambda p: True,
+        body = guard.pr_body(FocusRendering().ok(), "7", "https://r", ["a"], "implement", lambda p: True,
                              flags=flags, overlaps=lines)
         section = body[body.index("## Review focus"):body.index("## How it was verified")].split("\n")
         where = section.index("- **Where to look:** the files the project's review rules flag (found by the factory, "

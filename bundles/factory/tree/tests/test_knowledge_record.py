@@ -1223,10 +1223,10 @@ class Guard(unittest.TestCase):
 
     def test_after_the_agent_record_and_before_the_footer(self):
         result = self.tig.Result().ok()
-        body = guard.pr_body(result, "7", "https://r", ["a"], "implement", None, lambda p: True, knowledge=self.knowledge)
+        body = guard.pr_body(result, "7", "https://r", ["a"], "implement", lambda p: True, knowledge=self.knowledge)
         self.assertLess(body.index("<details><summary>Agent record</summary>"), body.index("Knowledge opened"))
         self.assertLess(body.index("Knowledge opened"), body.index("<sub>Opened by the factory"))
-        self.assertNotIn("Knowledge opened", guard.pr_body(result, "7", "https://r", ["a"], "implement", None, lambda p: True))
+        self.assertNotIn("Knowledge opened", guard.pr_body(result, "7", "https://r", ["a"], "implement", lambda p: True))
         comment = guard.revise_comment(self.tig.Revise().ok(), 1, 3, "https://r", ["a"], knowledge=self.knowledge)
         self.assertLess(comment.index("<details><summary>Agent record</summary>"), comment.index("Knowledge opened"))
         self.assertLess(comment.index("Knowledge opened"), comment.index("<sub>factory revise"))

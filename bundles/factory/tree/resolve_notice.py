@@ -20,15 +20,13 @@ Usage: python3 -I resolve_notice.py
          started (and the sweep's run, GITHUB_RUN_ID), which makes the head tried however the run ends (one try per head)
        python3 -I resolve_notice.py skipped <why>
          print the line a revision's answer gives when it didn't merge a conflicted PR first (implement_guard.py
-         MERGE_SKIPPED: workflows, dependency, manual, continuation)
+         MERGE_SKIPPED: dependency, manual, continuation)
 
 What it posts, from the run's outcome:
 - the resolve was done and its commits pushed: the guard's comment (COMMENT, base64), which says what the resolution
   chose and carries a factory-resolve marker, status resolved;
 - the agent stopped, escalated (a decision for CD, or a check that wouldn't pass) or failed: why, and that nothing was
   pushed, with the marker, status escalated or failed;
-- the merge brings in a workflow the default branch changed, before any agent ran: GitHub refuses the App's push of a
-  workflow change, so it's CD's to merge, with the marker, status escalated, why workflows;
 - the merge left a dependency file in conflict, before any agent ran: that it's CD's to merge, with the marker, status
   escalated, why dependency;
 - the default branch merges cleanly now: one line, with the marker's clean, which tried nothing.
@@ -78,14 +76,6 @@ def body():
     if os.environ.get("CLEAN") == "yes":
         # Its marker says clean, which tried nothing: a later conflict on this head is tried again.
         return f"{marker('clean')}\nNothing to resolve: {at} merges into this PR cleanly now. {footer}\n"
-    workflows = os.environ.get("WORKFLOWS", "")
-    if workflows:
-        return "\n".join([
-            marker("escalated", "workflows"), "",
-            f"**Not resolved:** {at} changed a workflow since this PR left it ({guard.path_text(workflows)}), so the "
-            f"merge would bring that change in, and GitHub refuses a workflow change from the factory's App, which has no "
-            f"workflows permission. Nothing was pushed, and the PR is still conflicted: merge `{default}` into this "
-            f"branch yourself.", "", footer]) + "\n"
     dependency = os.environ.get("DEPENDENCY", "")
     if dependency:
         return "\n".join([
@@ -275,7 +265,9 @@ def main(argv):
             # On any head: a re-run of every job reads the PR again, and its head may have moved since the run's start.
             hit = any(m.get("status") == "started" and m.get("run") == int(argv[4]) for m in found)
         else:
-            hit = ([m for m in found if m.get("head") == argv[2]] or [{}])[-1].get("status") not in (None, "held", "clean")
+            newest = ([m for m in found if m.get("head") == argv[2]] or [{}])[-1]
+            # As open_work.py's tried: a stop at a workflow, which the factory no longer makes, tried nothing.
+            hit = newest.get("status") not in (None, "held", "clean") and newest.get("why") != "workflows"
         print("tried" if hit else "untried")
         return 0
     if argv[:1] == ["started"] and len(argv) == 5 and argv[1].isdigit() and SHA.fullmatch(argv[2]) \

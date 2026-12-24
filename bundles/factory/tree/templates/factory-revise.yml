@@ -268,12 +268,11 @@ jobs:
       result: ${{ steps.package.outputs.result || steps.claude.outputs.structured_output }}
       prepared: ${{ steps.prepare.outcome }}
       # A resolve: the default branch's commit the job merged in, whether it merged cleanly (nothing to resolve), and what
-      # stopped it before the agent: a workflow the merge brings in, or a conflicted dependency file.
+      # stopped it before the agent: a conflicted dependency file.
       merged: ${{ steps.prepare.outputs.merged }}
-      # A revision of a conflicted PR that couldn't merge first (workflows or dependency), which its comment says.
+      # A revision of a conflicted PR that couldn't merge first (test-merge's reasons), which its comment says.
       merge-skipped: ${{ steps.prepare.outputs.merge-skipped }}
       clean: ${{ steps.prepare.outputs.clean }}
-      workflows: ${{ steps.prepare.outputs.workflows }}
       dependency: ${{ steps.prepare.outputs.dependency }}
       ran: ${{ steps.claude.outcome }}
       packaged: ${{ steps.package.outcome }}
@@ -292,7 +291,6 @@ jobs:
       evidence-report: ${{ steps.evidence-report.outputs.artifact-id }}
       evidence-video: ${{ steps.evidence-video.outputs.artifact-id }}
       evidence-trace: ${{ steps.evidence-trace.outputs.artifact-id }}
-      stats: ${{ steps.stats.outputs.stats }}
       # Which knowledge files the agents opened (knowledge_record.py), for the writer's dropdown.
       knowledge: ${{ steps.knowledge.outputs.record }}
       # Why the agent step ended with no result, and whether its transcripts were kept.
@@ -374,12 +372,6 @@ jobs:
                 echo "clean=yes" >> "$GITHUB_OUTPUT"
                 echo "PR #$PR merges cleanly with $merged now: nothing to resolve." >> "$GITHUB_STEP_SUMMARY"
                 exit 0 ;;
-              workflows\ *)
-                # A workflow the default branch changed since this PR left it: the merge brings it in, and GitHub
-                # refuses the App's push of a commit that changes a workflow (no workflows permission, D2 rule 6).
-                echo "workflows=${verdict#* }" >> "$GITHUB_OUTPUT"
-                echo "PR #$PR's merge brings in a workflow change (${verdict#* }), which the App can't push: CD's to merge." >> "$GITHUB_STEP_SUMMARY"
-                exit 0 ;;
               dependency\ *)
                 # A conflicted dependency file: the install below reads it with conflict markers in it, and a lock file
                 # is regenerated, never merged by hand, which sandboxed Bash can't do at the root (D2 rule 2).
@@ -427,7 +419,9 @@ jobs:
           # Each agent's mapped knowledge with what each file covers, for the knowledge every dispatch names (after the switch:
           # a file the checkout doesn't have is left out).
           "$CHECKS/agent_job.sh" knowledge-map
-          gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json number,title,body,url > "$GITHUB_WORKSPACE/.factory/issue-context.json"
+          # The issue with its comments, CD's marked, as every other stage gets it: a review can say "do what I decided on
+          # the issue".
+          "$CHECKS/agent_job.sh" issue-context "$BASE"
           # What else is in flight (D7), as .factory/open-work.json: a request whose change would undo or fight another
           # open PR's is CD's call (sdlc-revise step 2). No claim check: this PR is the effort.
           "$CHECKS/agent_job.sh" open-work
@@ -444,6 +438,8 @@ jobs:
           context=revise-context
           if [ "${RESOLVE:-}" = true ]; then context=resolve-context; fi
           if [ -n "${CI_RUN:-}" ]; then context=ci-context; fi
+          # What the publish guard refuses finished work for, from the guard's own values.
+          limits=$(python3 -I "$CHECKS/implement_guard.py" limits revise)
           {
             echo "FACTORY_REVISE_CONTEXT=$GITHUB_WORKSPACE/.factory/$context.json"
             if [ -n "${CI_RUN:-}" ]; then
@@ -456,17 +452,16 @@ jobs:
             echo "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1"
             # The run is killed at AGENT_MINUTES; stopping before then keeps the work (headless-mode.md).
             if [ "${RESOLVE:-}" = true ] || [ -n "${CI_RUN:-}" ]; then
-              echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new, and stop with status escalated and one major finding whose summary starts Unfinished and says what is left: a resolve or a CI fix that stops pushes nothing."
+              echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new, and stop with status escalated and one major finding whose summary starts Unfinished and says what is left: a resolve or a CI fix that stops pushes nothing. $limits"
             else
-              echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, answer each request not reached as needs-your-call with a note that it was not reached (the factory keeps every request for the next revision), and stop with status escalated and one major finding whose summary starts Unfinished and says what is left."
+              echo "FACTORY_BUDGET=Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, answer each request not reached as needs-your-call with a note that it was not reached (the factory keeps every request for the next revision), and stop with status escalated and one major finding whose summary starts Unfinished and says what is left. $limits"
             fi
           } >> "$GITHUB_ENV"
 
       - name: Write MCP config
         # Agent setup: not for a resolve that stopped before the agent (its prepare made no .factory/).
         if: >-
-          steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.workflows == '' &&
-          steps.prepare.outputs.dependency == ''
+          steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.dependency == ''
         shell: bash
         run: |
           cfg=$("$CHECKS/agent_job.sh" mcp)
@@ -502,10 +497,9 @@ jobs:
 
       - name: Revise
         id: claude
-        # A resolve that merged cleanly, or stopped at a workflow or a dependency file, has nothing for the agent.
+        # A resolve that merged cleanly, or stopped at a dependency file, has nothing for the agent.
         if: >-
-          steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.workflows == '' &&
-          steps.prepare.outputs.dependency == ''
+          steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.dependency == ''
         timeout-minutes: ${{ fromJSON(env.AGENT_MINUTES) }}
         # Execution service credential slots (services.py masks them in the sandbox; unused slots are empty).
         env:
@@ -686,16 +680,6 @@ jobs:
           archive: false
           retention-days: 90
 
-      - name: Record cost and models for the PR
-        id: stats
-        if: always() && steps.claude.outputs.execution_file != ''
-        continue-on-error: true
-        shell: bash
-        env:
-          EXEC: ${{ steps.claude.outputs.execution_file }}
-        run: |
-          "$CHECKS/agent_job.sh" stats
-
       # Which knowledge files the run's agents opened (knowledge_record.py): from the runtime's own record of the
       # step, never the workspace (D2 rule 4). Types, paths and numbers, for the writer's dropdown and the metrics.
       - name: Record the knowledge its agents opened
@@ -826,7 +810,6 @@ jobs:
         if: needs.revise.outputs.bundle == 'yes'
         env:
           RESULT: ${{ needs.revise.outputs.result }}
-          STATS: ${{ needs.revise.outputs.stats }}
           KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
@@ -847,13 +830,18 @@ jobs:
         run: |
           set -euo pipefail
           .github/factory/factory_branch.sh fetch "$BRANCH" > /dev/null
+          # The default branch's commit this run merged in: the job's merge of a conflicted PR, or the revision's own, when
+          # CD asked for it; or the tip, merged on top when a workflow changed there meanwhile (factory_branch.sh merged-in).
+          merged_in=""
+          if [ -z "${CI_RUN:-}" ]; then
+            merged_in=$(.github/factory/factory_branch.sh merged-in "$BASE" "$RUNNER_TEMP/in/revise.bundle" "$BRANCH")
+          fi
           # A run that merged the default branch in pushes it only to a PR still into the default branch (retargeted
           # while it ran, the default branch's commits don't belong there).
-          if [ -n "${MERGED:-}" ] && [ "$(GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref)" != "$DEFAULT_BRANCH" ]; then
+          if [ -n "$merged_in" ] && [ "$(GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref)" != "$DEFAULT_BRANCH" ]; then
             echo "::error::PR #$PR isn't into $DEFAULT_BRANCH any more: not pushing the merge"; exit 1
           fi
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
-          printf '%s' "${STATS:-null}" > "$RUNNER_TEMP/stats.json"
           if [ "${RESOLVE:-}" = true ]; then
             # A resolve answers no request and counts toward no revision limit: no ledger line, no revision. The guard
             # checks the merge against git's own merge of the PR's head and MERGED, which this checkout has (its whole
@@ -870,11 +858,11 @@ jobs:
               export REVISION_LEDGER
             fi
             # The open PRs this revision's files overlap, and whether the PR would merge with each (D7): the comment lists
-            # them. Never fails the step. A revision that merged first counts its own files from git's own merge of the
-            # PR's head and MERGED (its tree), never the default branch's files the merge brought in.
+            # them. Never fails the step. A revision that merged the default branch in counts its own files from git's
+            # own merge of the PR's head and that commit (its tree), never the files the merge brought in.
             since=$BASE
-            if [ -n "${MERGED:-}" ]; then
-              tree=$(git -c core.hooksPath=/dev/null merge-tree --write-tree --no-messages "$BASE" "$MERGED") || [ $? = 1 ] \
+            if [ -n "$merged_in" ]; then
+              tree=$(git -c core.hooksPath=/dev/null merge-tree --write-tree --no-messages "$BASE" "$merged_in") || [ $? = 1 ] \
                 || tree=""
               since=${tree%%$'\n'*}
             fi
@@ -895,7 +883,7 @@ jobs:
             < "$RUNNER_TEMP/item-comments.ndjson")
           export STOPPED_BASE STOPPED_BASE_READY STOPPED_PR=$PR
           OVERLAPS="$RUNNER_TEMP/overlaps.json" python3 -I .github/factory/implement_guard.py "$RUNNER_TEMP/in/revise.bundle" "$BASE" \
-            "$RUNNER_TEMP/result.json" "$ISSUE" "$RUN_URL" "$RUNNER_TEMP/out" revise "$RUNNER_TEMP/stats.json"
+            "$RUNNER_TEMP/result.json" "$ISSUE" "$RUN_URL" "$RUNNER_TEMP/out" revise
           echo "comment=$(base64 -w0 "$RUNNER_TEMP/out/comment.md")" >> "$GITHUB_OUTPUT"
           echo "head=$(cat "$RUNNER_TEMP/out/head")" >> "$GITHUB_OUTPUT"
           # Whether the head's stop record says it's finished clean (factory-ci.yml hands it over once CI passes).
@@ -944,7 +932,6 @@ jobs:
           KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
           CLEAN: ${{ needs.revise.outputs.clean }}
           DEPENDENCY: ${{ needs.revise.outputs.dependency }}
-          WORKFLOWS: ${{ needs.revise.outputs.workflows }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           STOPPED: ${{ needs.revise.outputs.stopped }}
           MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
@@ -1029,7 +1016,7 @@ jobs:
               | ["**The revision made no change.** \(.summary | one)", ""]
                 + [.responses | to_entries[] | "\(.key + 1). **\(.value.request | one)**: \($act[.value.action]). \(.value.note | one)"]
               | join("\n")' "$RUNNER_TEMP/result.json" >> "$RUNNER_TEMP/answer.md"
-            # A conflicted PR it didn't merge first (a workflow, a dependency file, a merge git can't name, a head the
+            # A conflicted PR it didn't merge first (a dependency file, a merge git can't name, a head the
             # factory carries on from): the PR still needs that merge.
             if [ -n "${MERGE_SKIPPED:-}" ]; then
               { echo; python3 -I .github/factory/resolve_notice.py skipped "$MERGE_SKIPPED"; } >> "$RUNNER_TEMP/answer.md"
@@ -1263,7 +1250,6 @@ jobs:
           PREPARED: ${{ needs.revise.outputs.prepared }}
           RAN: ${{ needs.revise.outputs.ran }}
           PACKAGED: ${{ needs.revise.outputs.packaged }}
-          WORKFLOWS: ${{ needs.revise.outputs.workflows }}
           DEPENDENCY: ${{ needs.revise.outputs.dependency }}
           MCPCHECK: ${{ needs.revise.outputs.mcp-check }}
           MCP: ${{ needs.revise.outputs.mcp }}
@@ -1295,9 +1281,9 @@ jobs:
           fi
           if [ "$GATE" = failure ]; then why="This PR can't be revised by the factory."
           elif [ "$PREPARED" != success ]; then why="Preparing failed: the requests the gate gave couldn't be read, the branch changes agent configuration, or the test services."
-          # No agent ran, though one should have: not a resolve that merged cleanly or stopped at a workflow or a
-          # dependency file, which run no agent by design.
-          elif [ "$RAN" = skipped ] && [ "${CLEAN:-}" != yes ] && [ -z "${WORKFLOWS:-}${DEPENDENCY:-}" ]; then
+          # No agent ran, though one should have: not a resolve that merged cleanly or stopped at a dependency file,
+          # which run no agent by design.
+          elif [ "$RAN" = skipped ] && [ "${CLEAN:-}" != yes ] && [ -z "${DEPENDENCY:-}" ]; then
             why="The job failed after preparing and before the agent started (the MCP config step, including its expected-list check)."
           elif [ "$MCPCHECK" = failure ]; then
             why="The MCP services check failed; the run page says why."
@@ -1313,7 +1299,7 @@ jobs:
             if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (revise-session-log)."; fi
           elif [ "$RAN" != success ]; then why="The revise agent failed (usage, time or turn limit, or no result)."
           elif [ "$PACKAGED" = failure ]; then why="The agent's result was refused (output rules, no commit, uncommitted changes, or the repository checks)."
-          elif [ "$CHECKED" = failure ]; then why="The commits were refused (a protected path, a size cap, a token-like string)."
+          elif [ "$CHECKED" = failure ]; then why="The commits were refused (a protected path, a size cap, a merge, a token-like string)."
           elif [ "$PUSHED" = failure ]; then why="The commits couldn't be pushed (the branch moved since the revision started)."
           else why="The revision comment couldn't be posted."; fi
           if [ -n "${CI_RUN:-}" ]; then

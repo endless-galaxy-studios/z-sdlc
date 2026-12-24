@@ -1,6 +1,6 @@
 """Check an implement run's output before the factory pushes it (factory-implement.yml, writer job).
 
-Usage: python3 -I implement_guard.py <bundle> <base-sha> <result.json> <issue-number> <run-url> <out-dir> [<stage> [<stats.json>]]
+Usage: python3 -I implement_guard.py <bundle> <base-sha> <result.json> <issue-number> <run-url> <out-dir> [<stage>]
 
 <stage> is implement (the default) or execute, which publish code; revise, which adds commits to an open
 factory code PR (the base is the PR's head; REVISION, REVISION_LIMIT and, for an execution PR, PLAN and
@@ -51,9 +51,12 @@ text past MAX_POST is left out, and the record says so. A plan's or spec's is th
 committed (a split's, its split record), the text CD approves by merging, with markers, mentions and refs neutralized; this script adds
 the lines around it: what merging does, the plan's gates, open findings, and the agent record. A document
 whose brief is missing or empty is refused, whatever the run's status: a run that stops at its review cap
-(escalated) writes its brief first, and its PR lists the open findings above it. <stats.json> is the run's
-cost, turns and models, read from the runtime's record in the agent job; without it the record says they
-weren't recorded.
+(escalated) writes its brief first, and its PR lists the open findings above it.
+
+`implement_guard.py limits <stage>` prints the publish limits as one line for the stage's prompt (limits()), so a run
+knows them before its work is finished; <stage> is one of this script's, or revise-doc. `implement_guard.py merged-in
+<head> <base>` prints the newest commit of the default branch a revision merged in itself, or nothing
+(factory_branch.sh merged-in).
 
 An optional MCP service the run went without (MCP_SOFT in the environment, from mcp_check.py's `soft` output): the
 body or comment leads with a line built here from validated names and fixed phrases (soft_notice), so the agent can't
@@ -292,7 +295,6 @@ PUNCT = re.compile(r"([!-/:-@\[-`{-~])")
 CODE_SPAN = re.compile(r"`([^`]{1,200})`")
 # Control characters, and characters that reorder or hide text in what GitHub shows.
 INVISIBLE = re.compile(r"[\x00-\x08\x0e-\x1b\x7f\u202a-\u202e\u2066-\u2069]")
-MODEL = re.compile(r"^claude-[a-z0-9.-]{1,60}$")
 # The deliverable's documents, lite (sdlc-lite/, moved to completed/) or full tier (specs/, planning/, results/).
 LITE_DOC = re.compile(r"^docs/current_work/(?:sdlc-lite/(?:completed/)?|specs/|planning/|results/)"
                       r"d\d+[a-z]?_[a-z0-9_]+_(plan|result|spec)\.md$")
@@ -555,8 +557,6 @@ def kept_ledger(ledger):
 # Why a revision of a conflicted PR answered CD without merging the default branch first (factory-revise.yml's
 # merge-skipped, from factory_branch.sh test-merge and the gate's merge_first).
 MERGE_SKIPPED = {
-    "workflows": "a workflow changed there since this PR left it, and the factory's App can't push a workflow change. "
-                 "Merge it into this branch yourself",
     "dependency": "a dependency file would be in conflict, which the factory doesn't merge by hand. Merge it into this "
                   "branch yourself",
     "manual": "git stops that merge with no conflicted file to resolve. Merge it into this branch yourself",
@@ -569,14 +569,20 @@ MERGE_SKIPPED = {
 }
 
 
+def brought_in_line(default_branch, sha):
+    """The revision comment's line when the run merged the default branch in, as CD asked: the factory's own finding."""
+    return (f"**Merged `{default_branch}` into this PR** at `{sha[:7]}`, as git merges the two. What came with it isn't this "
+            f"revision's work, so nothing below counts it.")
+
+
 def merge_skipped_line(why):
     """The revision comment's line for a conflicted PR it didn't merge first."""
     return f"**Not merged first:** this PR conflicts with the default branch, but {MERGE_SKIPPED[why]}."
 
 
-def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=(), focus_error="", evidence=(),
+def revise_comment(result, revision, limit, run_url, paths, flags=(), focus_error="", evidence=(),
                    ledger="", head="", overlaps=(), knowledge=(), resolution=None, skipped="", stopped="", notes="",
-                   ci=None):
+                   ci=None, brought_in=None):
     """The revision comment on the PR. The writer's marker opens it; factory-revise.yml counts them. The ledger's
     marker (the requests it answered) is the second line, in the leading block, after the count every reader of
     `factory-revise: N` anchors on. `flags` is focus_flags() over this revision's commits; `focus_error` says why
@@ -587,7 +593,8 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
     `knowledge` is the run's knowledge dropdown (knowledge_lines()), after the agent record. `resolution` (a revision of
     a conflicted PR, which merged the default branch first: merge, merged, conflicted, default_branch, pr_head) puts
     what the resolution chose before CD's requests, and its factory-resolve marker, resolved, in the leading block after
-    the ledger. `skipped` says why a conflicted PR's revision didn't merge first (workflows, dependency). `stopped` is the
+    the ledger. `skipped` says why a conflicted PR's revision didn't merge first (MERGE_SKIPPED). `brought_in` (the default
+    branch's name and commit) is a merge the run made itself, because CD asked. `stopped` is the
     head's stop record (stopped_marker()), the leading block's last line, after the verification's copy. `notes` is the
     workflow's own notices (soft_notice() and the email note), after the count. `ci` (a CI fix, ci_fix()) opens it
     with a factory-ci marker instead of the revision's count and ledger: a CI fix is no revision CD asked for, and
@@ -618,8 +625,10 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
         lines += [f"- {path_text(p)}: {literal(kept[p]) if p in kept else 'no note from the agent'}"
                   for p in resolution["conflicted"]]
         lines += [""] + remerge_lines(resolution["merge"], resolution["conflicted"], run_url) + [""]
-    elif skipped:
+    elif skipped and not brought_in:
         lines += [merge_skipped_line(skipped), ""]
+    if brought_in:
+        lines += [brought_in_line(*brought_in), ""]
     if ci:
         lines += ["### What CI failed", "", f"CI failed on `{ci['head'][:7]}`: "
                   + (", ".join(f"`{escape(n)}`" for n in ci["failed"]) or "the checks that decide") + ". This is the "
@@ -656,7 +665,6 @@ def revise_comment(result, revision, limit, run_url, paths, stats=None, flags=()
     lines += details([("What was checked", checked(result["verification"])), ("Browser evidence", evidence_parts(evidence)[1])])
     orch = result["orchestrator"]
     record = [f"- **Review rounds:** {orch['review_rounds']}; agents: {literal(', '.join(orch['agents'])) or 'none'}",
-              f"- **Models and cost:** {run_stats(stats) or 'not recorded'}",
               f"- **Files changed in this revision:** {len(paths)}"] + [f"  - {path_text(p)}" for p in paths[:20]]
     listed = len(record)
     if minor:
@@ -707,12 +715,13 @@ def remerge_lines(merge, conflicted, run_url):
             fence + "diff", diff.rstrip("\n"), fence, "", "</details>"]
 
 
-def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, stats=None, flags=(),
-                    focus_error="", evidence=(), pr_head="", knowledge=(), stopped="", notes=""):
+def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, flags=(),
+                    focus_error="", evidence=(), pr_head="", knowledge=(), stopped="", notes="", newest=""):
     """A resolve's comment on the PR (resolve-only: no request, so no factory-revise marker, and it counts toward no
     revision limit). Its factory-resolve marker opens it: the PR head it started from, the default branch's commit it
     merged, and resolved, which makes this PR head tried (one try per head). `notes` is the workflow's own notices
-    (soft_notice() and the email note), after the opening line."""
+    (soft_notice() and the email note), after the opening line. `newest` is the last of the default branch's commits it
+    holds, when the publish job merged the tip in too."""
     record = markers.marker("resolve", {"v": 1, "head": pr_head, "merged": merged, "status": "resolved"})
     kept = {k["path"]: k["kept"] for k in result.get("resolve") or []}
     files = ", ".join(path_text(p) for p in conflicted)
@@ -723,7 +732,7 @@ def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_b
     lines += [f"- {path_text(p)}: {literal(kept[p]) if p in kept else 'no note from the agent'}" for p in conflicted]
     lines += [""] + remerge_lines(merge, conflicted, run_url)
     fixes = [f"- `{sha[:12]}` {literal(git('log', '-1', '--format=%s', sha).strip())}"
-             for sha in git("rev-list", "--reverse", "--no-merges", f"{merge}..refs/factory/head").split()]
+             for sha in git("rev-list", "--reverse", "--no-merges", "refs/factory/head", f"^{merge}", f"^{newest or merged}").split()]
     if focus_error:
         lines += ["", "### Where to look", ""] + focus_off(focus_error)
     elif flags:
@@ -740,7 +749,6 @@ def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_b
     minor = [f for f in result["findings"] if f["severity"] == "minor"]
     orch = result["orchestrator"]
     record_lines = [f"- **Review rounds:** {orch['review_rounds']}; agents: {literal(', '.join(orch['agents'])) or 'none'}",
-                    f"- **Models and cost:** {run_stats(stats) or 'not recorded'}",
                     f"- **Files the resolution changed:** {len(paths)}"] + [f"  - {path_text(p)}" for p in paths[:20]]
     if minor:
         record_lines += ["", "### Open minor findings", ""] + [f"- {literal(f['location'])}: {literal(f['summary'])}"
@@ -993,6 +1001,33 @@ def check_result(result, stage="implement", titled=True):
         raise Refused(f"a {result['status']} result lists a critical or major finding (that is escalated)")
 
 
+def limits(stage):
+    """What this guard refuses finished work for, as one line for the stage's prompt: the values above, so the prompt
+    and the check can't differ. No double quote, backtick, dollar sign or newline: a workflow's shell puts it in a string."""
+    if stage not in CODE_STAGES + DOC_STAGES + ("revise", "revise-doc"):
+        raise Refused(f"unknown stage {stage!r}")
+    line = (f"Publish limits: the factory refuses everything this run made when the commits it adds pass any of these: "
+            f"{MAX_COMMITS} commits; {MAX_FILES} changed files (a moved file is one); {MAX_DIFF_BYTES:,} bytes of "
+            f"patches, added up commit by commit, so a line written in one commit and rewritten in the next counts "
+            f"twice; {MAX_BLOB_BYTES:,} bytes in any one version of a file, unless the file was larger already. Plan "
+            f"the work to fit, and check the totals before each large commit. ")
+    # A planning run stops with a question and goes on from the same base, so what it committed still counts.
+    line += ("What this run committed before a question to CD counts too, so stopping makes no room."
+             if stage in DOC_STAGES else
+             "When what is left will not fit, commit what does and stop as at the time limit.")
+    if stage in CODE_STAGES:
+        line += (f" The brief is refused past {WORD_TARGET[stage] * WORD_LIMIT_FACTOR} words above its dropdown (aim "
+                 f"for {WORD_TARGET[stage]}).")
+    if stage in ("revise", "revise-doc"):
+        line += (" When CD asks for the default branch to be merged in, run /opt/factory/merge-default before your other "
+                 "changes: it makes the merge commit, and says what it could not bring up to date in your checkout. What it "
+                 "brings in counts toward no limit. Make no merge another way: the factory refuses one that differs from "
+                 "git's own, or that brings in any other branch.")
+    else:
+        line += " A merge commit is refused too: only a revision merges, when CD asks for it."
+    return line
+
+
 def grows_a_large_file(base, path, size):
     """A file already over the blob cap on the base (the SDLC changelog, 750 KB) may still change: its
     new versions stay within the base size plus the patch cap, which bounds the growth anyway. A file
@@ -1192,38 +1227,87 @@ def email_notice(locations):
             "user data (the factory only flags it).")
 
 
-def check_commits(bundle, base, allowed_prefix=None, merged=None):
+def on_default_branch(sha):
+    """Whether <sha> is on the default branch, by this checkout's history (the writer's, at its tip)."""
+    return subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True).returncode == 0
+
+
+def default_merges(head, base):
+    """The merges of the default branch that <base>..<head> makes on its own line, oldest first: (the merge, the commit
+    it was made on, the default branch's commit it brought in). One of anything else is refused: its commits are neither
+    the run's work nor merged and reviewed already. The commit is one the default branch was at, on its own first-parent
+    line: a branch merged there has commits it corrected before that."""
+    made, line = [], None
+    for row in reversed(git("rev-list", "--first-parent", "--parents", head, f"^{base}").splitlines()):
+        sha, *parents = row.split()
+        if len(parents) < 2:
+            continue
+        line = line or set(git("rev-list", "--first-parent", "HEAD").split())
+        if len(parents) != 2 or parents[1] not in line:
+            raise Refused(f"the merge {sha[:12]} brings in something other than the default branch, which a revision "
+                          f"never publishes")
+        made.append((sha, *parents))
+    return made
+
+
+def later_merges(head, base):
+    """The merges of the default branch after the first commit of <base>..<head>, as default_merges gives them. A resolve's
+    or a revision's that merged first: the publish job's, of the tip, when a workflow changed there while the run worked
+    (factory_branch.sh merged-in)."""
+    first = git("rev-list", "--first-parent", "--reverse", head, f"^{base}").split()[:1]
+    return default_merges(head, first[0]) if first else []
+
+
+def own_start(base, made):
+    """Where a run's own work starts, for the next revision's review: the merge of the default branch it opened with
+    (default_merges), or the PR's head."""
+    return made[0][0] if made and made[0][1] == base else base
+
+
+def check_commits(bundle, base, allowed_prefix=None, merged=None, may_merge=False):
     """The bundle's commits on <base>, checked; (head, the paths they change). <merged>, for a resolve (process/
     factory.md § Resolving conflicts): the default branch's commit the oldest of them, a merge, brought in. Then the
     commits checked are head ^base ^merged, the default branch's own being reviewed and merged there already: the
-    merge's parents must be <base> and <merged>, <merged> on the default branch (this checkout's history), no other
-    commit a merge, and the merge may change, from git's own merge of the two, only the files that merge left
+    merge's parents must be <base> and <merged>, <merged> on the default branch (this checkout's history), any later
+    merge one of the default branch too (later_merges), and the merge may change, from git's own merge of the two, only the files that merge left
     conflicted. What the merge is checked for is that difference; anything else the run changed is a commit after
-    it, checked as every commit is."""
+    it, checked as every commit is. <may_merge>, for a revision: it may merge the default branch in itself, when CD asks
+    (CD, 2026-12-24: "factory should not reject merges"), at any point and more than once, and each such merge is held to
+    the same rule, with or without a conflict."""
     git("bundle", "verify", bundle)
     git("fetch", "--no-tags", "--quiet", bundle, "HEAD:refs/factory/head")
     head = git("rev-parse", "--verify", "refs/factory/head^{commit}").strip()
     git("merge-base", "--is-ancestor", base, head)
-    since = [head, f"^{base}"] + ([f"^{merged}"] if merged else [])
+    if merged:
+        # The run's first commit is the merge the job started: its parents, then whatever merges follow it.
+        first = git("rev-list", "--first-parent", "--reverse", "--parents", head, f"^{base}").splitlines()[:1]
+        merge, *parents = first[0].split() if first else [""]
+        if parents[:1] != [base] or (len(parents) > 1 and parents != [base, merged]):
+            raise Refused(f"the merge's parents aren't the PR's head and {merged[:12]}, in that order")
+        if not on_default_branch(merged):
+            raise Refused(f"{merged[:12]} isn't on the default branch")
+        made = [(merge, base, merged), *later_merges(head, base)]
+    else:
+        made = default_merges(head, base) if may_merge else []
+    since = [head, f"^{base}"] + [f"^{theirs}" for _, _, theirs in made]
     commits = git("rev-list", *since).split()
     if not commits:
         raise Refused("the bundle has no new commits")
-    if len(commits) > MAX_COMMITS:
-        raise Refused(f"{len(commits)} commits (cap {MAX_COMMITS})")
     merges = git("rev-list", "--min-parents=2", *since).split()
-    merge = auto = None
-    if merged:
-        merge = commits[-1]
-        if merges != [merge]:
-            raise Refused("a resolve's commits are one merge, the first, then plain commits")
-        if git("rev-list", "--parents", "-n", "1", merge).split()[1:] != [base, merged]:
-            raise Refused(f"the merge's parents aren't the PR's head and {merged[:12]}, in that order")
-        try:
-            git("merge-base", "--is-ancestor", merged, "HEAD")
-        except subprocess.CalledProcessError:
-            raise Refused(f"{merged[:12]} isn't on the default branch")
-        auto, conflicted = auto_merge(base, merged)
-        if not conflicted:
+    if set(merges) != {sha for sha, _, _ in made}:
+        if merged:
+            raise Refused("a resolve's commits start with its merge of the default branch")
+        # Before the count, which the other branch's commits would fill: "80 commits" said nothing of the merge.
+        raise Refused(f"the commits include a merge ({merges[0][:12]}): only a revision merges, and only the default "
+                      f"branch")
+    # A merge of the default branch isn't one of the run's: the writer can add one to a run already at the cap.
+    if len(commits) - len(made) > MAX_COMMITS:
+        raise Refused(f"{len(commits) - len(made)} commits (cap {MAX_COMMITS})")
+    autos = {}
+    for merge, ours, theirs in made:
+        auto, conflicted = auto_merge(ours, theirs)
+        autos[merge] = auto
+        if merged and theirs == merged and not conflicted:
             raise Refused("git merges the two cleanly: there's nothing for a resolve to decide")
         outside = sorted(set(git_names(git("diff", "--name-only", "-z", "--no-renames", auto, merge, binary=True)))
                          - set(conflicted))
@@ -1234,7 +1318,7 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
         # merge can carry this PR's edit into one cleanly (the default branch moved a file the PR changed to a protected
         # name), so the merge's own difference from git's isn't enough.
         infrastructure = fallback_paths()
-        brought = git_names(git("diff", "--name-only", "-z", "--no-renames", merged, merge, binary=True))
+        brought = git_names(git("diff", "--name-only", "-z", "--no-renames", theirs, merge, binary=True))
         for path in brought:
             why = refused(path, infrastructure)
             if why:
@@ -1247,14 +1331,12 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
             resolved = git("cat-file", "-p", f"{merge}:{path}", binary=True) if git(
                 "ls-tree", merge, "--", path).strip() else b""
             sides = b"".join(git("cat-file", "-p", f"{rev}:{path}", binary=True) if git("ls-tree", rev, "--", path).strip()
-                             else b"" for rev in (base, merged)).split(b"\n")
+                             else b"" for rev in (ours, theirs)).split(b"\n")
             for line in resolved.split(b"\n"):
                 if CONFLICT_MARKER.match(line) and line not in sides:
                     raise Refused(f"{path}: the merge commit still holds a conflict marker")
-    elif merges:
-        raise Refused("the commits include a merge")
-    # What each commit is compared with: its parent, or git's own merge for a resolve's.
-    against = {sha: [auto, sha] if sha == merge else ["--root", "--no-commit-id", sha] for sha in commits}
+    # What each commit is compared with: its parent, or git's own merge for a merge.
+    against = {sha: [autos[sha], sha] if sha in autos else ["--root", "--no-commit-id", sha] for sha in commits}
     # Every commit, not only the final tree: each is pushed and each can be checked out.
     # moved: where a file now at a path was on the base; origin: the same for each version of a file; left: the paths
     # moved away from, and not used again since.
@@ -1264,7 +1346,7 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
         renames, names = moves(against[sha]), set()
         came = {new: moved.get(old, old) for new, old in renames.items()}
         moved = {**{path: was for path, was in moved.items() if path not in renames.values()}, **came}
-        raw = commit_changes(sha, auto if sha == merge else None)
+        raw = commit_changes(sha, autos.get(sha))
         fields = raw.split(b"\0")
         for meta, path in zip(fields[0::2], fields[1::2]):
             if not meta:
@@ -1299,12 +1381,16 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
     # of all of them scanned. diff-tree --binary encodes binary contents and log formats skip extra
     # headers, so only the raw objects show everything.
     objects = [o.split(" ", 1) for o in git("rev-list", "--objects", *since).split("\n") if o]
-    if auto:
-        # What git's own merge wrote (a file both sides changed in different places, the trees above it) isn't the
-        # run's: only what the resolution and the commits after it made.
-        made_by_git = {line.split()[2] for line in git("ls-tree", "-r", "-t", auto).split("\n") if line}
-        made_by_git.add(git("rev-parse", f"{auto}^{{tree}}").strip())
-        objects = [o for o in objects if o[0] not in made_by_git]
+    # What git's own merge wrote (a file both sides changed in different places, the trees above it) isn't the run's: only
+    # what the resolution and the commits after it made. What the run wrote before the merge is still in the merge's tree,
+    # and stays the run's.
+    by_git = set()
+    for merge, ours, _ in made:
+        tree = {line.split()[2] for line in git("ls-tree", "-r", "-t", autos[merge]).split("\n") if line}
+        tree.add(git("rev-parse", f"{autos[merge]}^{{tree}}").strip())
+        before = git("rev-list", "--objects", ours, *since[1:]).split("\n")
+        by_git |= tree - ({o.split(" ", 1)[0] for o in before if o} - by_git)
+    objects = [o for o in objects if o[0] not in by_git]
     shas = [o[0] for o in objects]
     names = {o[0]: o[1] for o in objects if len(o) == 2}
     raw = subprocess.run(["git", "cat-file", "--batch"], input=("\n".join(shas) + "\n").encode(),
@@ -1316,7 +1402,8 @@ def check_commits(bundle, base, allowed_prefix=None, merged=None):
         size = int(size)
         body = raw[header_end + 1:header_end + 1 + size]
         pos = header_end + 1 + size + 1
-        if kind == "blob" and size > MAX_BLOB_BYTES and not grows_a_large_file(base, origin.get(sha, names.get(sha)), size):
+        if kind == "blob" and size > MAX_BLOB_BYTES and not any(
+                grows_a_large_file(rev, origin.get(sha, names.get(sha)), size) for rev in [base] + [m[2] for m in made]):
             raise Refused(f"a file version is {size} bytes (cap {MAX_BLOB_BYTES})")
         if TOKEN.search(body.decode("latin-1")):
             raise Refused(f"a {kind} contains a credential-like string")
@@ -1647,7 +1734,7 @@ def where_it_fits(items):
 
 def copy_line(name, data):
     """A machine-readable copy for the app (factory-brief, factory-verification): markers.py's escaping, plus `*`, so
-    no line of it reads as one the record's readers find by substring (`**Models and cost:**`, `**Escalated:**`), and
+    no line of it reads as one the record's readers find by substring (`**Escalated:**`), and
     `/` and GH-'s `-`, so no issue reference escape() took out of the prose (`GH-5`, `.../issues/9`) is back in the
     raw text. Each is a JSON escape: json.loads gives back what was written."""
     line = markers.marker(name, data).replace("*", "\\u002a").replace("/", "\\/")
@@ -1967,18 +2054,6 @@ def leftovers_notice(raw):
             "of the work, add it in a revision.")
 
 
-def run_stats(stats):
-    """Cost, turns and models from the agent job's record of the run, or None."""
-    if not isinstance(stats, dict):
-        return None
-    cost, turns = stats.get("cost"), stats.get("turns")
-    models = [m for m in stats.get("models") or [] if isinstance(m, str) and MODEL.match(m)]
-    if not isinstance(cost, (int, float)) or isinstance(cost, bool) or cost < 0 or not models:
-        return None
-    turns = f"; {turns} turns" if isinstance(turns, int) and not isinstance(turns, bool) else ""
-    return f"{', '.join(models)}; ${cost:.2f} at API rates{turns}"
-
-
 EVIDENCE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(png|webm|zip)")
 EVIDENCE_KINDS = {"png": "screenshot", "webm": "video", "zip": "trace"}
 RUN_URL = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)/actions/runs/([0-9]+)")
@@ -2278,7 +2353,7 @@ def code_record(result, paths, exists, evidence):
                     ("Learn the change", learn)])
 
 
-def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists=None, present=None, plan_gates=None,
+def pr_body(result, issue, run_url, paths, stage="implement", exists=None, present=None, plan_gates=None,
             flags=(), focus_error="", release=None, evidence=(), user_changes=USER_CHANGES_HEADING, revisable=None,
             parts=None, document=None, moved=None, head="", overlaps=(), knowledge=(), notes="", told=None):
     """The PR description, in two parts (process/writing-for-cd.md § GitHub Bodies): what CD needs to approve it, then a
@@ -2382,7 +2457,6 @@ def pr_body(result, issue, run_url, paths, stage="implement", stats=None, exists
                   f"{literal(', '.join(orch.get('agents') or [])) or 'none'}; orchestrator edits: {orch.get('self_edits', '?')}")
     if (orch.get("facts") or "").strip():
         record.append(f"- **FACTS:** {literal(orch['facts'])}")
-    record.append(f"- **Models and cost:** {run_stats(stats) or 'not recorded'}")
     record.append(f"- **Length:** {words} words above the dropdowns (target {target})")
     record.append(f"- **Run:** [factory {stage}]({run_url}); files changed: {len(present)}")
     if moved:
@@ -2428,9 +2502,23 @@ def main():
         if notice:
             print(f"\n{notice}")
         return 0
+    if sys.argv[1:2] == ["merged-in"]:
+        try:
+            made = default_merges(*sys.argv[2:4])
+        except Refused:
+            made = []  # the check says why
+        if made:
+            print(made[-1][2])
+        return 0
+    if sys.argv[1:2] == ["limits"]:
+        try:
+            print(limits(*sys.argv[2:3] or [""]))
+        except Refused as e:
+            print(f"::error::{e}", file=sys.stderr)
+            return 1
+        return 0
     bundle, base, result_path, issue, run_url, out_dir = sys.argv[1:7]
     stage = sys.argv[7] if len(sys.argv) > 7 else "implement"
-    stats_path = sys.argv[8] if len(sys.argv) > 8 else ""
     out = pathlib.Path(out_dir)
     try:
         if not re.fullmatch(r"[0-9a-f]{40}", base) or not issue.isdigit():
@@ -2469,7 +2557,8 @@ def main():
                 rules = read_focus_rules()
             except (Refused, OSError, ValueError) as e:
                 focus_error = str(e)
-        head, paths = check_commits(bundle, base, DOC_STAGE_PATHS if stage in DOC_STAGES else None, merged or None)
+        head, paths = check_commits(bundle, base, DOC_STAGE_PATHS if stage in DOC_STAGES else None, merged or None,
+                                    may_merge=stage == "revise" and not ci)
         parts, document = None, None
         if stage == "split":
             parts = check_split_docs(result, lambda path: git("show", f"{head}:{path}"))
@@ -2487,10 +2576,6 @@ def main():
             release = release_line(git("show", f"{head}:{os.environ['PLAN']}"), read_release_branch())
         if stage != "revise":
             check_add_on_paths(result, paths, stage)
-        try:
-            stats = json.loads(pathlib.Path(stats_path).read_text()) if stats_path else None
-        except (OSError, ValueError):
-            stats = None
         evidence = evidence_lines(os.environ.get("EVIDENCE_MANIFEST", ""),
                                   {k: os.environ.get(f"EVIDENCE_{k.upper()}", "") for k in ("report", "video", "trace")},
                                   run_url, issue, evidence_archive()) if stage in CODE_STAGES + ("revise",) else []
@@ -2498,22 +2583,25 @@ def main():
             default_branch = os.environ.get("DEFAULT_BRANCH", "")
             if not DEFAULT_BRANCH_NAME.fullmatch(default_branch):
                 raise Refused("no default branch name (DEFAULT_BRANCH)")
-            auto, conflicted = auto_merge(base, merged)
+            _, conflicted = auto_merge(base, merged)
             check_resolve_notes(result, conflicted)
-            merge = git("rev-list", "--min-parents=2", head, f"^{base}", f"^{merged}").split()[0]
+            merge = git("rev-list", "--first-parent", "--reverse", head, f"^{base}").split()[0]
+            newest = ([merged] + [m[2] for m in later_merges(head, base)])[-1]
+            auto = auto_merge(base, newest)[0]
             # Where to look and the knowledge record, from git's own merge: what the resolution and its fixes changed.
             flags = focus_flags(rules, auto, head)
             stopped = stopped_marker(result, head, resolve=True)
             body = with_notes(lambda n: fit_knowledge(
-                lambda k: resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, stats, flags,
-                                          focus_error, evidence, pr_head=base, knowledge=k, stopped=stopped, notes=n),
-                knowledge_lines()), note_options(stage, base, head, merged))
+                lambda k: resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, flags,
+                                          focus_error, evidence, pr_head=base, knowledge=k, stopped=stopped, notes=n,
+                                          newest=newest),
+                knowledge_lines()), note_options(stage, base, head, newest))
         elif ci:
             # A CI fix: no revision count and no ledger (it answers none of CD's requests), its stop record says ready
             # when it finished clean (stopped_marker), and CI decides again on its push.
             flags, stopped = focus_flags(rules, base, head), stopped_marker(result, head)
             body = with_notes(lambda n: fit(lambda o: fit_knowledge(
-                lambda k: revise_comment(result, 0, 0, run_url, paths, stats, flags, focus_error, evidence, head=head,
+                lambda k: revise_comment(result, 0, 0, run_url, paths, flags, focus_error, evidence, head=head,
                                          overlaps=o, knowledge=k, stopped=stopped, notes=n, ci=ci),
                 knowledge_lines()), overlap_lines(read_overlaps(), "since"), MAX_POST),
                 note_options(stage, base, head, merged))
@@ -2522,18 +2610,31 @@ def main():
             # Past the limit still runs (CD, 2026-12-13): only a revision below 1 is wrong.
             if revision < 1 or limit < 1:
                 raise Refused(f"revision {revision} of {limit} isn't a revision")
-            resolution, start = None, base
+            resolution, brought_in, start, own, newest = None, None, base, base, ""
+            made = [] if merged else default_merges(head, base)
+            if made:
+                # It merged the default branch in because CD asked: its own changes are counted from git's own merge.
+                default_branch = os.environ.get("DEFAULT_BRANCH", "")
+                if not DEFAULT_BRANCH_NAME.fullmatch(default_branch):
+                    raise Refused("no default branch name (DEFAULT_BRANCH)")
+                newest = made[-1][2]
+                brought_in = (default_branch, newest)
+                start = auto_merge(base, newest)[0]
+                own = own_start(base, made)
             if merged:
                 # Merged first: its comment says what the resolution chose before CD's requests, and its own changes are
                 # counted from git's own merge, never the default branch's.
                 default_branch = os.environ.get("DEFAULT_BRANCH", "")
                 if not DEFAULT_BRANCH_NAME.fullmatch(default_branch):
                     raise Refused("no default branch name (DEFAULT_BRANCH)")
-                start, conflicted = auto_merge(base, merged)
+                _, conflicted = auto_merge(base, merged)
                 check_resolve_notes(result, conflicted)
-                resolution = {"merge": git("rev-list", "--min-parents=2", head, f"^{base}", f"^{merged}").split()[0],
+                newest = ([merged] + [m[2] for m in later_merges(head, base)])[-1]
+                start = auto_merge(base, newest)[0]
+                resolution = {"merge": git("rev-list", "--first-parent", "--reverse", head, f"^{base}").split()[0],
                               "merged": merged, "conflicted": conflicted, "default_branch": default_branch,
                               "pr_head": base}
+                own = resolution["merge"]
             elif result.get("resolve"):
                 raise Refused("only a run that merged the default branch lists what its resolutions kept")
             skipped = os.environ.get("MERGE_SKIPPED", "")
@@ -2542,16 +2643,15 @@ def main():
             # A revision that merged the default branch first did its own work on the merge: that's where the next
             # revision reviews its changes from, never the default branch's the merge brought in.
             flags, ledger, stopped = (focus_flags(rules, start, head),
-                                      revision_ledger(result, resolution["merge"] if resolution else base),
-                                      stopped_marker(result, head))
+                                      revision_ledger(result, own), stopped_marker(result, head))
             # The optional parts never cost the post: the verification's copy gives way first (markers.fit), then the
             # knowledge dropdown, then the overlap list.
             body = with_notes(lambda n: fit(lambda o: fit_knowledge(
-                lambda k: revise_comment(result, revision, limit, run_url, paths, stats, flags, focus_error, evidence,
+                lambda k: revise_comment(result, revision, limit, run_url, paths, flags, focus_error, evidence,
                                          ledger=ledger, head=head, overlaps=o, knowledge=k, resolution=resolution,
-                                         skipped=skipped, stopped=stopped, notes=n),
+                                         skipped=skipped, stopped=stopped, notes=n, brought_in=brought_in),
                 knowledge_lines()), overlap_lines(read_overlaps(), "since"), MAX_POST),
-                note_options(stage, base, head, merged))
+                note_options(stage, base, head, newest))
         else:
             # Changed paths that exist at the head: a move is one file, at its new path.
             present = git_names(git("diff", "--name-only", "-z", "-M", "--diff-filter=d", base, head, binary=True))
@@ -2563,7 +2663,7 @@ def main():
             # The optional parts never cost the post: the brief's copy gives way first (markers.fit), then the
             # knowledge dropdown, then the overlap list.
             body = with_notes(lambda n: fit(lambda o: fit_knowledge(
-                lambda k: pr_body(result, issue, run_url, paths, stage, stats, present=present, plan_gates=plan_gates,
+                lambda k: pr_body(result, issue, run_url, paths, stage, present=present, plan_gates=plan_gates,
                                   flags=flags, focus_error=focus_error, release=release, evidence=evidence,
                                   user_changes=user_changes, parts=parts, document=document,
                                   moved=(moved_from, base) if moved_from else None, head=head, overlaps=o, knowledge=k,

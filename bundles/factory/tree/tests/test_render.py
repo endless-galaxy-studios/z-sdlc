@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,43 @@ def this_projects_values():
     if db.get("host"):
         values += [f"database {db['name']}", f"127.0.0.1:{db['local_port']}"]
     return [v for v in dict.fromkeys(values) if len(v) >= 4]
+
+
+def shell_errors(name, text):
+    """What `bash -n` says of each bash script in a workflow: one line per script that doesn't parse. GitHub puts an
+    expression's value in the script before bash reads it, so each ${{ }} stands here as one word."""
+    import yaml
+    errors = []
+    for job, spec in yaml.safe_load(text)["jobs"].items():
+        default = ((spec.get("defaults") or {}).get("run") or {}).get("shell")
+        for i, step in enumerate(spec.get("steps") or []):
+            if "run" not in step or not (step.get("shell") or default or "bash").startswith(("bash", "sh")):
+                continue
+            r = subprocess.run(["bash", "-n"], input=re.sub(r"\$\{\{.*?\}\}", "expression", step["run"], flags=re.S),
+                               capture_output=True, text=True)
+            if r.returncode:
+                errors.append(f"{name}, job {job}, step {step.get('name') or i + 1}: {r.stderr.strip()}")
+    return errors
+
+
+@unittest.skipUnless(HAS_YAML, "needs PyYAML")
+class WorkflowShell(unittest.TestCase):
+    """A stray quote in a workflow's script reaches the default branch, and the first run to use it fails (several times
+    in October 2026): the workflow's YAML is fine, so nothing before that run reads the script as bash does."""
+
+    def test_every_script_parses(self):
+        rendered = render.render_all(FACTORY, FACTORY / "templates")
+        self.assertIn("factory-implement.yml", rendered)
+        self.assertEqual([e for name, text in sorted(rendered.items()) for e in shell_errors(name, text)], [])
+
+    def test_what_it_catches(self):
+        step = "jobs:\n  a:\n    steps:\n      - name: Say\n        run: |\n          %s\n"
+        for script in ('echo "it\'s ${{ inputs.a || \'b\' }}"', "case x in ${{ inputs.a }}) ;; esac"):
+            self.assertEqual(shell_errors("w.yml", step % script), [], script)
+        for script in ("echo 'it's'", 'echo "a', "if true; then echo a", 'x=$(echo "a)'):
+            error, = shell_errors("w.yml", step % script)
+            self.assertTrue(error.startswith("w.yml, job a, step Say: "), error)
+        self.assertEqual(shell_errors("w.yml", step % "it's python" + "        shell: python\n"), [])
 
 
 class GeneralTierSmoke(unittest.TestCase):

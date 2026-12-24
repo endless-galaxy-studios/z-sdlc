@@ -52,6 +52,51 @@ Each entry contains:
 
 ---
 
+## 2026-12-24: the factory merges the default branch, and six improvements from the weekly reports (the factory imported from the incubator, da8855e..6d209a2)
+
+**Origin:** the proposals CD accepted from the incubator's weekly improvement reports, and CD's answer to the first version of one of them, which had a revision hand a merge back: "factory should not reject merges, i dont think." A conflicted PR also stopped for CD when the default branch had changed a workflow. Asked whether to remove that stop as well, CD said "yes".
+
+**What happened, and the changes made:**
+
+1. **A revision merges the default branch when CD asks.** The publish guard took every commit a run added for the run's own, so such a merge failed the limits as "80 commits". The agent now has a command for it, since its sandbox can't write every file `git merge` would. The guard holds the merge to git's own merge of the two, and counts nothing it brought in as the run's work. Still refused: a merge that changes a file git merged cleanly, one of any other branch, and any merge outside a revision. **`merge-default`** (new), **`implement_guard.py`**, **`revise_doc_guard.py`**, **`factory_branch.sh`**, **`agent_job.sh`**, the two revise templates; `process/factory.md` § Resolving conflicts and D7; `skills/sdlc-revise/SKILL.md`.
+2. **A conflicted PR is resolved when the default branch changed a workflow too.** It stopped for CD, on the belief that GitHub refuses the App's push of a workflow change. Tried on 2026-12-24 with a token like the App's: a merge of the default branch's tip was accepted with 19 workflows changed, and a merge of an older commit was refused. So the stop is gone, and when a workflow changes there while a run works, the writer merges the tip in on top. A PR that stopped there before counts as not tried. **`factory_branch.sh`** (`test-merge`, `merged-in`), **`resolve_notice.py`**, **`reply_act.py`**, **`open_work.py`**, the guards, the two revise templates; `process/factory.md` § Resolving conflicts, and Migrating, which told a project to merge such PRs by hand.
+3. **The weekly report leaves out what wasn't real work:** a trial (an issue titled `Scratch: ...` or `Trial: ...`), its PRs and their runs; a label of CD's that says what triage already decided; and a gate run CD rejected, which GitHub records as a failure. **`improve_harvest.py`**, **`improve_report.py`**; `process/factory.md` D5 rule 3.
+4. **A revision sees the issue's comments,** so "do what I decided on the issue" points at something. It reads CD's comments by themselves: the first live try read only the start of the context, and the newest comment comes last. **`templates/factory-revise.yml`**, **`templates/factory-revise-doc.yml`**; `skills/sdlc-revise/SKILL.md` step 1.
+5. **Every prompt that publishes says the publish limits,** from the guard's own values. A run used to learn them by being refused. **`implement_guard.py`** (`limits`), the four templates.
+6. **The PR's "Models and cost" line is gone:** it was one run's cost and read as the PR's. The report's totals come from the metrics records, as before. **`implement_guard.py`**, **`revise_doc_guard.py`**, **`agent_job.sh`**, the four templates; **`templates/pr_description_template.md`** here.
+7. **Every workflow script must parse:** a test asks `bash -n` of each. **`tests/test_render.py`**.
+8. **`factory:stop` could miss a run** that changed status during both of its reads. It now reads the newest runs whatever their status too. **`halt.py`**.
+
+The incubator's other commits in the range change its own production tier, which isn't imported, and a test the bundle had fixed already. Its seed `README.md` changed only where it describes scripts, which the bundle's generic one doesn't.
+
+**Reviewed by Codex,** five rounds over three changes: 27 findings, 19 fixed. The ones that mattered: the size and secret scan skipped files the run itself had written before the merge; a commit from a branch merged into the default branch counted as the default branch's; a file the default branch deleted came back with the next `git add -A`; and half the trials' runs still counted in the report, because a run's title doesn't always name its item the same way. **Left,** each needing an unusual combination:
+- a file the merge itself makes larger than the cap can't be edited in the same revision;
+- a run's own oversized file, deleted before the merge, is let through when the default branch has a large one at its path;
+- the next revision's review can include what a second merge brought in, and a conflict comment's checks ran before that merge (CI runs on the pushed commit);
+- a `.gitignore` exception can bring a deleted root file back;
+- a resolve that was already running when a project took this version, and had stopped at a workflow, is refused at its publish.
+
+**Run live** in the incubator, on scratch issues and PRs closed unmerged (2026-12-24):
+- **A merge CD asked for:** on a code PR (51658208259) and on a plan PR (51658212762).
+- **A conflict when the default branch had changed two workflows:** the sweep started both by itself, both entries were kept, and GitHub took both pushes, on a code PR (51669020583) and on a plan PR (51669035797).
+- **"Do what I decided on the issue":** failed at first (51648483510), and after the fix the revision did it (51658208259).
+- **The weekly report:** a dry run on a past week counted its real rejected gate as rejected (51646827060). On three days of real data, the old harvest against the new: 314 runs and 164, 15 reviews and 3, 16 closed PRs and 6, 8 failures and 1.
+- **The limits in the prompt:** a run with more work than one PR may hold published three files of five and stopped (51647521837).
+- **No cost line:** on a direct fix (51647415424), a plan (51647448922), and the revisions and conflict comments above.
+
+**Not run live,** so CD hears it before a tag ships this:
+- **A workflow that changes on the default branch while a run works,** which makes the writer merge the tip in on top. It can be tried, but it takes a merge to the default branch during a run, so the next real PR that changes a workflow can prove it. Unit tests run the real script on fixture repositories.
+- **A merge CD asks for that conflicts.** The job merges a conflicting PR before its agent starts, so the agent meets a conflict only where the job may not merge, such as a dependency file. It can be tried the same way, with a change of the default branch's own. Unit tests until then.
+- **A merge the guard refuses:** the agent would have to go against its prompt, which no trial can count on.
+- **`factory:stop` and a run that changes status during its reads:** no trial can time it.
+- **A PR that stopped under the old rule, tried again:** none was open, and nothing makes that stop any more.
+
+A spec PR ran none of this: it shares the plan PR's workflow, which ran both kinds of merge. The cost line's text is nowhere in the factory's code now, so no kind of PR can carry it.
+
+**Checked:** the import's proof: the incubator takes the bundle without changing, and an empty project renders all 27 templates, passes the policy and passes every test.
+
+---
+
 ## 2026-12-24: two checks every plan reviewer makes
 
 **Origin:** two accepted proposals from the incubator's weekly improvement reports. Each came from a plan that passed review and cost a revision later: one added a rule and left some of the cases it covered undecided, the other had a gate whose script refused to run in the state the plan left it in.

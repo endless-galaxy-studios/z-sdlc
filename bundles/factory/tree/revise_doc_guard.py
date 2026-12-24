@@ -1,6 +1,6 @@
 """Check a spec or plan revision before the factory pushes it (factory-revise-doc.yml, writer job).
 
-Usage: python3 -I revise_doc_guard.py <bundle> <base> <result.json> <issue> <run-url> <out-dir> <stage> <merge-base> [<stats.json>]
+Usage: python3 -I revise_doc_guard.py <bundle> <base> <result.json> <issue> <run-url> <out-dir> <stage> <merge-base>
        (REVISION, REVISION_LIMIT, DOCUMENT and DELIVERABLE in the environment; KNOWLEDGE, the agent job's knowledge
        record, for the dropdown in both the comment and the body; MERGED and DEFAULT_BRANCH for a run that merged the
        default branch in: a resolve, with no REVISION, or a revision that merged first; PR_BODY, a file with the PR's
@@ -76,7 +76,6 @@ def check(result, stage, resolve_only=False, merged=False):
 
 def main():
     bundle, base, result_path, issue, run_url, out_dir, stage, merge_base = sys.argv[1:9]
-    stats_path = sys.argv[9] if len(sys.argv) > 9 else ""
     out = pathlib.Path(out_dir)
     try:
         if not re.fullmatch(r"[0-9a-f]{40}", base) or not re.fullmatch(r"[0-9a-f]{40}", merge_base) or not issue.isdigit():
@@ -100,31 +99,34 @@ def main():
         # The document and its ID are the gate's, which the job knows: the agent doesn't return them.
         result = {**result, "document": os.environ.get("DOCUMENT", ""), "deliverable": os.environ.get("DELIVERABLE", "")}
         check(result, stage, resolve_only, bool(merged))
-        head, paths = g.check_commits(bundle, base, g.DOC_STAGE_PATHS, merged or None)
+        head, paths = g.check_commits(bundle, base, g.DOC_STAGE_PATHS, merged or None, may_merge=True)
+        made = [] if merged else g.default_merges(head, base)
+        later = g.later_merges(head, base) if merged else made
+        # The default branch's commit the PR leaves it at now, when this run merged it in: the job's merge, or the
+        # revision's own because CD asked.
+        newest = later[-1][2] if later else merged
+        if made and not g.DEFAULT_BRANCH_NAME.fullmatch(default_branch):
+            raise g.Refused("no default branch name (DEFAULT_BRANCH)")
         resolution = None
-        if merged:
+        if newest:
             # What the PR brings to the default branch, as merged, stays the stage's own: git can carry this PR's edit
             # to a path the default branch moved a document to, beside the conflict it resolved.
-            brought = g.git_names(g.git("diff", "--name-only", "-z", "--no-renames", merged, head, binary=True))
+            brought = g.git_names(g.git("diff", "--name-only", "-z", "--no-renames", newest, head, binary=True))
             outside = sorted(p for p in brought if not p.startswith(g.DOC_STAGE_PATHS))
             if outside:
                 raise g.Refused(f"{outside[0]}: a planning stage may only change {', '.join(g.DOC_STAGE_PATHS)}")
+            merge_base = newest
+        if merged:
             auto, conflicted = g.auto_merge(base, merged)
             g.check_resolve_notes(result, conflicted)
-            resolution = {"merge": g.git("rev-list", "--min-parents=2", head, f"^{base}", f"^{merged}").split()[0],
+            resolution = {"merge": g.git("rev-list", "--first-parent", "--reverse", head, f"^{base}").split()[0],
                           "merged": merged, "conflicted": conflicted, "default_branch": default_branch,
                           "pr_head": base}
-            # The PR leaves the default branch at <merged> now.
-            merge_base = merged
         # The document must be the PR's own, still there at the head.
         pr_paths = g.git_names(g.git("diff", "--name-only", "-z", "-M", merge_base, head, binary=True))
         present = g.git_names(g.git("diff", "--name-only", "-z", "-M", "--diff-filter=d", merge_base, head, binary=True))
         if result["document"] not in present:
             raise g.Refused(f"{result['document']} isn't a document this PR adds or changes")
-        try:
-            stats = json.loads(pathlib.Path(stats_path).read_text()) if stats_path else None
-        except (OSError, ValueError):
-            stats = None
         # An optional MCP service this run went without (MCP_SOFT, the agent job's frozen check): in both. Known gap: the
         # PR body is rebuilt from the revised brief, so it names only the services this revision went without; a miss
         # noted by the planning run that opened the PR isn't carried over (that run's session state is gone by now). The
@@ -136,18 +138,18 @@ def main():
             r = resolution
             comment = g.fit_knowledge(
                 lambda k: g.resolve_comment({**result, "status": "done"}, run_url, paths, r["merge"], merged,
-                                            r["conflicted"], default_branch, stats, pr_head=base, knowledge=k,
-                                            notes=soft),
+                                            r["conflicted"], default_branch, pr_head=base, knowledge=k,
+                                            notes=soft, newest=newest),
                 g.knowledge_lines())
         else:
             if os.environ.get("MERGE_SKIPPED", "") not in ("",) + tuple(g.MERGE_SKIPPED):
                 raise g.Refused("bad MERGE_SKIPPED")
-            ledger = g.revision_ledger(result, resolution["merge"] if resolution else base)
+            ledger = g.revision_ledger(result, resolution["merge"] if resolution else g.own_start(base, made))
             comment = g.fit_knowledge(
                 lambda k: g.revise_comment({**result, "status": "escalated" if result["status"] == "escalated" else "done"},
-                                           revision, limit, run_url, paths, stats, ledger=ledger, knowledge=k,
+                                           revision, limit, run_url, paths, ledger=ledger, knowledge=k,
                                            resolution=resolution, skipped=os.environ.get("MERGE_SKIPPED", ""),
-                                           notes=soft),
+                                           notes=soft, brought_in=(default_branch, newest) if made else None),
                 g.knowledge_lines())
         # The revised document's Approval Brief, and the plan's gates and release, read as a plan run's publish
         # reads them, the release branch included.
@@ -162,7 +164,7 @@ def main():
                      os.environ.get("PR_BODY", ""))
         body = g.fit_knowledge(
             lambda lines: g.pr_body({k: v for k, v in result.items() if k not in REVISION_KEYS + ("resolve",)}, issue, run_url,
-                                    pr_paths, stage, stats, present=present, plan_gates=plan_gates, release=release,
+                                    pr_paths, stage, present=present, plan_gates=plan_gates, release=release,
                                     document=document, knowledge=lines, notes=soft, told=story),
             g.knowledge_lines(g.BODY_KNOWLEDGE))
         # Refused before anything is pushed: a post GitHub won't take would leave the push without its record.

@@ -94,7 +94,7 @@ How this came up, what was decided on the way and by whom, what review changed, 
 <details>
 <summary>Agent record</summary>
 
-Review rounds and open minor findings, FACTS scores, models and cost, deferred notes from the run, and the path of the full plan or spec.
+Review rounds and open minor findings, FACTS scores, deferred notes from the run, and the path of the full plan or spec.
 
 </details>
 ```

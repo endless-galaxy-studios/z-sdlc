@@ -874,8 +874,9 @@ class Listener(Steps):
 
     def listen(self, who, data, action, number="7", head_ref="", label="factory:stop"):
         check, act = step("factory-pause-stop.yml", "Is it CD's"), step("factory-pause-stop.yml", "Stop or lift")
-        runs = {f"repos/o/r/actions/runs?status={s}&per_page=100": {"workflow_runs": []}
-                for s in ("queued", "pending", "requested", "in_progress", "waiting")}
+        runs = {f"repos/o/r/actions/runs?{s}per_page=100": {"workflow_runs": []}
+                for s in ("status=queued&", "status=pending&", "status=requested&", "status=in_progress&",
+                          "status=waiting&", "")}
         return self.run_steps(
             {**DATA, **runs, **self.ISSUE, **data},
             {"SENDER": who["login"], "SENDER_TYPE": who["type"], "ACTIONS_TOKEN": "job"},

@@ -215,6 +215,13 @@ class Sweep(unittest.TestCase):
         data = self.sweep()
         self.assertEqual([e["pr"] for e in data["resolve"]], [20, 22])
 
+    def test_a_stop_at_a_workflow_is_tried_again(self):
+        # The factory stopped there until 2026-12-24, and CD had to merge: it resolves such a PR now.
+        self.comments["repos/o/r/issues/22/comments"].append(resolve_marker(self.heads[22], "escalated", "workflows"))
+        self.assertEqual([e["pr"] for e in self.sweep()["resolve"]], [20, 22])
+        self.comments["repos/o/r/issues/22/comments"].append(resolve_marker(self.heads[22], "escalated", "dependency"))
+        self.assertNotIn(22, [e["pr"] for e in self.sweep()["resolve"]])
+
     def test_a_conflict_git_names_no_file_for_is_held_for_cd(self):
         # git stops with no conflicted file to name (a directory one side moved while the other added to it, in some
         # versions): nothing to resolve, so it's CD's, held as manual and never dispatched.
@@ -339,6 +346,8 @@ class Notices(unittest.TestCase):
             with self.subTest(status=status):
                 self.comments["repos/o/r/issues/5/comments"] = [resolve_marker(self.HEAD, status, "busy")]
                 self.assertEqual(tried(), word)
+        self.comments["repos/o/r/issues/5/comments"] = [resolve_marker(self.HEAD, "escalated", "workflows")]
+        self.assertEqual(tried(), "untried")
         # A comment with a line separator in it, which jq prints as it is, is one comment (json_lines.py).
         person = {"id": 2, "user": {"id": 1, "type": "User"}, "body": "first\u2028second\u0085third\u2029fourth"}
         self.comments["repos/o/r/issues/5/comments"] = [person]

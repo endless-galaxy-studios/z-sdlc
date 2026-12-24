@@ -452,7 +452,8 @@ def tried(comments, head, app_id):
         found = markers.read(c, "resolve", app_id)
         if found and found.get("head") == head:
             newest = found
-    return newest is not None and newest.get("status") not in ("held", "clean")
+    # A stop at a workflow the merge brings in tried nothing either: the factory made it until 2026-12-24, and has none now.
+    return newest is not None and newest.get("status") not in ("held", "clean") and newest.get("why") != "workflows"
 
 
 def pr_comments(repo, number):

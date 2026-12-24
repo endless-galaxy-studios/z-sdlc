@@ -396,7 +396,6 @@ jobs:
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
       # Cost, turns and models for the PR's agent record.
-      stats: ${{ steps.stats.outputs.stats }}
       # Which knowledge files the agents opened (knowledge_record.py), for the writer's dropdown.
       knowledge: ${{ steps.knowledge.outputs.record }}
       # Why the agent step ended with no result, and whether its transcripts were kept.
@@ -446,8 +445,10 @@ jobs:
           set -euo pipefail
           # A command that fails without a word (an assignment whose substitution failed, a test) still says which.
           trap 'echo "::error::preparing failed at: $BASH_COMMAND"' ERR
+          # What the publish guard refuses finished work for, from the guard's own values.
+          limits=$(python3 -I .github/factory/implement_guard.py limits "$([ -n "$PLAN" ] && echo execute || echo implement)")
           # The run is killed at AGENT_MINUTES; stopping before then keeps the work (headless-mode.md).
-          budget="Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, and stop with status unfinished, what is left as its reason, and the brief for the work so far. Between steps, also look for $GITHUB_WORKSPACE/.factory/pause: when it's there, CD has paused the factory on this issue (factory:pause), so stop the same way at once, whatever time is left."
+          budget="Time budget: this run is stopped after $AGENT_MINUTES minutes (ops/sdlc/process/headless-mode.md, Stop before a time limit). Run date now and between steps, and give a long command a timeout that ends before the last 20 minutes. With 20 minutes left, start nothing new: commit what is done, and stop with status unfinished, what is left as its reason, and the brief for the work so far. Between steps, also look for $GITHUB_WORKSPACE/.factory/pause: when it's there, CD has paused the factory on this issue (factory:pause), so stop the same way at once, whatever time is left. $limits"
           # CD's user-data rule (user-data.txt, the project's own text; empty turns it off), main's copy, read before a
           # continued PR switches to its head. Read into a variable so a missing file fails this step.
           userdata=$(tr '\n' ' ' < .github/factory/user-data.txt)
@@ -823,17 +824,6 @@ jobs:
             | "### Implement #\(env.ISSUE_NUMBER)\n\n| Status | Turns | Cost (API-rate equivalent) | Advisor | Advisor blocks | Orchestrator edits |\n|---|---|---|---|---|---|\n| \($r.structured_output.status // "none" | tostring | .[0:20]) | \($r.num_turns) | $\($r.total_cost_usd) | \($advisor) | \($calls) | \($self) |\n\nModels used: \($models)\n\nThe result is in the PR or the issue comment."' \
             "$EXEC" >> "$GITHUB_STEP_SUMMARY"
 
-      # The same record's cost, turns and models, for the PR's agent record (the guard checks the shape).
-      - name: Record cost and models for the PR
-        id: stats
-        if: always() && steps.claude.outputs.execution_file != ''
-        continue-on-error: true
-        shell: bash
-        env:
-          EXEC: ${{ steps.claude.outputs.execution_file }}
-        run: |
-          "$CHECKS/agent_job.sh" stats
-
       # Which knowledge files the run's agents opened (knowledge_record.py): from the runtime's own record of the
       # step, never the workspace (D2 rule 4). Types, paths and numbers, for the writer's dropdown and the metrics.
       - name: Record the knowledge its agents opened
@@ -961,7 +951,6 @@ jobs:
         env:
           BASE: ${{ needs.implement.outputs.base }}
           RESULT: ${{ needs.implement.outputs.result }}
-          STATS: ${{ needs.implement.outputs.stats }}
           KNOWLEDGE: ${{ needs.implement.outputs.knowledge }}
           MCP_SOFT: ${{ needs.implement.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.implement.outputs.leftovers }}
@@ -977,7 +966,6 @@ jobs:
             .github/factory/factory_branch.sh fetch "$BRANCH" > /dev/null
           fi
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
-          printf '%s' "$STATS" > "$RUNNER_TEMP/stats.json"
           guard() {  # <bundle> <base>
             # The open PRs this change overlaps, and whether each would merge (D7): the guard lists them under Review
             # focus. It never fails the step: a failure is a line in the PR. A continued PR's is the whole PR's, from
@@ -987,7 +975,7 @@ jobs:
               || echo "::warning::the open PRs this change overlaps weren't checked"
             OVERLAPS="$RUNNER_TEMP/overlaps.json" python3 -I .github/factory/implement_guard.py "$1" "$2" \
               "$RUNNER_TEMP/result.json" "$ISSUE_NUMBER" "$RUN_URL" "$RUNNER_TEMP/out" \
-              "${{ inputs.plan && 'execute' || 'implement' }}" "$RUNNER_TEMP/stats.json"
+              "${{ inputs.plan && 'execute' || 'implement' }}"
           }
           guard "$RUNNER_TEMP/in/implement.bundle" "$BASE"
           if [ -z "$CONTINUE_PR" ]; then
@@ -1382,7 +1370,7 @@ jobs:
           elif [ "$WRITER" = failure ] && [ "$CONFLICT" = yes ]; then
             why="The default branch changed what this run touched while it ran. A workflow changed there too, so the commits had to move onto it to be pushed, and they don't apply there. Its commits are in the run's implement-bundle artifact; a re-run starts the agent again from the default branch."
           elif [ "$WRITER" = failure ] && [ "$CHECKED" = failure ]; then
-            why="The commits were refused (a protected path, a symlink, a size cap, a token-like string); the run page says which."
+            why="The commits were refused (a protected path, a symlink, a size cap, a merge, a token-like string); the run page says which."
             next="A re-run will be refused the same way unless the cause is gone; if the fix needs a protected file, re-triage the issue for a plan."
           elif [ "$WRITER" = failure ] && [ "$PUBLISHED" = failure ]; then
             why="The commits could not be pushed or the draft PR could not be opened; the run page says which."

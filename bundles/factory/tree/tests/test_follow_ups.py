@@ -15,7 +15,7 @@ import test_implement_guard as tig  # noqa: E402
 
 def rendered(follow_ups, stage="execute"):
     r = tig.Result().ok(follow_ups=follow_ups)
-    return guard.pr_body(r, "30", "https://r", ["a"], stage, None, lambda p: True)
+    return guard.pr_body(r, "30", "https://r", ["a"], stage, lambda p: True)
 
 
 def item(i, **kw):
@@ -81,7 +81,7 @@ class Parse(unittest.TestCase):
                       verification=[tig.check(long[:160], note=(long * 2)[:240])] * 12,
                       user_changes=[tig.card(long[:60], long, long)] * 4, under_the_hood=[tig.card(long[:60], long, long)] * 4)
         r = tig.Result().ok(brief=b, follow_ups=[item(i, title=f"Follow-up {i} for @bob #3") for i in range(1, 11)])
-        body = guard.pr_body(r, "30", "https://r", ["a"], "execute", None, lambda p: True, head="d" * 40)
+        body = guard.pr_body(r, "30", "https://r", ["a"], "execute", lambda p: True, head="d" * 40)
         self.assertIn("<!-- factory-brief: ", body)
         self.assertGreater(len(body.encode()), 35_000)
         text = fu.excerpt(body)

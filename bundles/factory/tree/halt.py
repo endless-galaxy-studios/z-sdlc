@@ -208,16 +208,21 @@ class Halt:
         """The repository's runs that haven't finished, each with its status. Read twice: GitHub lists runs one status
         at a time, so a run moving between two statuses while they're read (from its start job to its agent's, say)
         is missing from that read, and a halt that missed it would neither cancel nor hold it, so its agent would run
-        under the stop. Only a run that moves during both reads is missed now. Where a run is in both, the second
-        read's status is the newer; the first read's order is kept."""
+        under the stop. A run that moves during both reads is missed by both (once, 2026-12: "Nothing was running"
+        while a triage published), so the newest 100 runs are read once more whatever their status, in one
+        request: a run that moves is in it either way. Where a run is in several, the last read's status is the newest, and one it shows
+        finished is left out; the first read's order is kept."""
         found = {}
-        for _ in range(2):
-            for status in (*ACTIVE, *WAITING):
-                for run in gh_json_lines("api", "--paginate",
-                                         f"repos/{self.repo}/actions/runs?status={status}&per_page=100",
-                                         "--jq", ".workflow_runs[] | {id, display_title, path, event, status, html_url, "
-                                                 "created_at}", actions=True):
+        for query in [f"status={status}&" for _ in range(2) for status in (*ACTIVE, *WAITING)] + [""]:
+            # Without a status, only the newest page: every page would be the repository's whole history.
+            for run in gh_json_lines("api", *(["--paginate"] if query else []),
+                                     f"repos/{self.repo}/actions/runs?{query}per_page=100",
+                                     "--jq", ".workflow_runs[] | {id, display_title, path, event, status, html_url, "
+                                             "created_at}", actions=True):
+                if run["status"] in (*ACTIVE, *WAITING):
                     found[run["id"]] = run
+                elif not query:
+                    found.pop(run["id"], None)
         return list(found.values())
 
     def jobs(self, run):
