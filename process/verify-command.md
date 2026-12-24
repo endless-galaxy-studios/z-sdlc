@@ -8,6 +8,7 @@ Every project should expose **one discoverable one-shot command** that runs the 
 - **It chains every gate that CI runs** (or a documented subset, with the difference stated where the command is defined). A verify command that passes while CI fails is a broken promise — keep the two in sync, ideally by having CI call the same command.
 - **Monorepos:** the root `verify` fans out to every package. A package without lint/typecheck/test scripts is a gap the root command makes visible rather than papers over.
 - **It is documented in CLAUDE.md** (root instructions) so agents find it without spelunking. The review-fix loop's Verification Gate (`[sdlc-root]/process/review-fix-loop.md` Step 0) and any pre-commit checks should invoke it rather than re-listing individual tools.
+- **A factory run uses its own equivalent.** The factory's jobs may lack what the project's command needs (docker compose, for one), so they run the stack profile's checks with `/opt/factory/verify`, tests included. A plan in a factory project names both wherever it names the command, since either a session or the factory may execute it: "`make verify`; in a factory run, `/opt/factory/verify`".
 
 ## Why It's Framework-Level
 

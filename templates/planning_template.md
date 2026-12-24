@@ -149,6 +149,7 @@ Depends On may also name another deliverable (`Phase 5, D11a`): that phase waits
 - [ ] All implementation steps complete
 - [ ] Manual testing passes
 - [ ] Automated tests pass
+- [ ] The project's verify command passes: [`command`; in a factory project (`.github/factory/` exists), also what a factory run uses instead: "`make verify`; in a factory run, `/opt/factory/verify`" (`[sdlc-root]/process/verify-command.md`)]
 - [ ] No regressions introduced
 
 ---

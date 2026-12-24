@@ -666,6 +666,8 @@ Plan review round N of 3 — dispatching: agent-name-1, agent-name-2, agent-name
 
 **External reviewer (first-class when configured):** If `[sdlc-root]/external-review.sh` exists and is executable, the external reviewer is part of the review roster — add it to the roster line and run it in the same review round as the domain agents, not as an afterthought pass. Build the plan-review payload (spec + plan) per `[sdlc-root]/process/external-review-gate.md` § Planning Integration; mid-tier at `high` by default, frontier at `xhigh` for high-risk deliverables; state data egress for hosted models. If the wrapper is absent, leave it off the roster line; if it errors, record "external plan review errored — skipped" and continue with the internal roster.
 
+**What every reviewer checks,** beside their own domain. Every reviewer's prompt, the external reviewer's payload included, also carries the two checks in `[sdlc-root]/process/review-lenses.md` § Plan Review Lens: a rule the plan adds decides every case it covers, and a gate's commands would run.
+
 Dispatch all review agents in parallel. Collect feedback.
 
 <!-- MIRROR-START: review-fix-loop.md#plan-review-mechanics -->

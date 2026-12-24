@@ -37,6 +37,38 @@ Each entry contains:
 
 ---
 
+## 2026-12-24: a plan names the check a factory run can use
+
+**Origin:** a trial plan in the incubator, whose own notes counted this as the third time. CD, asked whether to put the pairing in the plan template: "yes".
+
+**What happened:** plans in a factory project named only the project's verify command (`make verify`) as their final check. It needs docker compose there, which the factory's jobs don't have. Some plans then said the tests couldn't run in the factory at all, though `/opt/factory/verify` runs them. Review caught it each time, as a finding to fix. The templates never asked for the command: one said only "Build must pass", the other only "Automated tests pass".
+
+**Changes made:**
+
+1. **`templates/sdlc_lite_plan_template.md`** (Post-Execution Review), **`templates/planning_template.md`** (Verification Checklist) — the plan names the project's verify command and, in a factory project, what a factory run uses instead.
+2. **`process/verify-command.md`** — § The Convention says why there are two, and that a plan names both wherever it names the command.
+
+**Rationale:** a plan can be executed by a session or by the factory, and its author doesn't always know which. The writing agent reads the template before it writes, so the pairing is there before review has to find it.
+
+---
+
+## 2026-12-24: two checks every plan reviewer makes
+
+**Origin:** two accepted proposals from the incubator's weekly improvement reports. Each came from a plan that passed review and cost a revision later: one added a rule and left some of the cases it covered undecided, the other had a gate whose script refused to run in the state the plan left it in.
+
+**What happened:** plan reviewers were told only to review "through their domain lens", and `review-lenses.md` had no row for plan review, so a check that belongs to no single domain had nowhere to live and reached no one.
+
+**Changes made:**
+
+1. **`process/review-lenses.md`** — a Plan Review Lens, for every reviewer of a plan: a rule the plan adds decides every case it covers, and a gate's commands would run. Its own row in the applicability table; the code reviews' rows leave it out.
+2. **`process/production-gates.md`** — § The Gate Section says what the second check is: read the script's own refusal rules, and confirm the plan's state at that step passes them.
+3. **`skills/sdlc-plan/SKILL.md`** (step 5), **`skills/sdlc-lite-plan/SKILL.md`** (step 3) — every reviewer's prompt carries both, the external reviewer's payload included.
+4. **`process/external-review-gate.md`** — § Planning Integration: the example payload asks for both.
+
+**Rationale:** a domain lens finds what's wrong in its domain. These two are wrong in none: the rule reads fine, and so does the command, until someone asks what happens on each path or whether the script would accept it.
+
+---
+
 ## 2026-12-24: a finished revision asks for its gate again, and four small factory fixes (the factory imported from the incubator, 67e2d14..da8855e)
 
 **Origin:** faults seen in the live runs of the entries below. CD: "fix the revision bug and fix the five improvements". The fifth improvement, the runner's live check refusing paths with capitals, is the incubator's own production tier and isn't imported.

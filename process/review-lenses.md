@@ -1,15 +1,16 @@
 # Review Lenses
 
-Analytical perspectives that agents apply when reviewing code. Each consuming skill specifies which lenses are relevant to its context.
+Analytical perspectives that agents apply when reviewing code, and one for reviewing a plan. Each consuming skill specifies which lenses are relevant to its context.
 
 ## Lens Applicability by Skill
 
 | Skill Context | Applicable Lenses |
 |--------------|-------------------|
-| Code review (`sdlc-review-code`) | All lenses |
-| Execution review loop (`sdlc-execute`, `sdlc-lite-execute`, direct dispatch, the factory's `sdlc-implement` and `sdlc-revise`) | All lenses |
+| Code review (`sdlc-review-code`) | All lenses but plan review |
+| Execution review loop (`sdlc-execute`, `sdlc-lite-execute`, direct dispatch, the factory's `sdlc-implement` and `sdlc-revise`) | All lenses but plan review |
 | Test gap analysis (`sdlc-tests-create`) | Coverage, security at boundaries, contract safety, performance, data integrity, standard |
 | Agent/skill creation (`sdlc-develop-agent`, `sdlc-initialize`) | Standard only |
+| Plan review (`sdlc-plan`, `sdlc-lite-plan`) | Plan review, beside each reviewer's own domain |
 
 **Frontend-conditional lenses:** UX Regression, Accessibility, and State Completeness apply only when the diff touches user-facing code (components, pages, styles, templates). API Ergonomics applies when the diff introduces new public interfaces (endpoints, exported functions, component props). Agents should skip these lenses entirely for backend-only or infrastructure changes.
 
@@ -137,6 +138,13 @@ Skip this lens entirely if `docs/architecture/decisions/` does not exist in the 
 - ADRs are immutable — edits to a prior ADR's Decision or Rationale sections (rather than writing a new superseding ADR) are `major` with category `adr-drift`.
 
 See `[sdlc-root]/process/adr-practice.md` for conventions and contradiction handling.
+
+## Plan Review Lens (plans only)
+
+Every reviewer of a plan checks these, whatever their domain. Each is a way a plan passed review and cost a revision later.
+
+- **A rule decides every case it covers.** For each rule the plan adds that blocks something or chooses an outcome, list every path that reaches it, and find what the plan says happens on each. A path it leaves out is a finding: the agent that writes the code will decide it, or not notice it.
+- **A gate's commands would run.** For each script a gate runs by hand, check the script's own refusal rules against the plan's state at that step (`[sdlc-root]/process/production-gates.md` § The Gate Section).
 
 ## Standard Lens — Always Applied
 

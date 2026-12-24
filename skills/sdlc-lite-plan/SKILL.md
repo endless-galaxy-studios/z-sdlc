@@ -311,7 +311,7 @@ The most relevant worker domain agent writes the plan **and saves it directly to
 
 ### 3. Worker Domain Agent Plan Review
 
-Before executing, dispatch the review roster — `code-reviewer`, `software-architect`, and one worker agent per touched domain (§ Agent Selection) — to review the full plan. Each reviews through their domain lens.
+Before executing, dispatch the review roster — `code-reviewer`, `software-architect`, and one worker agent per touched domain (§ Agent Selection) — to review the full plan. Each reviews through their domain lens. Every reviewer's prompt, the external reviewer's payload included, also carries the two checks in `[sdlc-root]/process/review-lenses.md` § Plan Review Lens: a rule the plan adds decides every case it covers, and a gate's commands would run.
 
 Before dispatching, output the roster as one line:
 
