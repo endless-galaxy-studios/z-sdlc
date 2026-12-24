@@ -33,6 +33,7 @@ node_modules/
 .claude/**/.DS_Store
 
 docs/current_work/audits/
+docs/**/*_handoff.md
 
 .obsidian/
 __pycache__/
