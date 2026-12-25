@@ -484,6 +484,11 @@ def stopped_comment(result, head, run, run_url):
     if serious:
         lines += [""] + [f"- **{one(f.get('severity'), 10).capitalize()}** at {one(f.get('location'), 200)}: "
                          f"{one(f.get('summary'))}" for f in serious[:10]]
+    # The external review a CI fix had once its rounds ran out: nothing is pushed, so this comment is where CD reads it.
+    import external_review  # noqa: E402 -- only a stopped fix needs it
+    reviewed = external_review.notice(os.environ.get("EXTERNAL_REVIEW", ""), result.get("external_review"))[0]
+    if reviewed:
+        lines += ["", reviewed]
     # True of a draft and of a PR already ready for review alike: a CI fix also runs on one whose CI went red after the
     # factory handed it over.
     lines += ["", "**Needs you:** nothing was pushed, and CI still fails on this head. Fix it, ask for a revision, or "

@@ -37,6 +37,92 @@ Each entry contains:
 
 ---
 
+## 2026-12-25: a finding of the external reviewer names who or what gets there (the factory imported from the incubator, 99e557e..dfe5c93)
+
+**Origin:** the external review's last live trial. CD, asked whether to fix it: "yes", and again for the second step.
+
+**What happened:** a plan for one throwaway function got 15 findings, and its revision 11 more. Two were major because they lose data, though only with a class written to break the function. The rounds were used up, so the revision stopped for CD. Told to leave made-up code alone, the reviewer used an obscure library's type instead, and the next live revision stopped the same way. It also reported what was out of date in the plan's Approval Brief, which the run writes again after the review.
+
+**Changes made:**
+
+1. **`external_review.py`,** what the reviewer is told: each finding names who or what in this project gets there. That is the code that calls this, the data the project holds, a person who can send it input, or an ordinary failure of a service it runs on. For code nothing calls yet, it's the use its issue describes. The severity rule stays: data loss that can happen is still at least major.
+2. **A document's Approval Brief isn't under review,** except in a conflict resolution, which doesn't write it again.
+3. `process/factory.md` § The external review says both.
+
+**Rationale:** a finding nobody can reach costs the same review round, and the same stop for CD, as one somebody will.
+
+**Tried on real reviews before the change,** with exactly what the factory had sent. With the first step's words, the plan got 8 and 6 findings, two of them major; with these, 2, 4 and 3, all minor. Code with five planted bugs, a hostile search text among them, had all five reported in both tries.
+
+**Run live** in the incubator, on the same plan: a third revision (51860678775) got five findings, all minor, said nothing of the old brief, and didn't stop for CD.
+
+**Checked:** the import's proof, both projects passing every check.
+
+---
+
+## 2026-12-25: the factory runs an external reviewer itself (the factory imported from the incubator, 6d209a2..99e557e)
+
+**Origin:** CD, on a weekly report's proposal to make Codex a standing reviewer: "Factory runs itself I'll provide key. And it should be configured to use any provider, not just OpenAI - basically just an external reviewer, always highest tier if hosted". Then, asked for the key: "i would prefer to use my codex sub", and on where the login lives: "i'd prefer not to use a cloudflare worker if possible".
+
+**What happened:** the factory's own reviewers are all one vendor's models, and the sessions' external review gate never ran in its jobs, which have no CLI and no login. The factory now asks another vendor's model itself, off until a project turns it on.
+
+**Changes made:**
+
+1. **When a review runs:** the risk is high and the effort moderate or heavy (or never recorded), or the run used all three review rounds. It covers plans, specs, code, revisions, CI fixes and conflict resolutions. A run gets at most two, the second on its fixes only, and used-up rounds earn one more fix round. A review never blocks a run: the PR says what it found and what became of each finding, or why a needed one didn't run. **`external_review.py`** (new), the four stage templates, their result schemas and tool policies, **`implement_guard.py`**, **`revise_doc_guard.py`**, **`ci_result.py`**, **`resolve_notice.py`**; `process/factory.md` § The external review, `process/review-fix-loop.md`, `skills/sdlc-implement/SKILL.md`, `skills/sdlc-revise/SKILL.md`. Triage's record now carries the effort.
+2. **How it's paid for:** the provider's API key as a repository secret, for any provider with Chat Completions; or OpenAI on a ChatGPT plan, signed in once on the runner host. Renewing that login replaces it, so only the host renews it, and jobs get a token that lasts an hour. **`host/review_sign_in.py`**, **`host/review_login.py`**, **`host/setup-review-login.sh`** (new); the sandbox settings refuse agents its directory.
+3. **To turn it on:** `external_review.url` in `factory.json`, and `sign_in` for a ChatGPT plan (`process/factory.md`, Enablement step 7 and After migrating). `bootstrap.py` reports a missing key, and the smoke test asks the provider for its models. The setting is in `defaults.json`, so a project that leaves it off changes nothing.
+4. **The sessions' gate stays the sessions'.** `process/external-review-gate.md` and the four planning and execution skills say a factory run never calls the wrapper.
+5. **`factory-ci.yml`:** a run that only skips itself waits in a queue of its own, so it can't replace one that has CI to read. No past run shows it happening.
+
+**Rationale:** a second vendor's model misses different things. In the trials it found every planted bug, and on a plan it found a time comparison that would have deleted the wrong keys, after the factory's own reviewers had passed it.
+
+**Reviewed by Codex,** two passes on the first change, four on the ChatGPT sign-in and two on the last fixes. **Left,** each needing something unusual, and the worst outcome is that reviews pause, PRs say so, and CD signs in again:
+- the connection drops at the moment of a renewal, or a rename fails twice in a row;
+- the disk fills during an import, or setup is interrupted partway and re-run much later with the old file;
+- a second organization's operator follows the printed command without its instance name;
+- a review limit of one minute can overrun while it waits for a token;
+- a cut-off answer's tokens aren't in the PR's count, and a finding repeated twice in one answer can put that count off by one.
+
+**Seen in the trials, and changed right after** (the entry above):
+- **The reviewer goes far on a plan.** A plan for one throwaway function got 15 findings, and its revision 11 more. Two of those were major by the shared severity rule, since they lose data, though only with a class written to break the function. The rounds were used up, so the revision stopped for CD.
+- **A plan's Approval Brief is rewritten after the review,** so a revision's reviewer reads the old one and reports what's out of date in it.
+
+**Run live** in the incubator, on scratch issues and PRs closed unmerged (2026-12-25), with OpenAI on a ChatGPT plan:
+- **Off:** two plans and a code PR rated High say nothing of a review.
+- **On, not signed in:** a conflict resolution finished and said why its review didn't run (51814123738), and the smoke test warned (51814057483). **Signed in,** the smoke test listed the plan's nine models (51817496957).
+- **Not needed:** a light fix sent nothing (51817852949).
+- **Code, high risk:** the planted bug found, fixed and looked at again (51817598679). **All three rounds used:** one more fix round, and a clean second look (51817821420).
+- **A plan rated High:** 15 findings, 13 fixed (51817931531). **A revision of a plan** (51817614415), **of a code PR** (51821113584), **a CI fix** (51821523657) and **a conflict resolution** (51817718672), each with its own review.
+- **A run carried on after it stopped with work left** kept the first run's note, marked as an earlier run's (51821435190, 51825447648).
+- **The last fixes:** a second look that repeated a finding, counted once (51828619430); a CI result read after the queue change (51830765047); and a revision whose old description the reviewer left alone (51829872295).
+- **A review that outlasts its token,** from a workstation: a request sent 15 seconds before the token ended finished six minutes after it.
+
+**Not run live,** so CD hears it before a tag ships this (unit tests cover each):
+- a review that runs out of time, and a run with too little time left for one;
+- a payload that holds something like a credential;
+- a run that used its rounds and stopped without pushing anything;
+- a stop at a production gate, and a segment after one;
+- a provider's API key instead of a ChatGPT plan: tried against a stand-in provider only, and a made-up key against OpenAI, which was refused with the right reason;
+- a CI result that would have been replaced in the queue: no trial can time it.
+
+**Checked:** the import's proof: the incubator takes the bundle without changing, with its 2,524 tests passing, and an empty project renders all 27 templates, passes the policy and passes every test.
+
+---
+
+## 2026-12-25: a missing Codex no longer reads as a clean review
+
+**Origin:** a factory planning run in the incubator, which called the wrapper where Codex isn't installed, got an empty answer and exit 0, and reported it.
+
+**What happened:** both wrapper templates start Codex through `perl -e 'alarm shift; exec @ARGV'`. When the program isn't there, `exec` returns, perl ends with exit 0, and the wrapper prints nothing. By its contract that means "no findings", so a review that never ran looked like a clean one.
+
+**Changes made:**
+
+1. **`templates/external-review.sh.template`**, **`templates/external-review-knowledge.sh.template`** — the call fails, and says which program it couldn't run, when `exec` doesn't start it.
+2. **`process/external-review-gate.md`** — § Standard template says so. A project that copied a wrapper before this adds the same `or die "…"` to its own copy: the wrapper is the project's file, which a migration doesn't replace.
+
+**Rationale:** the gate may be skipped, but it has to say so. An empty answer is the one result nobody looks at twice.
+
+---
+
 ## 2026-12-24: a plan names the check a factory run can use
 
 **Origin:** a trial plan in the incubator, whose own notes counted this as the third time. CD, asked whether to put the pairing in the plan template: "yes".

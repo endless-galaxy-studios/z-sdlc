@@ -35,6 +35,14 @@
     "doc_revisions": 5,
     "ci_fixes": 2
   },
+  "external_review": {
+    "_doc": "A second review by a model from another vendor (external_review.py; process/factory.md, The external review). url is a provider that serves OpenAI's Chat Completions, such as https://api.openai.com/v1; empty turns it off. sign_in: key, the provider's API key in the repository secret FACTORY_REVIEW_API_KEY; or chatgpt, OpenAI at that url on the ChatGPT plan signed in on the runner host (host/setup-review-login.sh). model: empty has the run look up the provider's most capable one. effort: the provider's reasoning effort; empty sends none. minutes: the longest one review may take. Setting url is the project's decision to send its code there.",
+    "url": "",
+    "sign_in": "key",
+    "model": "",
+    "effort": "xhigh",
+    "minutes": 30
+  },
   "improve": {
     "cron": "23 22 * * 0"
   }

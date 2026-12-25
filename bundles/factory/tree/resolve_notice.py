@@ -114,6 +114,10 @@ def body():
         lines += ["", "### Open findings", ""]
         lines += [f"- **{f['severity'].capitalize()}** at {guard.literal(f['location'])}: {guard.literal(f['summary'])}"
                   for f in serious]
+    # The external review it had once its rounds ran out: nothing is pushed, so this comment is where CD reads it.
+    reviewed = guard.external_notice(result)[0]
+    if reviewed:
+        lines += ["", reviewed]
     # Work the review found outside this PR, as the guard's comment lists it when the resolve pushes.
     if result.get("follow_ups"):
         lines += ["", "### For later (file by hand if you want them)", ""] + guard.later(result["follow_ups"], "####")

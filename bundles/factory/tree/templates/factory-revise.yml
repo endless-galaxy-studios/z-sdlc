@@ -281,6 +281,8 @@ jobs:
       mcp: ${{ steps.mcp.outputs.why }}
       # An optional (required: false) MCP service the run went without: the guards print it in the PR or comment.
       mcp-soft: ${{ steps.mcp.outputs.soft }}
+      # What the external review found, or why one that was needed didn't run (external_review.py): the PR's words.
+      external-review: ${{ steps.external.outputs.record }}
       leftovers: ${{ steps.package.outputs.leftovers }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
@@ -479,6 +481,19 @@ jobs:
           [ -s "$CHECKS/mcp-expected.json" ] \
             || { echo "::error::services.py wrote no expected list at $CHECKS/mcp-expected.json, so the MCP check couldn't judge this run; not starting the agent"; exit 1; }
 
+      # The external review (process/factory.md § The external review): when factory.json turns it on, the run gets one more
+      # tool, which asks a model from another vendor for a second review. This step's env alone holds the provider's key,
+      # and writes it where the agent can't read it; the record step below deletes it. It never fails the stage.
+      - name: Set up the external review
+        if: >-
+          steps.prepare.outputs.clean != 'yes' && steps.prepare.outputs.dependency == ''
+        shell: bash
+        env:
+          FACTORY_REVIEW_API_KEY: ${{ secrets.FACTORY_REVIEW_API_KEY }}
+        run: |
+          /usr/local/bin/python3 -I "$CHECKS/external_review.py" setup revise "$BASE" "$BASE" \
+            "$CHECKS/implement-sandbox.settings.json" "$FACTORY_MCP_CONFIG"
+
       # The check before the result (pause_hook.py --leftovers; process/factory.md D2 rule 4): when the agent hands
       # in its result with anything left uncommitted in the checkout, the call is turned back once, naming it, so it
       # commits what's part of the work and removes what isn't. Only that: implement's pause and time-budget refusals
@@ -519,7 +534,7 @@ jobs:
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
-          prompt: "/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ${{ env.FACTORY_MERGE }}${{ env.FACTORY_USER_DATA }} ${{ env.FACTORY_BUDGET }}${{ env.FACTORY_BROWSER_NOTE }}"
+          prompt: "/sdlc-revise ${{ env.FACTORY_REVISE_CONTEXT }} ${{ env.FACTORY_MERGE }}${{ env.FACTORY_USER_DATA }} ${{ env.FACTORY_BUDGET }}${{ env.FACTORY_EXTERNAL_NOTE }}${{ env.FACTORY_BROWSER_NOTE }}"
           claude_args: >-
             --model %{models.revise}
             --advisor opus
@@ -680,6 +695,20 @@ jobs:
           archive: false
           retention-days: 90
 
+      # What became of the external review, for the PR, and its key deleted. The rule is worked out again from the result,
+      # so one that was needed and didn't run is said.
+      - name: Record the external review
+        id: external
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/external-result.json"
+          /usr/local/bin/python3 -I "$CHECKS/external_review.py" record "$RUNNER_TEMP/external-result.json" "$EXEC"
+
       # Which knowledge files the run's agents opened (knowledge_record.py): from the runtime's own record of the
       # step, never the workspace (D2 rule 4). Types, paths and numbers, for the writer's dropdown and the metrics.
       - name: Record the knowledge its agents opened
@@ -813,6 +842,7 @@ jobs:
           KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
+          EXTERNAL_REVIEW: ${{ needs.revise.outputs.external-review }}
           ISSUE: ${{ needs.gate.outputs.issue }}
           REVISION: ${{ needs.gate.outputs.revision }}
           PLAN: ${{ needs.gate.outputs.plan }}
@@ -937,11 +967,13 @@ jobs:
           MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
+          EXTERNAL_REVIEW: ${{ needs.revise.outputs.external-review }}
         run: |
           set -euo pipefail
           # An optional MCP service the run went without: the guard's comment says it; the two comments built here (a
           # failed revision, an answer with no commit) carry the same notice, from the guard's own wording.
-          notice=$(python3 -I .github/factory/implement_guard.py soft-notice) \
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/notice-result.json"
+          notice=$(python3 -I .github/factory/implement_guard.py soft-notice "$RUNNER_TEMP/notice-result.json") \
             || notice=$'\n'"An optional service may have been unavailable to this run; the factory could not build the notice."
           if [ -n "${CI_RUN:-}" ]; then
             if [ "$BUNDLE" = yes ]; then

@@ -845,14 +845,15 @@ class PlanningPlacement(unittest.TestCase):
         for workflow in ("factory-revise.yml", "factory-revise-doc.yml"):
             _, step = self.report_step(workflow, "writer", "made no change")
             run = step["run"]
-            self.assertIn("notice=$(python3 -I .github/factory/implement_guard.py soft-notice) \\\n", run, workflow)
+            self.assertIn("notice=$(python3 -I .github/factory/implement_guard.py soft-notice \"$RUNNER_TEMP/notice-result.json\") \\\n",
+                          run, workflow)
             self.assertIn("|| notice=$'\\n'\"" + self.FIXED + "\"", run, workflow)
             self.assertIn('tail="${notice:+$nl$notice$nl}${k:+$nl$k$nl}"', run, workflow)
 
     def test_no_report_comment_is_blocked_by_a_failing_notice_command(self):
         for workflow in ("factory-plan.yml", "factory-implement.yml"):
             _, step = self.report_step(workflow, "writer", "soft-notice")
-            self.assertIn("soft-notice >> comment.md \\\n", step["run"], workflow)
+            self.assertIn("soft-notice result.json >> comment.md \\\n", step["run"], workflow)
             self.assertIn("|| printf '\\n%s\\n' \"" + self.FIXED + "\" >> comment.md", step["run"], workflow)
 
     def run_no_change_tail(self, workflow, soft, fail=False):

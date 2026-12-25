@@ -66,6 +66,10 @@ segments' (resume_state.py soft-save and soft-union). A continued execution's se
 state, so its final PR body names only the last segment's misses and each earlier gate stop's comment carried that
 segment's own.
 
+The external review (external_review.py, EXTERNAL_REVIEW in the environment: the record the agent's job left) goes with
+that line, in the same posts: what it found and what became of each finding, or why one that was needed didn't run.
+PR_BODY names a file with a continued PR's description, whose earlier reviews the new one keeps.
+
 The user-data rule (user-data.txt beside this file): a code stage's body or comment also
 carries a warn-only note when an added line holds email-shaped text (email_notice: where, never what). A project that
 empties user-data.txt turns the rule off, the prompt line and this note both.
@@ -1195,18 +1199,37 @@ def with_notes(build, options):
     return body
 
 
-def note_options(stage, base, head, merged=""):
-    """The workflow's own notes for a body or comment, fullest first (with_notes): the soft notice for an optional MCP
-    service the run went without (MCP_SOFT) and the files the agent left uncommitted (LEFTOVERS), which always stay,
-    and, for a code stage while the project keeps the user-data rule on, the email note."""
-    soft = "\n\n".join(n for n in (soft_notice(os.environ.get("MCP_SOFT", "")),
-                                    leftovers_notice(os.environ.get("LEFTOVERS", ""))) if n)
+def external_notice(result):
+    """external_review.py's notice for the record the agent's job left (EXTERNAL_REVIEW) and what the run says became of
+    each finding: (all of it, its first line)."""
+    import external_review  # noqa: E402 (beside this file; it imports this one)
+    return external_review.notice(os.environ.get("EXTERNAL_REVIEW", ""), (result or {}).get("external_review"))
+
+
+def run_notes(result):
+    """The notes every post of a run carries whatever its stage: the external review (whole, or its first line alone), the
+    soft notice for an optional MCP service the run went without (MCP_SOFT), and the files the agent left uncommitted
+    (LEFTOVERS). (whole, short)."""
+    fixed = [soft_notice(os.environ.get("MCP_SOFT", "")), leftovers_notice(os.environ.get("LEFTOVERS", ""))]
+    return tuple("\n\n".join(n for n in (*fixed, external) if n) for external in external_notice(result))
+
+
+def note_options(stage, base, head, merged="", result=None):
+    """The workflow's own notes for a body or comment, fullest first (with_notes): run_notes(), whose short form always
+    stays, and, for a code stage while the project keeps the user-data rule on, the email note."""
+    whole, soft = run_notes(result)
+    if stage in CODE_STAGES:
+        # A continued PR's description is written anew: an earlier segment's external review stays on it.
+        import external_review  # noqa: E402 (beside this file; it imports this one)
+        before = external_review.carried(os.environ.get("PR_BODY", ""), external_notice(result))
+        whole, soft = ("\n\n".join(n for n in pair if n) for pair in zip((whole, soft), before))
     email = email_notice(email_locations(base, head, merged)) \
         if stage in CODE_STAGES + ("revise",) and user_data_rule() else ""
-    full = "\n\n".join(n for n in (soft, email) if n)
+    full = "\n\n".join(n for n in (whole, email) if n)
+    brief = "\n\n".join(n for n in (soft, email) if n)
     short = "\n\n".join(n for n in (soft, EMAIL_NOTE_SHORT if email else "") if n)
     options = [full]
-    for n in (short, soft):
+    for n in (brief, short, soft):
         if n not in options:
             options.append(n)
     return options
@@ -2497,8 +2520,14 @@ def pr_body(result, issue, run_url, paths, stage="implement", exists=None, prese
 
 def main():
     if sys.argv[1:2] == ["soft-notice"]:
-        # A report job's comment: the notice for MCP_SOFT (the agent job's `mcp-soft` output), after a blank line, or nothing.
-        notice = soft_notice(os.environ.get("MCP_SOFT", ""))
+        # A report job's comment: the notice for MCP_SOFT (the agent job's `mcp-soft` output) and, given the run's result,
+        # the external review's, after a blank line, or nothing.
+        try:
+            result = json.loads(pathlib.Path(sys.argv[2]).read_text()) if len(sys.argv) > 2 else None
+        except (OSError, ValueError):
+            result = None
+        notice = "\n\n".join(n for n in (soft_notice(os.environ.get("MCP_SOFT", "")),
+                                          external_notice(result if isinstance(result, dict) else None)[0]) if n)
         if notice:
             print(f"\n{notice}")
         return 0
@@ -2595,7 +2624,7 @@ def main():
                 lambda k: resolve_comment(result, run_url, paths, merge, merged, conflicted, default_branch, flags,
                                           focus_error, evidence, pr_head=base, knowledge=k, stopped=stopped, notes=n,
                                           newest=newest),
-                knowledge_lines()), note_options(stage, base, head, newest))
+                knowledge_lines()), note_options(stage, base, head, newest, result))
         elif ci:
             # A CI fix: no revision count and no ledger (it answers none of CD's requests), its stop record says ready
             # when it finished clean (stopped_marker), and CI decides again on its push.
@@ -2604,7 +2633,7 @@ def main():
                 lambda k: revise_comment(result, 0, 0, run_url, paths, flags, focus_error, evidence, head=head,
                                          overlaps=o, knowledge=k, stopped=stopped, notes=n, ci=ci),
                 knowledge_lines()), overlap_lines(read_overlaps(), "since"), MAX_POST),
-                note_options(stage, base, head, merged))
+                note_options(stage, base, head, merged, result))
         elif stage == "revise":
             revision, limit = int(os.environ["REVISION"]), int(os.environ["REVISION_LIMIT"])
             # Past the limit still runs (CD, 2026-12-13): only a revision below 1 is wrong.
@@ -2651,7 +2680,7 @@ def main():
                                          ledger=ledger, head=head, overlaps=o, knowledge=k, resolution=resolution,
                                          skipped=skipped, stopped=stopped, notes=n, brought_in=brought_in),
                 knowledge_lines()), overlap_lines(read_overlaps(), "since"), MAX_POST),
-                note_options(stage, base, head, newest))
+                note_options(stage, base, head, newest, result))
         else:
             # Changed paths that exist at the head: a move is one file, at its new path.
             present = git_names(git("diff", "--name-only", "-z", "-M", "--diff-filter=d", base, head, binary=True))
@@ -2669,7 +2698,7 @@ def main():
                                   moved=(moved_from, base) if moved_from else None, head=head, overlaps=o, knowledge=k,
                                   notes=n),
                 knowledge_lines(BODY_KNOWLEDGE)), overlap_lines(read_overlaps()) if stage in CODE_STAGES else [],
-                MAX_POST), note_options(stage, base, head))
+                MAX_POST), note_options(stage, base, head, result=result))
             # A continued execution's body is rewritten only when it's done, so its gate stop's comment lists
             # what this segment changed.
             if focus_error and stage in CODE_STAGES:

@@ -748,6 +748,15 @@ jobs:
             echo "FACTORY_WORKSPACE=$GITHUB_WORKSPACE"
           } >> "$GITHUB_ENV"
 
+      # The external review (process/factory.md § The external review): its server starts and answers in this image, and the
+      # provider lists its models with the key, which costs nothing. It only warns, since a review never blocks a run.
+      - name: Check the external review
+        shell: bash
+        env:
+          FACTORY_REVIEW_API_KEY: ${{ secrets.FACTORY_REVIEW_API_KEY }}
+        run: |
+          /usr/local/bin/python3 -I "$CHECKS/external_review.py" check | tee -a "$GITHUB_STEP_SUMMARY" || true
+
       # With implement's settings, the project's CLAUDE.md included, as implement runs: the project's instructions are
       # what tell the probe's model this is the owner's factory testing its own setup. The prompt says where the commit
       # goes, since a project's rule against committing onto the default branch made a model decline it.

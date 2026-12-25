@@ -12,7 +12,8 @@
     "deferred",
     "notes",
     "outbound",
-    "orchestrator"
+    "orchestrator",
+    "external_review"
   ],
   "properties": {
     "status": {
@@ -211,6 +212,42 @@
           "description": "FACTS scores: the mean and the lowest phase; empty when not scored",
           "type": "string",
           "maxLength": 300
+        }
+      }
+    },
+    "external_review": {
+      "description": "What became of each finding of the external review (the review tool's, by its number). Empty when the tool wasn't there, ran no review, or found nothing.",
+      "type": "array",
+      "maxItems": 60,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "n",
+          "outcome",
+          "note"
+        ],
+        "properties": {
+          "n": {
+            "description": "The finding's number, as the tool gave it",
+            "type": "integer",
+            "minimum": 1
+          },
+          "outcome": {
+            "description": "fixed; not-a-problem, checked against the code; open, which a critical or major one is in findings too; later, listed in follow_ups or deferred",
+            "type": "string",
+            "enum": [
+              "fixed",
+              "not-a-problem",
+              "open",
+              "later"
+            ]
+          },
+          "note": {
+            "description": "What was done, or why not, in one plain sentence for CD",
+            "type": "string",
+            "maxLength": 400
+          }
         }
       }
     }

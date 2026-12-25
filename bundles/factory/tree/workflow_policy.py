@@ -55,6 +55,8 @@ Allowlists, not blocklists:
   discovery cache off (MCP_DISCOVERY_CACHE "0"); one step with id `mcp`, after the last agent step, runs the frozen
   check on that list unless the run was cancelled; and the package step needs it to have passed. Smoke's probes,
   which check their own runs, are exempt.
+- The external review's key (FACTORY_REVIEW_API_KEY, external_review.py) appears only in the env of a run step that calls
+  its setup, before the job's agent step, or smoke's check of it.
 - The OAuth secret appears only as an agent step's claude_code_oauth_token, or in the step env of
   a run step in an agent job (the transcript scans that compare against it).
 - The factory App's key appears only as the private-key input of actions/create-github-app-token,
@@ -616,6 +618,32 @@ def app_key_failures(name, job, workflow_env, is_agent_job):
     return failures
 
 
+REVIEW_KEY = "${{ secrets.FACTORY_REVIEW_API_KEY }}"
+REVIEW_KEY_REF = re.compile(r"secrets\.FACTORY_REVIEW_API_KEY")
+# The two steps that may hold it: a stage's setup, before its agent, and smoke's check.
+REVIEW_KEY_RUN = re.compile(r'^/usr/local/bin/python3 -I "\$CHECKS/external_review\.py" (setup|check) ')
+
+
+def review_key_failures(name, job, workflow_env, steps):
+    """The external review's key (process/factory.md D2 rule 2): in the env of the run step that puts it out of the
+    agent's reach, before any agent step, or of smoke's check. Nowhere else."""
+    failures = []
+    if REVIEW_KEY_REF.search(str(workflow_env)) or REVIEW_KEY_REF.search(str({k: v for k, v in job.items() if k != "steps"})):
+        failures.append(f"{name}: the external review's key outside its own step")
+    agent_ran = False
+    for step in steps:
+        agent_ran = agent_ran or str(step.get("uses", "")).startswith(ACTION)
+        if not REVIEW_KEY_REF.search(str(step)):
+            continue
+        env = dict(step.get("env") or {})
+        alone = str(env.pop("FACTORY_REVIEW_API_KEY", "")).strip() == REVIEW_KEY \
+            and not REVIEW_KEY_REF.search(str({**step, "env": env}))
+        if agent_ran or not alone or not REVIEW_KEY_RUN.match(str(step.get("run", ""))):
+            failures.append(f"{name} / {step.get('name', 'step')}: the external review's key outside external_review.py's "
+                            "setup (before the agent) or check")
+    return failures
+
+
 JOB_TOKEN_REF = re.compile(r"github\.token|secrets\.GITHUB_TOKEN|secrets\[\s*['\"]GITHUB_TOKEN", re.I)
 # A CI-tier job container's options, each a flag and its value: the caps (the first three required), and the host's
 # GPUs. A size is Docker's (a number and b, k, m or g).
@@ -788,6 +816,7 @@ def job_failures(name, job, workflow_env, factory_dir, workflow_name="", used_ex
         failures += agent_failures(name, job, workflow_env, factory_dir, workflow_name)
     failures += oauth_failures(name, job, workflow_env, is_agent_job)
     failures += app_key_failures(name, job, workflow_env, is_agent_job)
+    failures += review_key_failures(name, job, workflow_env, steps)
     return failures
 
 

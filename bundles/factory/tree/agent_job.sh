@@ -185,6 +185,9 @@ if [ $# -gt 0 ]; then shift; fi
 case "$cmd" in
   freeze)
     install -d -m 700 "$CHECKS"
+    # Where a runner host signed in to ChatGPT leaves the external review's token (host/review_login.py). The sandbox
+    # refuses it to the agent, so it's there on every runner: a path that isn't can't be refused.
+    if [ "${RUNNER_TEMP:-}" = /__w/_temp ]; then mkdir -p /__w/_factory-review; fi
     install -m 644 "$here"/*.py "$here"/*.schema.json "$CHECKS/"
     install -m 755 "$here"/*.sh "$CHECKS/"
     install -m 644 "$here/factory.json" "$here/defaults.json" "$here/stages.json" "$CHECKS/"

@@ -55,7 +55,7 @@ trap 'rm -f "$out"' EXIT INT TERM
 # ARG_MAX limits on large payloads. -o captures only the final message so
 # codex's progress/echo noise never reaches stdout; the requested output
 # alone is the contract.
-perl -e 'alarm shift; exec @ARGV' "$timeout_secs" codex exec \
+perl -e 'alarm shift; exec @ARGV or die "external-review: cannot run $ARGV[0]: $!\n"' "$timeout_secs" codex exec \
   ${model:+-m "$model"} \
   --config model_reasoning_effort="$effort" \
   --sandbox read-only \

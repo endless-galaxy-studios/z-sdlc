@@ -17,6 +17,7 @@
       "denyRead": [
         "/__w/_temp",
         "/__w/_actions",
+        "/__w/_factory-review",
         "/__e",
         "/github"
       ]

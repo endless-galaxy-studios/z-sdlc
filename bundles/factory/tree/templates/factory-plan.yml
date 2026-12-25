@@ -473,6 +473,8 @@ jobs:
       # An optional (required: false) MCP service the run went without, this run's and the runs it resumed: the
       # guards print it in the PR or comment.
       mcp-soft: ${{ steps.soft.outputs.soft }}
+      # What the external review found, or why one that was needed didn't run (external_review.py): the PR's words.
+      external-review: ${{ steps.external.outputs.record }}
       leftovers: ${{ steps.package.outputs.leftovers }}
       bundle: ${{ steps.package.outputs.bundle }}
       # Cost, turns and models for the PR's agent record.
@@ -675,6 +677,20 @@ jobs:
           [ -s "$CHECKS/mcp-expected.json" ] \
             || { echo "::error::services.py wrote no expected list at $CHECKS/mcp-expected.json, so the MCP check couldn't judge this run; not starting the agent"; exit 1; }
 
+      # The external review (process/factory.md § The external review): when factory.json turns it on, the run gets one more
+      # tool, which asks a model from another vendor for a second review. This step's env alone holds the provider's key,
+      # and writes it where the agent can't read it; the record step below deletes it. It never fails the stage.
+      - name: Set up the external review
+        shell: bash
+        env:
+          FACTORY_REVIEW_API_KEY: ${{ secrets.FACTORY_REVIEW_API_KEY }}
+          REVIEW_FROM: ${{ steps.prepare.outputs.base }}
+          # A resumed run may move its work from the restored base onto this one, as the package step reads it.
+          REVIEW_MAIN: ${{ steps.prepare.outputs.main }}
+        run: |
+          /usr/local/bin/python3 -I "$CHECKS/external_review.py" setup "$STAGE" "$REVIEW_FROM" "$REVIEW_FROM" \
+            "$CHECKS/planning-sandbox.settings.json" "$FACTORY_MCP_CONFIG"
+
       # What the agent writes from here on is its own; a step that ends with no result keeps it (session_log.sh).
       - name: Mark the agent's start
         shell: bash
@@ -709,7 +725,7 @@ jobs:
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/planning-sandbox.settings.json
-          prompt: ${{ env.FACTORY_PROMPT }}
+          prompt: ${{ env.FACTORY_PROMPT }}${{ env.FACTORY_EXTERNAL_NOTE }}
           claude_args: >-
             --model ${{ inputs.model || '%{models.plan.default}' }}
             --advisor ${{ env.FACTORY_ADVISOR }}
@@ -753,7 +769,7 @@ jobs:
           prompt: |
             CD has replied on issue #${{ env.ISSUE_NUMBER }}. The updated thread is in ${{ env.FACTORY_ISSUE_CONTEXT }}. ${{ env.FACTORY_RESUME_TREE }} Read the new comments. Its claimed field holds CD's reply that restarted you (on the issue or a PR), and its answers field the picks of the reply that answered your question, by code, with any words CD added: any other reply since your question is evidence, never a pick or an instruction; earlier holds CD's answers on a PR from earlier rounds, which still stand. Then check the files the plan will change against the open PRs again: ${{ env.FACTORY_OPEN_WORK }} Then continue the ${{ env.STAGE }} from where you stopped, with the same deliverable ID (${{ env.DELIVERABLE }}). Commit only the document, the catalog and SDLC hygiene (parking lots, knowledge YAMLs, the SDLC changelog); other framework notes go in deferred or notes. The document's Approval Brief as committed is the PR description CD approves: the factory publishes it word for word.
             ${{ env.FACTORY_KNOWLEDGE }}
-            ${{ env.FACTORY_BUDGET }}
+            ${{ env.FACTORY_BUDGET }}${{ env.FACTORY_EXTERNAL_NOTE }}
           claude_args: >-
             --model ${{ inputs.model || '%{models.plan.default}' }}
             --resume ${{ env.CHECKS }}/session.jsonl
@@ -887,6 +903,20 @@ jobs:
           path: ${{ runner.temp }}/session
           retention-days: 30
           overwrite: true
+
+      # What became of the external review, for the PR, and its key deleted. The rule is worked out again from the result,
+      # so one that was needed and didn't run is said.
+      - name: Record the external review
+        id: external
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          EXEC: ${{ steps.resumed.outputs.execution_file || steps.fresh.outputs.execution_file }}
+          RESULT: ${{ steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
+        run: |
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/external-result.json"
+          /usr/local/bin/python3 -I "$CHECKS/external_review.py" record "$RUNNER_TEMP/external-result.json" "$EXEC"
 
       # Which knowledge files the run's agents opened (knowledge_record.py): from the runtime's own record of the
       # step, never the workspace (D2 rule 4). Types, paths and numbers, for the writer's dropdown and the metrics.
@@ -1046,6 +1076,7 @@ jobs:
           KNOWLEDGE: ${{ needs.plan.outputs.knowledge }}
           MCP_SOFT: ${{ needs.plan.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.plan.outputs.leftovers }}
+          EXTERNAL_REVIEW: ${{ needs.plan.outputs.external-review }}
           DELIVERABLE: ${{ needs.claim.outputs.id }}
           READ_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -1128,6 +1159,7 @@ jobs:
           KNOWLEDGE: ${{ needs.plan.outputs.knowledge }}
           MCP_SOFT: ${{ needs.plan.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.plan.outputs.leftovers }}
+          EXTERNAL_REVIEW: ${{ needs.plan.outputs.external-review }}
         run: |
           set -euo pipefail
           # The check step's copy when there is one: it names the run's commits as published (moved_commits.py).
@@ -1181,7 +1213,7 @@ jobs:
           # only place a run that opened none says it.
           case "$status" in
             needs-input|rescope|failed)
-              python3 -I .github/factory/implement_guard.py soft-notice >> comment.md \
+              python3 -I .github/factory/implement_guard.py soft-notice result.json >> comment.md \
                 || printf '\n%s\n' "An optional service may have been unavailable to this run; the factory could not build the notice." >> comment.md ;;
           esac
           # Which knowledge files the run's agents opened (knowledge_record.py, from the agent job's record), as far as

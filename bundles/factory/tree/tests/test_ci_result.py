@@ -432,6 +432,13 @@ class Workflows(unittest.TestCase):
         # The rendered workflow, beside the factory directory.
         return self.yaml.safe_load((FACTORY.parent / "workflows" / name).read_text())
 
+    def test_a_run_that_skips_itself_never_replaces_a_waiting_one(self):
+        # GitHub keeps one waiting run per group, and a skipped one counts: a factory workflow's completion waits apart.
+        group = self.load("factory-ci.yml")["concurrency"]["group"]
+        self.assertIn("startsWith(github.event.workflow_run.name, 'factory-') && github.run_id || "
+                      "github.event.workflow_run.head_branch", group)
+        self.assertLess(group.index("inputs.pr"), group.index("startsWith"))
+
     def test_factory_ci_reads_without_writing_and_skips_the_factorys_own_runs(self):
         wf = self.load("factory-ci.yml")
         on = wf.get("on") or wf.get(True)

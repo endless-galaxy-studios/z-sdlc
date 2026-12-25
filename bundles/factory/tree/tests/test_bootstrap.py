@@ -177,6 +177,7 @@ class FakeGitHub:
         self.env("factory-writer")["variables"].add("FACTORY_APP_CLIENT_ID")
         self.repo_secrets.add("CLAUDE_CODE_OAUTH_TOKEN")
         self.repo_secrets.add("CONTEXT7_API_KEY")
+        self.repo_secrets.add("FACTORY_REVIEW_API_KEY")  # asked for only in a project that turned the external review on
         pool = self.groups[0]
         pool["repos"].append(7)
         pool["selected_workflows"] += [f"{REPO}/.github/workflows/{w}@refs/heads/main" for w in SHARED]
@@ -584,6 +585,21 @@ class Bootstrap(unittest.TestCase):
         code, out = self.run_it()
         self.assertEqual(code, 1)
         self.assertRegex(out, r"missing +repository secret CONTEXT7_API_KEY \(a key from")
+
+    def test_the_external_reviews_key_is_asked_for_only_once_its_on(self):
+        self.gh.set_up()
+        self.gh.repo_secrets.discard("FACTORY_REVIEW_API_KEY")
+        path = self.root / ".github" / "factory" / "factory.json"
+        own = json.loads(path.read_text())
+        path.write_text(json.dumps({**own, "external_review": {"url": ""}}))
+        self.assertNotIn("FACTORY_REVIEW_API_KEY", self.run_it()[1])
+        path.write_text(json.dumps({**own, "external_review": {"url": "https://api.example.com/v1"}}))
+        self.assertRegex(self.run_it()[1], r"missing +repository secret FACTORY_REVIEW_API_KEY")
+        path.write_text(json.dumps({**own, "external_review": {"url": "https://api.openai.com/v1", "sign_in": "chatgpt"}}))
+        self.assertNotIn("FACTORY_REVIEW_API_KEY", self.run_it()[1], "a ChatGPT plan needs no key")
+        path.write_text(json.dumps({**own, "external_review": {"url": "https://api.example.com/v1"}}))
+        self.gh.repo_secrets.add("FACTORY_REVIEW_API_KEY")
+        self.assertNotRegex(self.run_it()[1], r"missing +repository secret FACTORY_REVIEW_API_KEY")
 
     def test_an_org_wide_claude_token_is_a_problem(self):
         self.gh.set_up()

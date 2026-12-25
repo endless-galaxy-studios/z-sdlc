@@ -473,14 +473,14 @@ jobs:
             # questions.py adds with the questions themselves (each option with its code); see README § Stage
             # contract. Agent text can't add markers or mention anyone (report.jq; triage names related issues and PRs,
             # so its #refs stay).
-            { echo "<!-- factory-stage: triage -->"; echo "<!-- factory-triage: $(jq -c '{state, tier, advisor}' result.json) -->"; } > head.txt
+            { echo "<!-- factory-stage: triage -->"; echo "<!-- factory-triage: $(jq -c '{state, tier, advisor, effort: .estimate.effort}' result.json) -->"; } > head.txt
             q '.comment | unmark | unmention' > lead.md
             q '.evidence // "" | unmark | unmention' > evidence.md
             python3 -I .github/factory/questions.py render triage result.json lead.md comment.md --head head.txt --notes evidence.md --run-url "$RUN_URL"
           else
             {
               # The marker block opens the comment; see README § Stage contract.
-              echo "<!-- factory-triage: $(jq -c '{state, tier, advisor}' result.json) -->"
+              echo "<!-- factory-triage: $(jq -c '{state, tier, advisor, effort: .estimate.effort}' result.json) -->"
               # Agent text can't add markers or mention anyone (report.jq; triage names related issues and PRs, so
               # its #refs stay).
               q '.comment | unmark | unmention'

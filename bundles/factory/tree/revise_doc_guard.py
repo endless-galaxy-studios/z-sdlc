@@ -35,6 +35,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import external_review  # noqa: E402
 import implement_guard as g  # noqa: E402
 
 STAGES = ("spec", "plan")
@@ -131,26 +132,29 @@ def main():
         # PR body is rebuilt from the revised brief, so it names only the services this revision went without; a miss
         # noted by the planning run that opened the PR isn't carried over (that run's session state is gone by now). The
         # comment above it on the PR still has it.
-        soft = "\n\n".join(n for n in (g.soft_notice(os.environ.get("MCP_SOFT", "")),
-                                        g.leftovers_notice(os.environ.get("LEFTOVERS", ""))) if n)
+        # The external review's words are the comment's in full, and one line in the body, which keeps the planning run's
+        # and earlier revisions' own while they fit.
+        whole, soft = g.run_notes(result)
+        earlier = external_review.carried(os.environ.get("PR_BODY", ""), g.external_notice(result))
+        body_notes = ["\n\n".join(n for n in (soft, e) if n) for e in (*earlier, "")]
         # The run's knowledge dropdown in both: the comment keeps it, the body shows the latest run's.
         if resolve_only:
             r = resolution
-            comment = g.fit_knowledge(
+            comment = g.with_notes(lambda notes: g.fit_knowledge(
                 lambda k: g.resolve_comment({**result, "status": "done"}, run_url, paths, r["merge"], merged,
                                             r["conflicted"], default_branch, pr_head=base, knowledge=k,
-                                            notes=soft, newest=newest),
-                g.knowledge_lines())
+                                            notes=notes, newest=newest),
+                g.knowledge_lines()), (whole, soft))
         else:
             if os.environ.get("MERGE_SKIPPED", "") not in ("",) + tuple(g.MERGE_SKIPPED):
                 raise g.Refused("bad MERGE_SKIPPED")
             ledger = g.revision_ledger(result, resolution["merge"] if resolution else g.own_start(base, made))
-            comment = g.fit_knowledge(
+            comment = g.with_notes(lambda notes: g.fit_knowledge(
                 lambda k: g.revise_comment({**result, "status": "escalated" if result["status"] == "escalated" else "done"},
                                            revision, limit, run_url, paths, ledger=ledger, knowledge=k,
                                            resolution=resolution, skipped=os.environ.get("MERGE_SKIPPED", ""),
-                                           notes=soft, brought_in=(default_branch, newest) if made else None),
-                g.knowledge_lines())
+                                           notes=notes, brought_in=(default_branch, newest) if made else None),
+                g.knowledge_lines()), (whole, soft))
         # The revised document's Approval Brief, and the plan's gates and release, read as a plan run's publish
         # reads them, the release branch included.
         doc_text = g.git("show", f"{head}:{result['document']}")
@@ -162,11 +166,11 @@ def main():
             release = g.release_line(doc_text, branch)
         story = told(result, f"Merged {default_branch} in" if resolve_only else g.revision_count(revision, limit),
                      os.environ.get("PR_BODY", ""))
-        body = g.fit_knowledge(
+        body = g.with_notes(lambda notes: g.fit_knowledge(
             lambda lines: g.pr_body({k: v for k, v in result.items() if k not in REVISION_KEYS + ("resolve",)}, issue, run_url,
                                     pr_paths, stage, present=present, plan_gates=plan_gates, release=release,
-                                    document=document, knowledge=lines, notes=soft, told=story),
-            g.knowledge_lines(g.BODY_KNOWLEDGE))
+                                    document=document, knowledge=lines, notes=notes, told=story),
+            g.knowledge_lines(g.BODY_KNOWLEDGE)), body_notes)
         # Refused before anything is pushed: a post GitHub won't take would leave the push without its record.
         for name, text in (("comment", comment), ("description", body)):
             if len(text.encode()) > g.MAX_POST:

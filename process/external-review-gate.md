@@ -16,6 +16,10 @@ In every case its findings re-enter the normal triage; they never auto-apply.
 This gate is disabled by default. It activates only when the project provides the
 wrapper described under "Enabling the gate."
 
+This doc is the gate a session runs. The factory's runs have their own, with its
+own rule for when it runs, key and settings, and never call the wrapper:
+`[sdlc-root]/process/factory.md` § The external review.
+
 **First-class once configured.** Enabling is opt-in (the project must provide the
 wrapper), but once the wrapper exists, participation is **not** discretionary
 per-invocation: the external reviewer is a standing member of the planning
@@ -118,6 +122,11 @@ or logged by the provider. This is an outward-facing action:
   before it), an authorization the project wrote down before (in its
   `CLAUDE.md`, say) still counts. Declining the runbook changes nothing: a
   wrapper already there keeps running.
+- **A factory run** doesn't use the wrapper. Its external review is the
+  factory's own (`[sdlc-root]/process/factory.md` § The external review), and a
+  project authorizes it by setting `external_review.url` in
+  `.github/factory/factory.json`, a file only CD's review changes. The runbook's
+  record names that destination too, so one place lists everywhere payloads go.
 - **In a headless run** (no person present) nobody can confirm. Without durable
   authorization, skip hosted-model runs and list the gate under the result's
   `skipped` (`[sdlc-root]/process/headless-mode.md`). A local model, or a hosted
@@ -261,7 +270,8 @@ have to rediscover them:
   the model, not a guarantee: triage reads the findings either way.
 - **Time limit** — `CODEX_TIMEOUT_SECS` (default 1800) bounds the codex call
   with a portable `perl` alarm (macOS has no `timeout`), so a stalled call
-  skips the gate instead of hanging the session.
+  skips the gate instead of hanging the session. A machine without Codex fails
+  the call the same way, so it never reads as a review that found nothing.
 - **No payload, no wait** — the wrapper refuses to run without piped stdin.
   The codex CLI reads stdin whenever it isn't a terminal and waits for
   end-of-file, so a background call with an open, empty stdin hangs forever.

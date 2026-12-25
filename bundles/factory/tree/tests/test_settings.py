@@ -150,11 +150,12 @@ class Defaults(unittest.TestCase):
 
     def test_every_default_is_used(self):
         # By a template, or at run time: by host/setup.sh and bootstrap.py (the runner groups), and by approval_text.py
-        # (who makes a production change the runner doesn't).
+        # (who makes a production change the runner doesn't) and external_review.py.
         values, used = settings.merge(DEFAULTS, {**OWN, "planning": PLANNING}), set()
         for template in sorted((FACTORY / "templates").glob("factory-*.yml")):
             render.render(template.read_text(), values, used)
-        unused = [k for k in leaves(DEFAULTS) if k not in used and not k.startswith(("runners.groups.", "production.operator."))]
+        unused = [k for k in leaves(DEFAULTS) if k not in used
+                  and not k.startswith(("runners.groups.", "production.operator.", "external_review."))]
         self.assertEqual(unused, [])
 
     def test_the_runner_groups_match_bootstraps(self):

@@ -373,6 +373,10 @@ class Bootstrap:
             self.note("problem", "secrets", "CLAUDE_CODE_OAUTH_TOKEN is also an organization secret: never share it")
         self.secret("repository secret", "CONTEXT7_API_KEY", repo_secrets,
                     "a key from https://context7.com/dashboard: every stage needs Context7")
+        review = self.cfg.get("external_review") or {}
+        if review.get("url") and review.get("sign_in") != "chatgpt":
+            self.secret("repository secret", "FACTORY_REVIEW_API_KEY", repo_secrets,
+                        "the external review's provider's API key: external_review.url is set")
         wanted = {self.envs["writer"]: ([("FACTORY_APP_PRIVATE_KEY", "the App's private key")],
                                         [("FACTORY_APP_CLIENT_ID", "the App's client ID")])}
         planning = []

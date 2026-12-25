@@ -391,6 +391,8 @@ jobs:
       mcp: ${{ steps.mcp.outputs.why }}
       # An optional (required: false) MCP service the run went without: the guards print it in the PR or comment.
       mcp-soft: ${{ steps.mcp.outputs.soft }}
+      # What the external review found, or why one that was needed didn't run (external_review.py): the PR's words.
+      external-review: ${{ steps.external.outputs.record }}
       leftovers: ${{ steps.package.outputs.leftovers }}
       incomplete: ${{ steps.package.outputs.incomplete }}
       status: ${{ steps.package.outputs.status }}
@@ -478,7 +480,7 @@ jobs:
             base=$(jq -r .head.sha "$RUNNER_TEMP/pr.json")
             # The branch must still be at the PR's head, and change no owned path (the installs below run
             # its dependency manifests).
-            READ_TOKEN="$GH_TOKEN" "$CHECKS/factory_branch.sh" check "$BRANCH" "$base" code > /dev/null
+            whole=$(READ_TOKEN="$GH_TOKEN" "$CHECKS/factory_branch.sh" check "$BRANCH" "$base" code)
             # The newest unfinished record for this PR: the App's, on the issue.
             gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[]' \
               | python3 -I "$CHECKS/unfinished.py" find %{app.user_id} "$CONTINUE_PR" > "$RUNNER_TEMP/unfinished.json"
@@ -538,6 +540,11 @@ jobs:
           # PR carries on its own effort.
           if [ -z "$CONTINUE_PR" ]; then "$CHECKS/agent_job.sh" open-work claim; else "$CHECKS/agent_job.sh" open-work; fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
+          # What the external review covers: this run's own work, or the whole PR once an unfinished stop is carried on,
+          # since no review saw the work before it; and where the whole PR starts, which rates its risk.
+          whole=${whole:-$base} from=$base
+          if [ "$continued" = unfinished ]; then from=$whole; fi
+          { echo "review-from=$from"; echo "whole=$whole"; } >> "$GITHUB_OUTPUT"
           # What a restart is told: where it starts from, and what's there. Each part is set apart: a command
           # substitution that fails inside an assignment fails the assignment, and set -e ends the step.
           whose="this fix's" gate_results=""
@@ -592,6 +599,21 @@ jobs:
           # expected-list argument and writes none.
           [ -s "$CHECKS/mcp-expected.json" ] \
             || { echo "::error::services.py wrote no expected list at $CHECKS/mcp-expected.json, so the MCP check couldn't judge this run; not starting the agent"; exit 1; }
+
+      # The external review (process/factory.md § The external review): when factory.json turns it on, the run gets one more
+      # tool, which asks a model from another vendor for a second review. This step's env alone holds the provider's key,
+      # and writes it where the agent can't read it; the record step below deletes it. It never fails the stage.
+      - name: Set up the external review
+        shell: bash
+        env:
+          FACTORY_REVIEW_API_KEY: ${{ secrets.FACTORY_REVIEW_API_KEY }}
+          REVIEW_STAGE: ${{ inputs.plan && 'execute' || 'implement' }}
+          PLAN: ${{ inputs.plan }}
+          REVIEW_FROM: ${{ steps.prepare.outputs.review-from }}
+          REVIEW_WHOLE: ${{ steps.prepare.outputs.whole }}
+        run: |
+          /usr/local/bin/python3 -I "$CHECKS/external_review.py" setup "$REVIEW_STAGE" "$REVIEW_FROM" "$REVIEW_WHOLE" \
+            "$CHECKS/implement-sandbox.settings.json" "$FACTORY_MCP_CONFIG"
 
       # Tool policy: .github/factory/implement-tools.args. Bash runs in the sandbox (the settings file,
       # loaded with --settings so the repository can't loosen it). Read and Edit run in this process,
@@ -654,7 +676,7 @@ jobs:
           bot_name: %{app.login}
           bot_id: "%{app.user_id}"
           settings: ${{ env.CHECKS }}/implement-sandbox.settings.json
-          prompt: "${{ env.FACTORY_PROMPT }}${{ env.FACTORY_BROWSER_NOTE }}"
+          prompt: "${{ env.FACTORY_PROMPT }}${{ env.FACTORY_EXTERNAL_NOTE }}${{ env.FACTORY_BROWSER_NOTE }}"
           claude_args: >-
             --model ${{ inputs.model || '%{models.implement.default}' }}
             --advisor ${{ env.FACTORY_ADVISOR }}
@@ -824,6 +846,20 @@ jobs:
             | "### Implement #\(env.ISSUE_NUMBER)\n\n| Status | Turns | Cost (API-rate equivalent) | Advisor | Advisor blocks | Orchestrator edits |\n|---|---|---|---|---|---|\n| \($r.structured_output.status // "none" | tostring | .[0:20]) | \($r.num_turns) | $\($r.total_cost_usd) | \($advisor) | \($calls) | \($self) |\n\nModels used: \($models)\n\nThe result is in the PR or the issue comment."' \
             "$EXEC" >> "$GITHUB_STEP_SUMMARY"
 
+      # What became of the external review, for the PR, and its key deleted. The rule is worked out again from the result,
+      # so one that was needed and didn't run is said.
+      - name: Record the external review
+        id: external
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          EXEC: ${{ steps.claude.outputs.execution_file }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/external-result.json"
+          /usr/local/bin/python3 -I "$CHECKS/external_review.py" record "$RUNNER_TEMP/external-result.json" "$EXEC"
+
       # Which knowledge files the run's agents opened (knowledge_record.py): from the runtime's own record of the
       # step, never the workspace (D2 rule 4). Types, paths and numbers, for the writer's dropdown and the metrics.
       - name: Record the knowledge its agents opened
@@ -954,6 +990,7 @@ jobs:
           KNOWLEDGE: ${{ needs.implement.outputs.knowledge }}
           MCP_SOFT: ${{ needs.implement.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.implement.outputs.leftovers }}
+          EXTERNAL_REVIEW: ${{ needs.implement.outputs.external-review }}
           EVIDENCE_MANIFEST: ${{ needs.implement.outputs.evidence }}
           EVIDENCE_REPORT: ${{ needs.implement.outputs.evidence-report }}
           EVIDENCE_VIDEO: ${{ needs.implement.outputs.evidence-video }}
@@ -964,6 +1001,11 @@ jobs:
           set -euo pipefail
           if [ -n "$CONTINUE_PR" ]; then
             .github/factory/factory_branch.sh fetch "$BRANCH" > /dev/null
+            # The PR's description as it is: the new one keeps an earlier segment's external review.
+            PR_BODY="$RUNNER_TEMP/pr-body-now.md"; export PR_BODY
+            GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pulls/$CONTINUE_PR" --jq '.body // ""' > "$PR_BODY.part" \
+              && mv "$PR_BODY.part" "$PR_BODY" \
+              || echo "::warning::the PR's description couldn't be read: an earlier external review won't be on the new one"
           fi
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           guard() {  # <bundle> <base>
@@ -1014,6 +1056,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           BASE: ${{ needs.implement.outputs.base }}
           STATUS: ${{ needs.implement.outputs.status }}
+          EXTERNAL_REVIEW: ${{ needs.implement.outputs.external-review }}
         run: |
           set -euo pipefail
           branch="$BRANCH" head=$(cat "$RUNNER_TEMP/out/head")
@@ -1030,6 +1073,12 @@ jobs:
             echo "url=$GITHUB_SERVER_URL/$GH_REPO/pull/$CONTINUE_PR" >> "$GITHUB_OUTPUT"
             if [ "$STATUS" = done ] || [ "$STATUS" = escalated ] || [ "$STATUS" = unfinished ] || [ "$STATUS" = needs-input ]; then
               gh api -X PATCH "repos/$GH_REPO/pulls/$CONTINUE_PR" -F body=@"$RUNNER_TEMP/out/pr-body.md" > /dev/null
+            elif python3 -I .github/factory/external_review.py onto "$RUNNER_TEMP/pr-body-now.md" "$RUNNER_TEMP/result.json" \
+                   > "$RUNNER_TEMP/pr-body-onto.md" && [ -s "$RUNNER_TEMP/pr-body-onto.md" ]; then
+              # A gate stop leaves the description as it is, so this segment's external review goes on top of it, and the
+              # last segment's description keeps it.
+              gh api -X PATCH "repos/$GH_REPO/pulls/$CONTINUE_PR" -F body=@"$RUNNER_TEMP/pr-body-onto.md" > /dev/null \
+                || echo "::warning::couldn't put the external review on PR #$CONTINUE_PR's description; the issue's comment has it"
             fi
             echo "Pushed to $branch (PR #$CONTINUE_PR)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -1076,6 +1125,7 @@ jobs:
           KNOWLEDGE: ${{ needs.implement.outputs.knowledge }}
           MCP_SOFT: ${{ needs.implement.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.implement.outputs.leftovers }}
+          EXTERNAL_REVIEW: ${{ needs.implement.outputs.external-review }}
           BUNDLE: ${{ needs.implement.outputs.bundle }}
         run: |
           set -euo pipefail
@@ -1242,7 +1292,7 @@ jobs:
             *) say_soft= ;;
           esac
           if [ -n "$say_soft" ]; then
-            python3 -I .github/factory/implement_guard.py soft-notice >> comment.md \
+            python3 -I .github/factory/implement_guard.py soft-notice result.json >> comment.md \
               || printf '\n%s\n' "An optional service may have been unavailable to this run; the factory could not build the notice." >> comment.md
           fi
           # Which knowledge files the run's agents opened (knowledge_record.py, from the agent job's record), as far as

@@ -25,9 +25,10 @@ on:
 
 permissions: {}
 
-# One read at a time per PR branch: a newer CI completion replaces a waiting one, which reads the PR as it is then.
+# One read at a time per PR branch: a newer CI completion replaces a waiting one, which reads the PR as it is then. A
+# factory workflow's own completion, which the job below skips, waits apart, so it never replaces one that has CI to read.
 concurrency:
-  group: factory-ci-${{ inputs.pr || github.event.workflow_run.head_branch }}
+  group: factory-ci-${{ inputs.pr || startsWith(github.event.workflow_run.name, 'factory-') && github.run_id || github.event.workflow_run.head_branch }}
 
 jobs:
   look:
