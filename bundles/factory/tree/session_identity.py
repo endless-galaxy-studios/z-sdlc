@@ -333,7 +333,9 @@ def git_credential(argv, stdin=sys.stdin, out=sys.stdout, config=None, get_token
     fields = dict(line.split("=", 1) for line in stdin.read().splitlines() if "=" in line)
     if fields.get("protocol") != "https" or fields.get("host") != "github.com":
         return 0
-    repo = github_repo(f"https://github.com/{fields.get('path', '')}")
+    # Git LFS asks for its own address under the repository's (owner/name.git/info/lfs, and what follows it).
+    path = re.sub(r"/info/lfs(?:/.*)?$", "", fields.get("path", ""))
+    repo = github_repo(f"https://github.com/{path}")
     if not repo or not app_for(repo, config):
         return 0
     try:

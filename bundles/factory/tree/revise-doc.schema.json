@@ -61,7 +61,8 @@
             "maxLength": 400
           }
         }
-      }
+      },
+      "maxItems": 30
     },
     "deferred": {
       "type": "array",
@@ -69,7 +70,8 @@
         "type": "string",
         "maxLength": 400
       },
-      "description": "Questions for CD that did not stop the run, one line each with its options. The PR lists them on top, so nothing CD doesn't have to answer belongs here: a remark or a later idea goes in the document. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md."
+      "description": "Questions for CD that did not stop the run, one line each with its options. The PR lists them on top, so nothing CD doesn't have to answer belongs here: a remark or a later idea goes in the document. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
+      "maxItems": 20
     },
     "outbound": {
       "description": "Skipped actions outside the working tree, for CD: one line each, what to do and where. Posted for CD: plain language per ops/sdlc/process/writing-for-cd.md.",
@@ -77,7 +79,8 @@
       "items": {
         "type": "string",
         "maxLength": 400
-      }
+      },
+      "maxItems": 20
     },
     "orchestrator": {
       "type": "object",
@@ -100,8 +103,10 @@
         "agents": {
           "type": "array",
           "items": {
-            "type": "string"
-          }
+            "type": "string",
+            "maxLength": 80
+          },
+          "maxItems": 60
         },
         "facts": {
           "description": "FACTS scores: the mean and the lowest phase; empty when not scored",
@@ -118,12 +123,13 @@
     "responses": {
       "type": "array",
       "maxItems": 15,
-      "description": "One per request in the review, in order",
+      "description": "Every request in the review answered, in order; an answer may cover several",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "request",
+          "covers",
           "action",
           "note"
         ],
@@ -132,6 +138,17 @@
             "type": "string",
             "maxLength": 200,
             "description": "The request, briefly, in the words of the reviewer"
+          },
+          "covers": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 15,
+            "description": "The requests this answers, each as <kind>:<id> from the context's requests (comment:123). One no answer names is kept for the next revision and CD is told",
+            "items": {
+              "type": "string",
+              "maxLength": 40,
+              "pattern": "^(comment|review|inline):[0-9]+$"
+            }
           },
           "action": {
             "type": "string",

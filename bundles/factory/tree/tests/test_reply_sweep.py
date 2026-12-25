@@ -10,6 +10,7 @@ import unittest
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
 
+import markers  # noqa: E402
 import reply_sweep as rsw  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 14, 12, 0, tzinfo=dt.timezone.utc)
@@ -42,7 +43,10 @@ class Rules(unittest.TestCase):
         # Too young: act may still be dispatching.
         self.assertEqual(rsw.to_release([claim(100, 5)], {}, NOW), [])
         # Too old: its run may have dropped off the runs the sweep can see.
-        self.assertEqual(rsw.to_release([claim(100, 25 * 60)], {}, NOW), [])
+        self.assertEqual(rsw.to_release([claim(100, 49 * 60)], {}, NOW), [])
+        # A run no runner took is cancelled after 24 hours queued, and only then can its claim be released.
+        queued = {100: [{"status": "completed", "conclusion": "cancelled"}]}
+        self.assertEqual(rsw.to_release([claim(100, 25 * 60)], queued, NOW), [(100, "its run failed")])
         # Released already, or an answer (which starts no run).
         self.assertEqual(rsw.to_release([claim(100, 20, released=True), claim(102, 20, action="answer")], {}, NOW),
                          [])
@@ -66,7 +70,7 @@ class Rules(unittest.TestCase):
                 {"display_title": "factory-implement #8", "status": "in_progress", "conclusion": None,
                  "created_at": ago(10)}]
         carry = {**claim(100, 30, action="carry-on"), "dispatches": {"workflow": "factory-implement.yml", "item": 7}}
-        old = {**claim(102, 26 * 60, action="carry-on"), "dispatches": {"workflow": "factory-gate.yml", "item": 40}}
+        old = {**claim(102, 50 * 60, action="carry-on"), "dispatches": {"workflow": "factory-gate.yml", "item": 40}}
         real = rsw.reply_state.gh_lines
         calls = []
         rsw.reply_state.gh_lines = lambda *a: calls.append(a[1:3]) or runs
@@ -75,10 +79,10 @@ class Rules(unittest.TestCase):
         finally:
             rsw.reply_state.gh_lines = real
         self.assertEqual([r["created_at"] for r in got[100]], [ago(10)])
-        # Only the claim in the window was read for: never the day-old one's workflow.
+        # Only the claim in the window was read for: never the older one's workflow.
         # Every page of the window's runs: the newest 100 alone could leave a busy workflow's run out.
         self.assertEqual(calls, [("--paginate", "repos/o/r/actions/workflows/factory-implement.yml/runs?per_page=100"
-                                                "&event=workflow_dispatch&created=%3E%3D2026-12-13T11:00:00Z")])
+                                                "&event=workflow_dispatch&created=%3E%3D2026-12-12T11:00:00Z")])
 
     def test_a_claim_whose_run_failed_is_released_once(self):
         failed = {100: [{"status": "completed", "conclusion": "failure"}]}
@@ -167,10 +171,23 @@ class FakeAct:
         self.dispatches.append((workflow, inputs))
 
 
+class FakeRead:
+    """What the sweep reads of an item's PRs."""
+
+    def __init__(self, prs=(), comments=None):
+        self.prs, self.said = list(prs), comments or {}
+
+    def issue_prs(self, issue):
+        return self.prs
+
+    def comments(self, n):
+        return self.said.get(n, [])
+
+
 class Pass(unittest.TestCase):
-    def sweep(self, reads, cited=None, stuck_jobs=None):
+    def sweep(self, reads, cited=None, stuck_jobs=None, read_gh=None):
         s = rsw.Sweep.__new__(rsw.Sweep)
-        s.repo, s.act_gh, s.read_gh, s.app_id = "o/r", FakeAct(), None, 4242
+        s.repo, s.act_gh, s.read_gh, s.app_id = "o/r", FakeAct(), read_gh or FakeRead(), 4242
         s.items = lambda: list(reads)
         s.cited = lambda: cited or {}
         s.queued_replies = lambda: stuck_jobs or {}
@@ -181,6 +198,34 @@ class Pass(unittest.TestCase):
         finally:
             rsw.reply_state.read = real
         return s.act_gh, log
+
+    def test_a_finished_draft_ci_never_looked_at_is_asked_about(self):
+        head, app = "a" * 40, {"id": 4242, "type": "Bot"}
+
+        def done(minutes):
+            body = markers.marker("stopped", {"v": 1, "pr": 40, "head": head, "run": 9, "work": "done", "ready": True})
+            return {"id": 1, "user": app, "created_at": ago(minutes), "body": body + "\nDone."}
+        told = {"id": 2, "user": app, "created_at": ago(5),
+                "body": markers.marker("ci", {"v": 1, "head": head, "action": "ready", "run": 9}) + "\nReady."}
+        pr = {"number": 40, "kind": "impl", "draft": True, "head": head, "author": 4242}
+        for name, prs, comments, asked in (
+                ("an hour on", [pr], [done(90)], True), ("CI may still start", [pr], [done(20)], False),
+                ("CI answered", [pr], [done(90), told], False), ("handed over", [{**pr, "draft": False}], [done(90)], False),
+                ("a head since then", [{**pr, "head": "b" * 40}], [done(90)], False),
+                ("a plan's PR", [{**pr, "kind": "plan"}], [done(90)], False)):
+            with self.subTest(name):
+                gh, log = self.sweep({"7": read(pending=0)}, read_gh=FakeRead(prs, {40: comments}))
+                self.assertEqual(gh.dispatches, [("factory-ci.yml", {"pr": "40", "late": "true"})] if asked else [])
+
+    def test_a_halted_issues_draft_is_left_alone(self):
+        # The look does nothing under a halt and leaves nothing to say so: every sweep would ask again.
+        class Drafts(FakeRead):
+            def issue_prs(self, issue):
+                raise AssertionError("read under a halt")
+        halted = read(pending=0)
+        halted["state"]["halted"] = "factory:pause"
+        gh, _ = self.sweep({"7": halted}, read_gh=Drafts())
+        self.assertEqual(gh.dispatches, [])
 
     def test_waiting_replies_get_the_handler(self):
         gh, log = self.sweep({"7": read(), "8": read(pending=0), "9": read(working=True), "10": {"item": None}})

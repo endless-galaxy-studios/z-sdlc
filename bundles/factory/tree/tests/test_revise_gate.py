@@ -1053,6 +1053,32 @@ class Packaged(unittest.TestCase):
     DONE = {"status": "done", "gate": "", "summary": "Say so\nput back.", "resolve": [],
             "responses": [{"request": "Put it back", "action": "done", "note": "Did."}]}
 
+    def test_a_finished_revision_answers_something(self):
+        # One that answered nothing consumed every request it was given, with nothing said of any.
+        none = {**self.DONE, "responses": []}
+        for result, env in ((none, {}), ({**none, "resolve": ["kept both"]}, {"MERGED": "a" * 40}),
+                            ({**none, "status": "awaiting-approval", "gate": "G2"}, {})):
+            with self.subTest(result["status"], **env), self.assertRaises(AssertionError) as refused:
+                self.package(result, 0, **env)
+            self.assertIn("breaks the output rules", str(refused.exception))
+        self.package({**none, "status": "failed"}, 0)
+
+    def test_a_request_no_answer_covers_goes_with_the_result(self):
+        asked = "review:21,comment:13"
+        some = {**self.DONE, "responses": [{**self.DONE["responses"][0], "covers": ["review:21"]}]}
+        both = {**some, "responses": [{**some["responses"][0], "covers": ["review:21", "comment:13"]}]}
+        # Never finished, nor a stop before the gate: the next revision has the rest to answer first.
+        for result in (some, {**some, "status": "awaiting-approval", "gate": "G2"}):
+            out, _ = self.package(result, REQUESTS=asked)
+            self.assertEqual(out["status"], "done")
+            self.assertEqual(json.loads(out["result"]), {**some, "unanswered": ["comment:13"]})
+        out, _ = self.package({**some, "status": "escalated"}, REQUESTS=asked)
+        self.assertEqual((out["status"], json.loads(out["result"])["unanswered"]), ("escalated", ["comment:13"]))
+        # All covered, or an agent from before covers, which can't be told: as before.
+        self.assertNotIn("unanswered", self.package(both, REQUESTS=asked)[0]["result"])
+        self.assertNotIn("unanswered", self.package(self.DONE, REQUESTS=asked)[0]["result"])
+        self.assertEqual(self.package({**some, "status": "failed"}, REQUESTS=asked)[0], {"status": "failed"})
+
     def test_done_becomes_a_stop_before_the_gate(self):
         out, calls = self.package(self.DONE)
         self.assertEqual(out["status"], "awaiting-approval")
@@ -1076,12 +1102,14 @@ class Packaged(unittest.TestCase):
     def test_the_jobs_after_it_read_what_the_step_decided(self):
         from test_starts import jobs
         revise = jobs("factory-revise.yml")
-        self.assertEqual(revise["revise"]["outputs"]["result"],
+        # The result travels as a file (test_result_handoff.py): the keep step's is the one the jobs after it read.
+        kept = next(x for x in revise["revise"]["steps"] if x.get("name") == "Keep the result for the next job")
+        self.assertEqual(kept["env"]["RESULT"],
                          "${{ steps.package.outputs.result || steps.claude.outputs.structured_output }}")
         self.assertEqual(revise["gate"]["outputs"]["gate_asked"], "${{ steps.gate.outputs.gate_asked }}")
         self.assertIn("needs.revise.outputs.status == 'awaiting-approval'", revise["stop-at-gate"]["if"])
         metrics = next(x for x in revise["revise"]["steps"] if x.get("name") == "Record the run's metrics")
-        self.assertEqual(metrics["env"]["RESULT"], revise["revise"]["outputs"]["result"])
+        self.assertEqual(metrics["env"]["RESULT"], kept["env"]["RESULT"])
 
 
 class StopAtGate(ReviseGate):
@@ -1351,16 +1379,21 @@ class ReportComment(unittest.TestCase):
             "'+5s' expects True; '+5s+1us' expects False.\n\n"
             f"<sub>factory revise · [run]({RUN_URL}) · no commit: not counted toward the revision limit</sub>\n"))
 
+    # A failed revision answered nothing: its first line keeps what CD asked for the next revision.
+    KEPT = LEDGER.replace('"action":"revise"', '"action":"stopped"')
+    KEPT_WORDS = "**Your requests are kept** for the next revision of this PR: say to go on, and it starts."
+
     def test_a_failed_revision_carries_the_runs_knowledge_record(self):
         failed = dict(self.ANSWER, status="failed", reason="Nothing could change: the request needs a schema change.")
         r, calls, bodies = self.run_step("failed", failed, knowledge="")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(bodies[0], "**The revision made no change.** Nothing could change: the request needs a schema change."
-                                    "\n\n**Knowledge opened:** not recorded (the agent job recorded nothing).\n\n "
+        self.assertEqual(bodies[0], self.KEPT + "\n**The revision made no change.** Nothing could change: the request needs "
+                                    "a schema change.\n\n" + self.KEPT_WORDS
+                                    + "\n\n**Knowledge opened:** not recorded (the agent job recorded nothing).\n\n "
                                     f"<sub>factory revise · [run]({RUN_URL})</sub>")
         _, _, bodies = self.run_step("failed", failed)
-        self.assertEqual(bodies[0], "**The revision made no change.** Nothing could change: the request needs a schema change. "
-                                    f"<sub>factory revise · [run]({RUN_URL})</sub>")
+        self.assertEqual(bodies[0], self.KEPT + "\n**The revision made no change.** Nothing could change: the request needs "
+                                    "a schema change.\n\n" + self.KEPT_WORDS + f" <sub>factory revise · [run]({RUN_URL})</sub>")
 
     def test_the_answer_carries_the_runs_knowledge_record(self):
         # knowledge_record.py's dropdown, above the footer; a record the agent job didn't make is one line.
@@ -1430,8 +1463,8 @@ class ReportComment(unittest.TestCase):
         r, calls, bodies = self.run_step("failed", failed)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(calls, [f"{self.POST} -F body", self.UNLABEL])
-        self.assertEqual(bodies[0], "**The revision made no change.** The review asks for no change @\u200bcd. "
-                                    f"<sub>factory revise · [run]({RUN_URL})</sub>")
+        self.assertEqual(bodies[0], self.KEPT + "\n**The revision made no change.** The review asks for no change @\u200bcd.\n\n"
+                                    + self.KEPT_WORDS + f" <sub>factory revise · [run]({RUN_URL})</sub>")
         comment = "<!-- factory-revise: 2 -->\n\n**Revision 2 of 3:** Renamed it.\n"
         r, calls, bodies = self.run_step("done", self.ANSWER, bundle="yes",
                                          comment=base64.b64encode(comment.encode()).decode())

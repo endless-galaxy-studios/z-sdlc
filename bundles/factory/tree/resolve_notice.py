@@ -15,7 +15,7 @@ Usage: python3 -I resolve_notice.py
          dispatches nothing. With --run (CD's dispatch of the sweep for one PR, which asks for a try whatever came
          before), only a start that run posted counts: a re-run of it after its dispatch finds that, and one whose
          dispatch failed doesn't
-       python3 -I resolve_notice.py started <pr> <head> <merged> <conflicts.json>
+       python3 -I resolve_notice.py started <pr> <head> <merged> <conflicts.json> [<how many files in all>]
          the conflict sweep, as it dispatches a resolve: what conflicts, and that it's resolving, with the marker's
          started (and the sweep's run, GITHUB_RUN_ID), which makes the head tried however the run ends (one try per head)
        python3 -I resolve_notice.py skipped <why>
@@ -194,9 +194,13 @@ def records(pr, app_id):
     return [found for found in (markers.read(c, "resolve", app_id) for c in json_lines.parse(r.stdout)) if found]
 
 
-def files(paths):
+def files(paths, total=0):
+    """The files in conflict, the first MAX_FILES named; total, how many there are when paths was cut before."""
+    if not paths:
+        return "files git doesn't name"
     shown = ", ".join(guard.overlap_path(p) for p in paths[:MAX_FILES])
-    return shown + (f" and {len(paths) - MAX_FILES} more" if len(paths) > MAX_FILES else "")
+    more = max(total, len(paths)) - min(len(paths), MAX_FILES)
+    return shown + (f" and {more} more" if more > 0 else "")
 
 
 def held(pr, head, merged, why, gate=""):
@@ -240,14 +244,14 @@ def turn(pr, head):
     return f"{record}\n{text} <sub>factory conflict sweep · [run]({os.environ['RUN_URL']})</sub>\n"
 
 
-def started(head, merged, paths):
+def started(head, merged, paths, total=0):
     default = os.environ.get("DEFAULT_BRANCH", "")
     if not guard.DEFAULT_BRANCH_NAME.fullmatch(default):
         raise SystemExit("::error::resolve_notice.py: no default branch name")
     run = os.environ.get("GITHUB_RUN_ID", "")
     record = markers.marker("resolve", {"v": 1, "head": head, "merged": merged, "status": "started",
                                         **({"run": int(run)} if run.isdigit() else {})})
-    return (f"{record}\n**Conflicts with `{default}` at `{merged[:7]}`** in {files(paths)}: the factory is merging "
+    return (f"{record}\n**Conflicts with `{default}` at `{merged[:7]}`** in {files(paths, total)}: the factory is merging "
             f"`{default}` in and resolving them. <sub>factory conflict sweep · [run]({os.environ['RUN_URL']})</sub>\n")
 
 
@@ -274,12 +278,13 @@ def main(argv):
             hit = newest.get("status") not in (None, "held", "clean") and newest.get("why") != "workflows"
         print("tried" if hit else "untried")
         return 0
-    if argv[:1] == ["started"] and len(argv) == 5 and argv[1].isdigit() and SHA.fullmatch(argv[2]) \
-            and SHA.fullmatch(argv[3]):
+    if argv[:1] == ["started"] and len(argv) in (5, 6) and argv[1].isdigit() and SHA.fullmatch(argv[2]) \
+            and SHA.fullmatch(argv[3]) and all(a.isdigit() for a in argv[5:]):
         paths = json.loads(pathlib.Path(argv[4]).read_text())
-        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
+        # Empty is a conflict git names no file for: its resolve has started, so its record is posted all the same.
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
             raise SystemExit("::error::resolve_notice.py started: <conflicts.json> isn't a list of paths")
-        return post(int(argv[1]), started(argv[2], argv[3], paths))
+        return post(int(argv[1]), started(argv[2], argv[3], paths, int(argv[5]) if len(argv) == 6 else 0))
     if argv[:1] == ["skipped"] and len(argv) == 2 and argv[1] in guard.MERGE_SKIPPED:
         print(guard.merge_skipped_line(argv[1]))
         return 0

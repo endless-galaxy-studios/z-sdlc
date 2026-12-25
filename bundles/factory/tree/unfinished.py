@@ -148,12 +148,19 @@ def result_work(result, gates_left=False):
     unfinished = result.get("status") == "escalated" and any(
         isinstance(f, dict) and f.get("severity") in ("critical", "major") and isinstance(f.get("summary"), str)
         and f["summary"].lstrip().startswith("Unfinished") for f in result.get("findings") or [])
+    # A revision that left requests unanswered (the package step's unanswered) keeps them for the next one.
+    kept = isinstance(result.get("unanswered"), list) and bool(result["unanswered"])
     # A question stop that published its work left the rest of it for after CD's answer.
     if result.get("status") in ("unfinished", "awaiting-approval", "needs-input") or gates_left:
         return "execution"
     if unfinished:
         return "revision" if "responses" in result else "execution"
-    return "done"
+    return "revision" if kept else "done"
+
+
+def out_of_time(result):
+    """Whether a revision ran out of time (result_work's "Unfinished" finding): it keeps every request it was given."""
+    return result_work({**result, "unanswered": []}) == "revision"
 
 
 def carried(own, base, resolve=False):
@@ -180,7 +187,7 @@ def stopped(pr, head, run, work, ready=False):
 def result_ready(result):
     """Whether a run's result finished its head clean: done, no critical or major finding open, no response that
     needs CD's call and no gate named. Anything else is CD's to look at before the PR is ready."""
-    if not isinstance(result, dict) or result.get("status") != "done" or result.get("gate"):
+    if not isinstance(result, dict) or result.get("status") != "done" or result.get("gate") or result.get("unanswered"):
         return False
     if any(isinstance(f, dict) and f.get("severity") in ("critical", "major") for f in result.get("findings") or []):
         return False

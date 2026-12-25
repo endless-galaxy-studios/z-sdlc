@@ -217,9 +217,25 @@ class Implement(Said):
                 "follow_ups": [], "questions": [], "gate": None}
 
     def implement(self, result=None, **env):
-        return self.attempt(self.SCRIPT, RESULT=json.dumps(result or self.result()),
-                            PR_URL="https://github.com/o/r/pull/45", PUBLISHED_HEAD="a" * 40, FOCUS="", PLAN="",
-                            CONTINUE_PR="", PAUSED="", **env)
+        return self.attempt(self.SCRIPT, **{"RESULT": json.dumps(result or self.result()),
+                                            "PR_URL": "https://github.com/o/r/pull/45", "PUBLISHED_HEAD": "a" * 40, "FOCUS": "",
+                                            "PLAN": "", "CONTINUE_PR": "", "PAUSED": "", "BUNDLE": "", **env})
+
+    def test_a_stop_with_no_pr_says_what_it_leaves_cd(self):
+        # A PR's description lists them; with none, they were said nowhere.
+        left = {"outbound": ["Turn the flag on in the console."], "deferred": ["Keep the old route? Yes / no."]}
+        for status in ("rescope", "failed", "needs-input"):
+            asks = [{"found": "x", "ask": "y?", "why": "", "options": []}] if status == "needs-input" else []
+            with self.subTest(status):
+                self.given()
+                r = self.implement({**self.result(status, "Why."), **left, "questions": asks}, PR_URL="")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                body = self.log("post")[0]["body"]
+                self.assertIn("**What you need to do:** the run couldn't do these itself.\n\n- Turn the flag on", body)
+                self.assertIn("**Open questions:** none of these stopped the run.\n\n- Keep the old route", body)
+                self.given()
+                self.implement({**self.result(status, "Why."), "questions": asks}, PR_URL="")
+                self.assertNotIn("What you need to do", self.log("post")[0]["body"])
 
     def test_a_rerun_after_its_label_change_failed_posts_nothing_new(self):
         self.given(labels=["factory:ready-for-dispatch", "factory:advisor"])
@@ -295,16 +311,18 @@ class Implement(Said):
 class OtherStages(Said):
     """The other writer steps that post and then do something that can fail, run twice the same way."""
 
-    def twice(self, script, fail, **env):
-        """Attempt 1 fails at `fail` after posting; attempt 2 posts nothing new. Returns the posts."""
+    def twice(self, script, fail, adds=0, **env):
+        """Attempt 1 fails at `fail` after posting; attempt 2 posts nothing it posted, and `adds` of its own. Returns the
+        posts."""
         first = self.attempt(script, FAKE_GH_FAIL=fail, **env)
         self.assertNotEqual(first.returncode, 0, first.stdout + first.stderr)
         posts = self.log("post")
         self.assertTrue(posts)
         second = self.attempt(script, GITHUB_RUN_ATTEMPT="2", **env)
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assertEqual(self.log("post"), posts)
-        return posts
+        after = self.log("post")
+        self.assertEqual((after[:len(posts)], len(after) - len(posts)), (posts, adds))
+        return after
 
     @unittest.skipUnless(bash_4(), "the step runs on the runner's bash (4 or later): ${STAGE^}")
     def test_plan(self):
@@ -333,10 +351,17 @@ class OtherStages(Said):
         # CD's merge of a spec PR: said, then the plan started. Read and posted with the App's token: the job's own
         # has no issues permission.
         self.given()
-        posts = self.twice(step("factory-merged.yml", "Start what comes next")["run"], "workflow run", GH_TOKEN="actions",
-                           APP_TOKEN="app", ROUTE="spec", ISSUE="7", PR="46", CHECKLIST_B64="", RELEASE="")
+        posts = self.twice(step("factory-merged.yml", "Start what comes next")["run"], "workflow run", adds=1,
+                           GH_TOKEN="actions", APP_TOKEN="app", ROUTE="spec", ISSUE="7", PR="46", CHECKLIST_B64="", RELEASE="")
         self.assertEqual([(p["body"], p["token"]) for p in posts],
                          [(f"Spec approved (#46 merged): planning started. <sub>factory advance · [run]({RUN_URL})</sub>",
+                           "app"),
+                          # The notice stays up, so the attempt that couldn't start it says that it didn't.
+                          (f"**It didn't start:** #46 merged, but the factory couldn't start `factory-plan.yml`. Re-run the "
+                           f"failed job of [this run]({RUN_URL}), or run `gh workflow run factory-plan.yml -f issue_number=7`. "
+                           f"<sub>factory advance · [run]({RUN_URL})</sub>", "app"),
+                          # And the re-run that starts it says so, or that line would be the last word.
+                          (f"**Started now:** `factory-plan.yml`, for #46's merge. <sub>factory advance · [run]({RUN_URL})</sub>",
                            "app")])
         self.assertEqual({e["token"] for e in self.log("read")}, {"app"})
         self.assertEqual(len(self.log("dispatch")), 1)

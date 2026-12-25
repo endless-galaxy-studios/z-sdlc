@@ -377,7 +377,6 @@ jobs:
         --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
         --security-opt systempaths=unconfined
     outputs:
-      result: ${{ steps.claude.outputs.structured_output }}
       base: ${{ steps.prepare.outputs.base }}
       # yes when the agent's job saw factory:pause while the agent worked (pause_watch.sh).
       paused: ${{ steps.pause.outputs.paused }}
@@ -394,6 +393,7 @@ jobs:
       # What the external review found, or why one that was needed didn't run (external_review.py): the PR's words.
       external-review: ${{ steps.external.outputs.record }}
       leftovers: ${{ steps.package.outputs.leftovers }}
+      leftovers-upload: ${{ steps.leftovers-upload.outcome }}
       incomplete: ${{ steps.package.outputs.incomplete }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
@@ -404,7 +404,6 @@ jobs:
       lost: ${{ steps.lost.outputs.why }}
       lost-log: ${{ steps.lost.outputs.saved }}
       # The browser evidence evidence.py packed, and the artifacts it went up as (the writer job links them).
-      evidence: ${{ steps.evidence.outputs.manifest }}
       evidence-report: ${{ steps.evidence-report.outputs.artifact-id }}
       evidence-video: ${{ steps.evidence-video.outputs.artifact-id }}
       evidence-trace: ${{ steps.evidence-trace.outputs.artifact-id }}
@@ -743,10 +742,12 @@ jobs:
           publishing=(done escalated unfinished awaiting-approval)
           # A question after committed work publishes it too, so CD's answer carries it on (CD, 2026-12-22): an
           # execution's finished phases, or a fix's commits, are never lost to a question. One asked before any commit
-          # publishes nothing, as always, and its edits stay where the skill leaves them.
-          if [ "$status" = needs-input ] \
-             && [ "$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false rev-list --count "$BASE..HEAD")" -gt 0 ]; then
-            publishing=(needs-input)
+          # publishes nothing, as always; what it left uncommitted is named in its comment.
+          if [ "$status" = needs-input ]; then
+            publishing=("needs-input?")
+            if [ "$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false rev-list --count "$BASE..HEAD")" -gt 0 ]; then
+              publishing=(needs-input)
+            fi
           fi
           "$CHECKS/agent_job.sh" bundle "$BASE" "$RUNNER_TEMP/implement/implement.bundle" "$status" "${publishing[@]}"
 
@@ -757,13 +758,15 @@ jobs:
           # The directory agent_job.sh bundle fills: the bundle, and the Python module names its commits are checked
           # against. Its contents are the artifact's root, so the writer job finds both in its download directory.
           path: ${{ runner.temp }}/implement
-          retention-days: 7
+          # As long as GitHub allows a re-run of the jobs that read it.
+          retention-days: 30
           if-no-files-found: error
 
       # What the agent left in the checkout without committing it (agent_job.sh bundle, leftovers.py): untracked files
       # never stop a result from publishing, so they're kept here, size-capped, for CD to fetch one that was meant to be
       # part of the work. The post names them (LEFTOVERS).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: leftovers-upload
         if: always() && steps.package.outputs.leftovers != ''
         continue-on-error: true
         with:
@@ -929,6 +932,32 @@ jobs:
           path: ${{ runner.temp }}/metrics/metrics.json
           retention-days: 35
 
+      # The result goes to the next job as a file, never as a job output: GitHub drops a whole output, saying so only in
+      # the log, when its log masking would change any part of it (`Bearer owner` in a spec was enough). Kept when a
+      # later check here refuses the work, too. Empty when no agent ran or it returned nothing.
+      - name: Keep the result for the next job
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          # What evidence.py kept, with the agent's captions in it.
+          EVIDENCE: ${{ steps.evidence.outputs.manifest }}
+        run: |
+          install -d "$RUNNER_TEMP/result"
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result/result.json"
+          printf '%s' "$EVIDENCE" > "$RUNNER_TEMP/result/evidence.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: implement-result
+          path: ${{ runner.temp }}/result
+          # As long as GitHub allows a re-run, so the result is still there for one.
+          retention-days: 30
+          if-no-files-found: error
+          # A re-run of this job replaces the earlier attempt's.
+          overwrite: true
+
       # Checkout's post step runs git in this workspace after everything else; the agent could have
       # left files in .git for it. Nothing needs the repository any more.
       - name: Remove the agent's repository
@@ -973,6 +1002,18 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: implement-result
+          path: ${{ runner.temp }}/result
+
+      - name: Read the agent's result
+        id: result
+        run: |
+          json=$(cat "$RUNNER_TEMP/result/result.json")
+          echo "json=$json" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(cat "$RUNNER_TEMP/result/evidence.json")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.implement.outputs.bundle == 'yes'
         with:
           name: implement-bundle
@@ -986,12 +1027,13 @@ jobs:
         continue-on-error: ${{ needs.implement.outputs.status == 'needs-input' }}
         env:
           BASE: ${{ needs.implement.outputs.base }}
-          RESULT: ${{ needs.implement.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           KNOWLEDGE: ${{ needs.implement.outputs.knowledge }}
           MCP_SOFT: ${{ needs.implement.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.implement.outputs.leftovers }}
+          LEFTOVERS_UPLOAD: ${{ needs.implement.outputs.leftovers-upload }}
           EXTERNAL_REVIEW: ${{ needs.implement.outputs.external-review }}
-          EVIDENCE_MANIFEST: ${{ needs.implement.outputs.evidence }}
+          EVIDENCE_MANIFEST: ${{ steps.result.outputs.evidence }}
           EVIDENCE_REPORT: ${{ needs.implement.outputs.evidence-report }}
           EVIDENCE_VIDEO: ${{ needs.implement.outputs.evidence-video }}
           EVIDENCE_TRACE: ${{ needs.implement.outputs.evidence-trace }}
@@ -1067,11 +1109,15 @@ jobs:
             # description is rewritten when the work is done, stops with findings or stops unfinished (the brief
             # covers every segment, and the findings are listed there); a stop before a gate lists this segment's
             # Where to look in its comment instead (the step after this one).
+            # CD's boxes on the follow-ups as they are now, read before anything is pushed: a description that can't be read
+            # fails this step whole, and a re-run starts it again.
+            gh api "repos/$GH_REPO/pulls/$CONTINUE_PR" --jq '.body // ""' > "$RUNNER_TEMP/pr-body-live.md"
             .github/factory/factory_branch.sh push "$branch" "$BASE"
             # Pushed: the comment records this head (a question's answer continues from it) even if the description
             # update below fails.
             echo "url=$GITHUB_SERVER_URL/$GH_REPO/pull/$CONTINUE_PR" >> "$GITHUB_OUTPUT"
             if [ "$STATUS" = done ] || [ "$STATUS" = escalated ] || [ "$STATUS" = unfinished ] || [ "$STATUS" = needs-input ]; then
+              python3 -I .github/factory/follow_ups.py keep "$RUNNER_TEMP/pr-body-live.md" "$RUNNER_TEMP/out/pr-body.md"
               gh api -X PATCH "repos/$GH_REPO/pulls/$CONTINUE_PR" -F body=@"$RUNNER_TEMP/out/pr-body.md" > /dev/null
             elif python3 -I .github/factory/external_review.py onto "$RUNNER_TEMP/pr-body-now.md" "$RUNNER_TEMP/result.json" \
                    > "$RUNNER_TEMP/pr-body-onto.md" && [ -s "$RUNNER_TEMP/pr-body-onto.md" ]; then
@@ -1085,20 +1131,27 @@ jobs:
           fi
           # A re-run of this job after its push finds the branch at this head, and its PR if it was opened: it goes
           # on to report. A branch anywhere else is another run's.
-          .github/factory/factory_branch.sh create "$branch"
-          url=$(gh pr list --head "$branch" --state open --json url --jq '.[0].url // ""') || url=""
+          # Looked for before the push: a list that can't be read fails this step with nothing pushed (a question's answer
+          # starts the work again, and would trip over the branch), and never reads as no PR.
+          url=$(gh pr list --head "$branch" --state open --json url --jq '.[0].url // ""')
+          made=$(.github/factory/factory_branch.sh create "$branch")
           if [ -z "$url" ] && ! url=$(gh pr create --draft --base "$DEFAULT_BRANCH" --head "$branch" \
                                       --title "$(cat "$RUNNER_TEMP/out/title")" \
                                       --body-file "$RUNNER_TEMP/out/pr-body.md"); then
-            # No PR, no branch: a new run must not trip over the leftover.
-            git -c core.hooksPath=/dev/null push --quiet "$remote" --delete "$branch" || true
-            echo "::error::opening the PR failed; the branch was deleted"; exit 1
+            # No PR, no branch: a new run must not trip over the leftover. Only the branch this attempt pushed: one that was
+            # there may hold an open PR, which deleting it would close.
+            if [ "$made" = pushed=yes ]; then
+              git -c core.hooksPath=/dev/null push --quiet "$remote" --delete "$branch" || true
+              echo "::error::opening the PR failed; the branch was deleted"; exit 1
+            fi
+            echo "::error::opening the PR failed; $branch was there before this attempt, so it's kept: re-run the failed jobs"; exit 1
           fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Draft PR: $url" >> "$GITHUB_STEP_SUMMARY"
 
       # Issues (and PR comments, for the gate tracker), scoped to this repository: they show as the factory App. A
-      # question reaches CD whatever happened to publishing its work (a failed download or token): the comment says so.
+      # question reaches CD whatever happened to publishing its work (a failed bundle download or token): the comment
+      # says so. Only the result itself is needed: without it this job fails, and re-running it posts the question.
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app
         if: ${{ !cancelled() && (success() || needs.implement.outputs.status == 'needs-input') }}
@@ -1114,7 +1167,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           READ_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.implement.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           PR_URL: ${{ steps.pr.outputs.url }}
           PUBLISHED_HEAD: ${{ steps.pr.outputs.head }}
           FOCUS: ${{ steps.check.outputs.focus }}
@@ -1125,12 +1178,16 @@ jobs:
           KNOWLEDGE: ${{ needs.implement.outputs.knowledge }}
           MCP_SOFT: ${{ needs.implement.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.implement.outputs.leftovers }}
+          LEFTOVERS_UPLOAD: ${{ needs.implement.outputs.leftovers-upload }}
           EXTERNAL_REVIEW: ${{ needs.implement.outputs.external-review }}
           BUNDLE: ${{ needs.implement.outputs.bundle }}
         run: |
           set -euo pipefail
           # The check step's copy when there is one: it names the run's commits as published (moved_commits.py).
           if [ -f "$RUNNER_TEMP/result.json" ]; then cp "$RUNNER_TEMP/result.json" result.json; else printf '%s' "$RESULT" > result.json; fi
+          if [ ! -s result.json ]; then
+            echo "::error::the agent's result couldn't be downloaded, so its question isn't posted: re-run this run's failed jobs"; exit 1
+          fi
           # The implement job checked the output rules; these are the posting checks.
           .github/factory/report.sh check implement result.json '[.reason, .questions[], .findings[]?.summary]'
           status=$(jq -r .status result.json)
@@ -1158,12 +1215,12 @@ jobs:
             done|escalated|unfinished|awaiting-approval|needs-input)
               # An execution that stops escalated (for CD's decision, rule 17) can stop short of its plan's production
               # gates: it has work left however its review ended, read from the plan's gates against the gate results
-              # on the PR (gates.py); gates that can't be read count as left. A done execution ran its last phase,
-              # which every gate comes before (gates.py parse_gates); unfinished and gate stops have work left anyway.
+              # on the PR (gates.py); gates that can't be read count as left. One that says it's done is checked the same
+              # way: its word alone would announce every gate passed. Unfinished and gate stops have work left anyway.
               # Only with the production tier, without which no gate can run. The plan is the default branch's, as
               # revise's gate reads it.
               left=()
-              if [ -n "$PLAN" ] && [ -f .github/factory/production/ops.json ] && [ "$status" = escalated ]; then
+              if [ -n "$PLAN" ] && [ -f .github/factory/production/ops.json ] && { [ "$status" = escalated ] || [ "$status" = done ]; }; then
                 # unread: the plan or its gate results couldn't be read, which counts as gates left, and the comment
                 # says so rather than that work is left.
                 gates=unread
@@ -1175,6 +1232,13 @@ jobs:
                           < pr-comments.ndjson) || gates=unread
                 fi
                 if [ "$gates" != no ]; then left=(--gates-left); fi
+              fi
+              if [ "$status" = done ] && [ "${gates:-no}" != no ]; then
+                # Recorded as unfinished work at this head, which CD's carry-on (or the command below) goes on from: with
+                # no gate passed and no such record there, implement refuses to continue the PR.
+                jq '.status = "unfinished" | .reason = "A production gate of the plan has not passed: stop before it, as the plan says."' \
+                  result.json > gates-left.json
+                record=$(python3 -I .github/factory/unfinished.py marker gates-left.json "$pr_number" "$PUBLISHED_HEAD" "$RUN_ID" "$PLAN")
               fi
               stopped=$(python3 -I .github/factory/unfinished.py stopped result.json "$pr_number" "$PUBLISHED_HEAD" "$RUN_ID" \
                 ${left[@]+"${left[@]}"}) ;;
@@ -1216,7 +1280,7 @@ jobs:
             if [ -n "$PR_URL" ]; then
               printf '\nThe work so far is on %s, a draft. Your answer, here or on the PR, carries it on from there.\n' "$PR_URL" >> lead.md
             elif [ "$BUNDLE" = yes ]; then
-              printf '\nThe work it committed couldn'"'"'t be published, so your answer starts it again%s. Its commits are in this run'"'"'s implement-bundle artifact for 7 days.\n' \
+              printf '\nThe work it committed couldn'"'"'t be published, so your answer starts it again%s. Its commits are in this run'"'"'s implement-bundle artifact for 30 days.\n' \
                 "${CONTINUE_PR:+ from PR #$CONTINUE_PR as it was before this run}" >> lead.md
             fi
             python3 -I .github/factory/questions.py render "$stage" result.json lead.md comment.md --head head.txt
@@ -1226,14 +1290,19 @@ jobs:
               # hands the issue back to triage: CD's reply restarts triage, with this comment in the thread.
               case "$status" in
                 rescope) echo "<!-- factory-stage: triage from=implement -->" ;;
-                unfinished) echo "$record" ;;
+                unfinished|done) if [ -n "$record" ]; then echo "$record"; fi ;;
               esac
               if [ -n "$stopped" ]; then echo "$stopped"; fi
               case "$status" in
                 done)
                   # Handed over ready once CI passes (factory-ci.yml; CD, 2026-12-16): the stop record says this head is
                   # finished clean, and the factory marks the draft ready when CI is green on it, or reports a failure.
-                  if [ -n "$CONTINUE_PR" ] && [ -n "$PLAN" ]; then printf '**Execution finished on** %s: every production gate is done. The factory marks it ready for review once CI passes on it, or reports what failed. Then review it, and merge it with a merge commit (production may already run its code).\n' "$PR_URL"
+                  if [ "${gates:-no}" != no ]; then
+                    if [ "$gates" = unread ]; then left_says="the factory could not read its production gates (its plan, or their results), so it counts them as left"
+                    else left_says="a production gate of its plan has not passed on this PR"; fi
+                    printf '**Execution says it is finished on** %s, but %s. The PR stays a draft.\n\n**What ends the wait:** check the gates on the PR. Say to carry on, and the execution goes on to the gate it missed (or run `gh workflow run factory-implement.yml -f issue_number=%s -f continue_pr=%s -f plan=%s`). Or say what to change, and a revision makes it.\n' \
+                      "$PR_URL" "$left_says" "$ISSUE_NUMBER" "$pr_number" "$PLAN"
+                  elif [ -n "$CONTINUE_PR" ] && [ -n "$PLAN" ]; then printf '**Execution finished on** %s: every production gate is done. The factory marks it ready for review once CI passes on it, or reports what failed. Then review it, and merge it with a merge commit (production may already run its code).\n' "$PR_URL"
                   elif [ -n "$CONTINUE_PR" ]; then printf '**Fix finished on** %s: the work the earlier run left is done. The factory marks it ready for review once CI passes on it, or reports what failed.\n' "$PR_URL"
                   else printf '**PR opened:** %s. It is a draft until CI passes on it: the factory marks it ready for review then, or reports what failed.\n' "$PR_URL"; fi ;;
                 awaiting-approval)
@@ -1283,6 +1352,11 @@ jobs:
               esac
             } > comment.md
           fi
+          # What the run leaves CD (what to do by hand, the questions that didn't stop it): in the PR's description when there
+          # is one, and only here when there isn't.
+          if [ -z "$PR_URL" ]; then
+            python3 -I .github/factory/implement_guard.py stop-notes result.json >> comment.md
+          fi
           # An optional MCP service the run went without (the agent job's frozen check): the PR body this run wrote says
           # it when there is one. Without one, or when a continued PR's body isn't rewritten (it is only when the work is
           # done), this comment is where the run says it.
@@ -1301,6 +1375,7 @@ jobs:
           printf '\n<sub>factory implement · [run](%s)</sub>\n' "$RUN_URL" >> comment.md
           # Comment first: a needs-input label must never exist without its stage marker. Once: a re-run of this job
           # after a failed dispatch or label change finds the comment it posted, and goes on to them (report.sh said).
+          python3 -I .github/factory/implement_guard.py fit comment.md implement-result
           .github/factory/report.sh said "$ISSUE_NUMBER" comment.md || gh issue comment "$ISSUE_NUMBER" -F comment.md
           # A head finished clean: CI decides when the draft is handed over (factory-ci.yml). CI's own run on the push
           # starts it too; this covers CI that finished before this comment recorded the head. Never fails the job: the
@@ -1416,7 +1491,7 @@ jobs:
           elif [ "$IMPLEMENT" = failure ] && [ "$PACKAGED" = failure ]; then
             why="The agent's result was refused (sandbox processes outlived the agent, the result broke the output rules, no commit was made, or .git was altered); the run page says which."
           elif [ "$IMPLEMENT" = failure ]; then
-            why="Uploading the agent's commits failed; the run page says why."
+            why="Uploading the agent's commits or its result failed; the run page says why."
           elif [ "$WRITER" = failure ] && [ "$CONFLICT" = yes ]; then
             why="The default branch changed what this run touched while it ran. A workflow changed there too, so the commits had to move onto it to be pushed, and they don't apply there. Its commits are in the run's implement-bundle artifact; a re-run starts the agent again from the default branch."
           elif [ "$WRITER" = failure ] && [ "$CHECKED" = failure ]; then
@@ -1425,7 +1500,7 @@ jobs:
           elif [ "$WRITER" = failure ] && [ "$PUBLISHED" = failure ]; then
             why="The commits could not be pushed or the draft PR could not be opened; the run page says which."
           else
-            why="The result could not be reported: a comment or label call failed."
+            why="The result could not be read or reported (a download, comment or label call failed)."
           fi
           if [ -n "$PR_URL" ]; then
             next="The draft PR is open ($PR_URL). Re-run the failed jobs: the writer job keeps the PR and finishes the report."
@@ -1456,8 +1531,7 @@ jobs:
         --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
         --security-opt systempaths=unconfined
     outputs:
-      result: ${{ steps.claude.outputs.structured_output }}
-      evidence: ${{ steps.evidence.outputs.manifest }}
+      browser-runs: ${{ steps.browser.outputs.runs }}
       evidence-report: ${{ steps.evidence-report.outputs.artifact-id }}
       evidence-video: ${{ steps.evidence-video.outputs.artifact-id }}
       evidence-trace: ${{ steps.evidence-trace.outputs.artifact-id }}
@@ -1548,6 +1622,18 @@ jobs:
         run: |
           "$CHECKS/agent_job.sh" quiesce
 
+      # How many commands the agent ran in the browser (with-browser keeps a line for each): the comment says so when none
+      # ran, so nothing reads as reproduced or ruled out by a run that never opened one.
+      - name: Count the browser's runs
+        id: browser
+        if: always() && steps.quiesce.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          runs=0
+          if [ -f "$GITHUB_WORKSPACE/.factory/browser-runs" ]; then runs=$(grep -c . "$GITHUB_WORKSPACE/.factory/browser-runs"); fi
+          echo "runs=$runs" >> "$GITHUB_OUTPUT"
+
       # The browser evidence (D6 rule 7), packed by frozen code; each file its own unzipped artifact.
       - name: Pack the browser evidence
         id: evidence
@@ -1636,6 +1722,32 @@ jobs:
           path: ${{ runner.temp }}/metrics/metrics.json
           retention-days: 35
 
+      # The result goes to the next job as a file, never as a job output: GitHub drops a whole output, saying so only in
+      # the log, when its log masking would change any part of it (`Bearer owner` in a spec was enough). Kept when a
+      # later check here refuses the work, too. Empty when no agent ran or it returned nothing.
+      - name: Keep the result for the next job
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          # What evidence.py kept, with the agent's captions in it.
+          EVIDENCE: ${{ steps.evidence.outputs.manifest }}
+        run: |
+          install -d "$RUNNER_TEMP/result"
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result/result.json"
+          printf '%s' "$EVIDENCE" > "$RUNNER_TEMP/result/evidence.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: reproduce-result
+          path: ${{ runner.temp }}/result
+          # As long as GitHub allows a re-run, so the result is still there for one.
+          retention-days: 30
+          if-no-files-found: error
+          # A re-run of this job replaces the earlier attempt's.
+          overwrite: true
+
       - name: Remove the agent's repository
         if: always()
         shell: bash
@@ -1659,6 +1771,18 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reproduce-result
+          path: ${{ runner.temp }}/result
+
+      - name: Read the agent's result
+        id: result
+        run: |
+          json=$(cat "$RUNNER_TEMP/result/result.json")
+          echo "json=$json" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(cat "$RUNNER_TEMP/result/evidence.json")" >> "$GITHUB_OUTPUT"
+
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app
         with:
@@ -1681,9 +1805,10 @@ jobs:
       - name: Check the result and write the comment
         id: check
         env:
-          RESULT: ${{ needs.reproduce.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           PLAN_WAITING: ${{ steps.waiting.outputs.plan }}
-          EVIDENCE_MANIFEST: ${{ needs.reproduce.outputs.evidence }}
+          BROWSER_RUNS: ${{ needs.reproduce.outputs.browser-runs }}
+          EVIDENCE_MANIFEST: ${{ steps.result.outputs.evidence }}
           EVIDENCE_REPORT: ${{ needs.reproduce.outputs.evidence-report }}
           EVIDENCE_VIDEO: ${{ needs.reproduce.outputs.evidence-video }}
           EVIDENCE_TRACE: ${{ needs.reproduce.outputs.evidence-trace }}
@@ -1714,8 +1839,11 @@ jobs:
             exit 0
           fi
           gh issue edit "$ISSUE_NUMBER" --remove-label factory:needs-repro || true
-          # Start the plan only for an issue still waiting for one: CD may have re-triaged it while this ran.
-          if [ "$(gh issue view "$ISSUE_NUMBER" --json state,labels -q '.state == "OPEN" and any(.labels[]; .name == "factory:ready-to-plan")')" != true ]; then
+          # Start the plan only for an issue still waiting for one: CD may have re-triaged it while this ran. Read on its
+          # own line, so an issue that can't be read fails this job, which says so, and is never taken for one that isn't
+          # waiting.
+          waiting=$(gh issue view "$ISSUE_NUMBER" --json state,labels -q '.state == "OPEN" and any(.labels[]; .name == "factory:ready-to-plan")')
+          if [ "$waiting" != true ]; then
             echo "Reproduce #$ISSUE_NUMBER: the issue isn't waiting for a plan any more; nothing started" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -1728,7 +1856,7 @@ jobs:
           fi
 
   reproduce-failure:
-    needs: [smoke, reproduce, reproduce-report]
+    needs: [smoke, start, reproduce, reproduce-report]
     if: failure() && inputs.reproduce
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1750,6 +1878,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           GH_REPO: ${{ github.repository }}
           SMOKE: ${{ needs.smoke.result }}
+          START: ${{ needs.start.result }}
           REPRODUCE: ${{ needs.reproduce.result }}
         run: |
           # Said apart from every other failure: nothing ran, and a re-run keeps the request, a reply's claim with it.
@@ -1757,10 +1886,12 @@ jobs:
             gh issue comment "$ISSUE_NUMBER" --body "Factory reproduce didn't start ([run]($RUN_URL)): its wait for the factory's smoke test failed, and the run page says why. Once a smoke test passes, use **Re-run all jobs** there: it starts with the same request. If a reply of yours started it, look for a newer run here first: the factory may have started it again itself."
             exit 0
           fi
-          if [ "$REPRODUCE" = failure ]; then
-            why="The reproduce agent failed: it may have hit its time or turn limit, or returned no result."
+          if [ "$START" = failure ]; then
+            why="The start check failed: whether the issue is under \`factory:stop\` or \`factory:pause\` couldn't be read, or holding the run failed. Nothing ran; the run page says which."
+          elif [ "$REPRODUCE" = failure ]; then
+            why="The reproduce job failed: a step before the agent may have failed, the agent may have hit its time or turn limit or returned no result, or its result couldn't be uploaded. The run page says which."
           else
-            why="Its result was refused, or the comment, labels or the plan's start failed (the run page says which)."
+            why="Its result couldn't be read or was refused, or the comment, labels or the plan's start failed (the run page says which)."
           fi
           gh issue comment "$ISSUE_NUMBER" --body "Factory reproduce failed ([run]($RUN_URL)). $why Nothing was planned: re-run the job, or dispatch \`factory-plan.yml\` for this issue to plan it unconfirmed."
 

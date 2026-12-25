@@ -734,7 +734,7 @@ class NewBranch(unittest.TestCase):
         self.assert_unmoved()
         r = self.run_script("create", self.BRANCH)
         self.assertEqual(r.returncode, 1)
-        self.assertIn(f"::error::{self.BRANCH} already exists", r.stdout)
+        self.assertIn(f"::error::{self.BRANCH} already exists", r.stderr)
         self.assertEqual(self.remote_branch(), theirs)
 
     def test_a_replay_keeps_both_changelog_entries_whole_the_runs_above(self):

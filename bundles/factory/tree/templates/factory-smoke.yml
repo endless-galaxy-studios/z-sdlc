@@ -1168,6 +1168,7 @@ jobs:
             --max-turns 4
 
       - name: Assert the session was kept
+        id: kept
         if: always()
         shell: bash
         env:
@@ -1183,7 +1184,19 @@ jobs:
           grep -qx 'saved=yes' <<< "$out" || { echo "::error::no session file was kept"; exit 1; }
           grep -q '^why=stopped at the 2-minute limit' <<< "$out" || { echo "::error::the reason doesn't name the time limit"; exit 1; }
           grep -rqF 'sleep 300' "$RUNNER_TEMP/session-log" || { echo "::error::the kept session lacks the agent's Bash call"; exit 1; }
+          # As a stage uploads it: a hidden folder in its path would leave it out of the artifact.
+          [ -z "$(find "$RUNNER_TEMP/session-log" -mindepth 1 -name '.*' -print -quit)" ] || { echo "::error::the kept session is in a hidden folder, which upload-artifact leaves out"; exit 1; }
+          echo "kept=yes" >> "$GITHUB_OUTPUT"
           echo "| Session kept after a killed step | $(find "$RUNNER_TEMP/session-log" -name '*.jsonl' | wc -l) file(s); $(sed -n 's/^why=//p' <<< "$out") |" >> "$GITHUB_STEP_SUMMARY"
+
+      # The upload every stage makes of it (session_log.sh): nothing found fails the test.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.kept.outputs.kept == 'yes'
+        with:
+          name: smoke-session-log
+          path: ${{ runner.temp }}/session-log
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Remove the agent's repository
         if: always()

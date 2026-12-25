@@ -517,8 +517,13 @@ case "$cmd" in
     leftovers=$(/usr/local/bin/python3 -I "$here/leftovers.py" "$CHECKS/excludes" "$RUNNER_TEMP/leftovers" ${left[@]+"${left[@]}"}) \
       || { echo "::error::what the agent left uncommitted couldn't be read"; exit 1; }
     untracked=$(jq '.untracked | length' <<< "$leftovers")
+    # A question stop's uncommitted changes to tracked files go in the post too: nothing publishes or keeps them.
+    edits='[]'
+    if [ "$status" = needs-input ]; then edits=$(jq -c '.tracked[:50]' <<< "$leftovers"); fi
+    if [ "$untracked" -gt 0 ] || [ "$edits" != '[]' ]; then
+      echo "leftovers=$(jq -c --argjson edits "$edits" '{n: (.untracked | length), paths: .untracked[:50], kept} + (if $edits == [] then {} else {edits: $edits} end)' <<< "$leftovers")" >> "$GITHUB_OUTPUT"
+    fi
     if [ "$untracked" -gt 0 ]; then
-      echo "leftovers=$(jq -c '{n: (.untracked | length), paths: .untracked[:50], kept}' <<< "$leftovers")" >> "$GITHUB_OUTPUT"
       echo "::warning::the agent left $untracked untracked file(s) it never committed; they're not published, and the run's leftovers artifact keeps $(jq .kept <<< "$leftovers") of them:"
       jq -r '.untracked[:20][] | "  \(.)"' <<< "$leftovers"
     fi

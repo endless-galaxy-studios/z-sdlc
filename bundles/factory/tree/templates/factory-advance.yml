@@ -69,6 +69,9 @@ jobs:
           if [ "$ROUTE" = impl ]; then
             # Only the checklist goes, as merged: the whole body could be larger than a dispatch's inputs hold.
             checklist=$(python3 -I .github/factory/follow_ups.py excerpt <<< "$BODY")
+            # A dispatch's inputs hold 65,535 characters in all: a longer list goes as the word that says so, and
+            # factory-merged tells CD, so it never stops the merge being handed on.
+            if [ "${#checklist}" -gt 60000 ]; then checklist=too-long; fi
             if [ -n "$checklist" ]; then
               inputs+=(-f checklist_b64="$checklist")
             fi

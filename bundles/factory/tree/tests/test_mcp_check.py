@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -870,7 +871,7 @@ class PlanningPlacement(unittest.TestCase):
         if workflow == "factory-revise-doc.yml":
             notice, rest = "", run[run.index("\n", reason_at) + 1:run.index("\n", body)]
         with tempfile.TemporaryDirectory() as d:
-            stub = ("python3() { case \"$2\" in *knowledge_record.py) return 0 ;; esac; "
+            stub = ("python3() { case \"$2\" in *knowledge_record.py) return 0 ;; *reply_state.py) echo LEDGER; return 0 ;; esac; "
                     + ("return 1" if fail else 'command python3 "$@"') + "; }")
             script = f"{stub}\nreason=why RUN_URL=u PR=1\ncd {FACTORY.parents[1]}\n{notice}\n{rest.replace('> comment.md', '> ' + d + '/comment.md')}"
             out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=d, env={**os.environ, "MCP_SOFT": soft})
@@ -880,10 +881,12 @@ class PlanningPlacement(unittest.TestCase):
     def test_the_no_change_comment_in_each_shape(self):
         for workflow in ("factory-revise.yml", "factory-revise-doc.yml"):
             plain = self.run_no_change_tail(workflow, "")
-            self.assertEqual(plain, "**The revision made no change.** why <sub>factory revise · [run](u)</sub>", workflow)
+            kept = "**Your requests are kept** for the next revision of this PR: say to go on, and it starts."
+            self.assertEqual(plain, f"LEDGER\n**The revision made no change.** why\n\n{kept} <sub>factory revise · [run](u)</sub>",
+                             workflow)
             body = self.run_no_change_tail(workflow, "sentry:not-connected")
-            before, notice, after = body.split("\n\n")
-            self.assertEqual(before, "**The revision made no change.** why", workflow)
+            before, keeps, notice, after = body.split("\n\n")
+            self.assertEqual((before, keeps), ("LEDGER\n**The revision made no change.** why", kept), workflow)
             self.assertTrue(notice.startswith("**Optional services missing from this run:**"), workflow)
             self.assertEqual(after.strip(), "<sub>factory revise · [run](u)</sub>", workflow)
             failed = self.run_no_change_tail(workflow, "sentry:not-connected", fail=True)
@@ -1050,7 +1053,7 @@ class FailureComments(unittest.TestCase):
         rendered = render.render_all(FACTORY, FACTORY / "templates")
         self.flows = {n: yaml.safe_load(rendered[n]) for n in rendered}
 
-    def comment(self, workflow, env):
+    def comment(self, workflow, env, result=None):
         step = next(s for s in self.flows[workflow]["jobs"]["report-failure"]["steps"] if s.get("name", "").startswith("Comment on the"))
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
@@ -1060,11 +1063,51 @@ class FailureComments(unittest.TestCase):
             (stub / "gh").chmod(0o755)
             base = {"PREPARED": "success", "PACKAGED": "skipped", "RAN": "skipped", "MCPCHECK": "skipped", "MCP": "", "LOST": "",
                     "LOST_LOG": "", "RESUMABLE": "", "APP_TOKEN": "", "PUBLISH": "skipped", "STOP": "skipped", "RUN_URL": "https://run",
-                    "ISSUE_NUMBER": "1", "PR": "1", "GH_REPO": "o/r", "GH_TOKEN": "x", "GH_LOG": str(d / "log")}
+                    "ISSUE_NUMBER": "1", "PR": "1", "GH_REPO": "o/r", "GH_TOKEN": "x", "GH_LOG": str(d / "log"),
+                    "RUNNER_TEMP": str(d), "GITHUB_RUN_ID": "9"}
+            if result is not None:
+                (d / "result").mkdir()
+                (d / "result" / "result.json").write_text(json.dumps(result))
             out = subprocess.run(["bash", "-c", step["run"]], capture_output=True, text=True,
                                  env={**os.environ, **base, **env, "PATH": f"{stub}:{os.environ['PATH']}"})
             log = (d / "log").read_text() if (d / "log").exists() else ""
             return out, log
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_a_blocked_triage_says_what_blocked_it(self):
+        env = {"START": "success", "TRIAGE": "success", "APPLY": "failure", "WITHHELD": ""}
+        blocked = {"comment": "**Triage blocked:** the context file\nis missing; ask @cd about #12 <!-- x -->"}
+        _, log = self.comment("factory-triage.yml", env, blocked)
+        self.assertIn("Triage was blocked: the context file is missing; ask @\u200bcd about #\u200b12 &lt;!-- x -->", log)
+        for other in (None, {"comment": "Looks ready."}, {"comment": "**Triage blocked:** ghp_" + "A" * 36}):
+            _, log = self.comment("factory-triage.yml", env, other)
+            self.assertIn("The triage result could not be applied", log)
+            self.assertNotIn("ghp_", log)
+
+    def test_a_revision_that_was_pushed_is_never_called_failed(self):
+        for workflow in ("factory-revise.yml", "factory-revise-doc.yml"):
+            _, log = self.comment(workflow, {"GATE": "success", "RAN": "success", "PACKAGED": "success", "CHECKED": "success",
+                                             "PUSHED": "success", "BASE": "a" * 40, "MERGED": ""})
+            self.assertIn("the revision is pushed to this PR, but a step after that failed", log, workflow)
+            self.assertNotIn("doesn't count", log, workflow)
+
+    def test_a_clean_merge_is_never_called_conflicted(self):
+        for workflow in ("factory-revise.yml", "factory-revise-doc.yml"):
+            _, log = self.comment(workflow, {"GATE": "success", "RESOLVE": "true", "CLEAN": "yes", "PUSHED": "", "BASE": "a" * 40,
+                                             "MERGED": "b" * 40})
+            self.assertIn("merges cleanly into this PR now", log, workflow)
+            self.assertNotIn("still conflicted", log, workflow)
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_a_resumable_plan_says_what_was_saved(self):
+        env = {"CLAIM": "success", "PLAN": "failure", "MCPCHECK": "success", "LOST": "stopped at the limit", "RESUMABLE": "yes",
+               "APP_TOKEN": "app"}
+        for saved, words in (("yes", "Its session and its work so far are saved."),
+                             ("", "Its session is saved, but the files it had written could not be")):
+            _, log = self.comment("factory-plan.yml", {**env, "WORK_SAVED": saved})
+            self.assertIn(words, log)
+        outputs = self.flows["factory-plan.yml"]["jobs"]["plan"]["outputs"]
+        self.assertIn("steps.lost-session.outcome == 'success'", outputs["resumable"])
 
     def test_a_run_stopped_before_the_agent_says_so(self):
         # What the pre-agent fail-fast produces: prepared, then the MCP config step failed, so no agent and no check ran.

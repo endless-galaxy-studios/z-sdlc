@@ -92,6 +92,20 @@ class Clauses(unittest.TestCase):
                          [("accepted", [1, 3, 4], ""), ("rejected", [5], "noise")])
         self.assertEqual(ih.clauses("**accept 2**; thanks"), [("accepted", [2], "")])
 
+    def test_several_decisions_in_one_sentence_are_each_read(self):
+        # "accept 1, reject 2" kept the first and took the second for its reason, so CD's rejection was lost.
+        both = [("accepted", [1], ""), ("rejected", [2], "")]
+        for text in ("accept 1, reject 2", "accept 1 and reject 2", "accept 1 reject 2", "Accept 1. Reject 2.",
+                     "**accept 1**, **reject 2**", "accept 1, but reject 2"):
+            with self.subTest(text):
+                self.assertEqual(ih.clauses(text), both)
+                self.assertEqual(ih.unclaused(text), "")
+        self.assertEqual(ih.clauses("accept 1 3 reject 2: noise, and defer 4"),
+                         [("accepted", [1, 3], ""), ("rejected", [2], "noise"), ("deferred", [4], "")])
+        # A reason that names a number stays a reason.
+        self.assertEqual(ih.clauses("reject 2: we accept 3 of these a week"),
+                         [("rejected", [2], "we accept 3 of these a week")])
+
     def test_prose_is_not_a_decision(self):
         self.assertEqual(ih.clauses("I accept that 1 is odd"), [])
         self.assertEqual(ih.clauses("Looks good, will read later."), [])

@@ -397,7 +397,11 @@ async function main() {
   try {
     // The client asks for everything ("*", which the front end forces anyway), so only the sandbox stands
     // between the browser and the outside world, which the run must not reach.
-    browser = await pw.chromium.connect(endpoint, { exposeNetwork: "*", timeout: 120000 });
+    // And it sends what Playwright Test always sends: the folders its own recordings go to, under the project, which
+    // don't exist on the browser host. A front end that passes them on gives back an empty video and no trace.
+    const artifactsDir = path.join(path.resolve(projectDir), "test-results", ".playwright-artifacts-0");
+    browser = await pw.chromium.connect(endpoint, { exposeNetwork: "*", timeout: 120000,
+      headers: { "x-playwright-launch-options": JSON.stringify({ artifactsDir, tracesDir: path.join(artifactsDir, "traces") }) } });
     out("connect", "ok", `Chromium ${browser.version()}`);
   } catch (e) {
     server.close();

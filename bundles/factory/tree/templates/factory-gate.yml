@@ -802,8 +802,21 @@ jobs:
           GH_TOKEN="$APP_TOKEN" gh api -X PATCH "repos/$GH_REPO/issues/comments/$tracker" -F body=@tracker.md > /dev/null
           [ "$continue_" = yes ] || exit 0
           GH_TOKEN="$APP_TOKEN" gh issue edit "$issue" --remove-label factory:gate > /dev/null 2>&1 || true
-          gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue" -f plan="$plan" -f continue_pr="$PR" \
-            -f continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          if ! gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$issue" -f plan="$plan" -f continue_pr="$PR" \
+                 -f continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"; then
+            # Nothing started, and the tracker is cleared: a re-run would find nothing to continue. The tracker goes back to
+            # the stop, so a re-run of this job starts the next segment, once.
+            if jq -r --argjson id "$tracker" 'select(.id == $id) | .body' comments.ndjson > tracker-before.md \
+               && GH_TOKEN="$APP_TOKEN" gh api -X PATCH "repos/$GH_REPO/issues/comments/$tracker" -F body=@tracker-before.md > /dev/null; then
+              next="Re-run this run's failed jobs, and execution goes on from there"
+            else
+              next="To go on, run \`gh workflow run factory-implement.yml -f issue_number=$issue -f plan=$plan -f continue_pr=$PR\`"
+            fi
+            echo "::error::gate $GATE is done, but execution couldn't be started. $next"
+            GH_TOKEN="$APP_TOKEN" gh api "repos/$GH_REPO/issues/$PR/comments" \
+              -f body="**Gate $GATE is done, but the factory couldn't start what comes after it.** $next. <sub>factory gate · [run]($RUN_URL)</sub>" > /dev/null || true
+            exit 1
+          fi
           [ -z "$unreported" ] || exit 0
           told=$(python3 -I .github/factory/approval_text.py gate-done --request request.json --plan-meta plan.json 2> /dev/null) \
             || told="Gate $GATE done on #$PR: execution continues."

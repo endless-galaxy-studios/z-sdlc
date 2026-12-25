@@ -110,6 +110,10 @@ class Verdict(unittest.TestCase):
         self.assertEqual(ci.verdict({"a": "pass", "b": "missing"}), "waiting")
         self.assertEqual(ci.verdict({"a": "skipped"}), "waiting")
         self.assertEqual(ci.verdict({"a": "missing"}, trigger="dispatch"), "pending")
+        # An hour on, nothing running means it never started: the sweep's look says so, with no required check either.
+        self.assertEqual(ci.verdict({"a": "missing"}, trigger="late"), "waiting")
+        self.assertEqual(ci.verdict({}, trigger="late"), "waiting")
+        self.assertEqual(ci.verdict({"a": "missing"}, running=True, trigger="late"), "pending")
 
 
 class Route(unittest.TestCase):
@@ -179,6 +183,8 @@ class Report(unittest.TestCase):
         self.assertNotIn("draft", ready)
         self.assertIn("It waits for you to decide", ready)
         self.assertNotIn("draft", ci.stopped_comment({"status": "escalated", "reason": "r"}, HEAD, 7, "https://run"))
+        many = [{"severity": "major", "location": "a", "summary": f"s{i}"} for i in range(13)]
+        self.assertIn("- And 3 more, in the result", ci.stopped_comment({"status": "escalated", "findings": many}, HEAD, 7, "u"))
 
     def test_the_excerpt_ends_at_the_failed_step_not_the_post_steps(self):
         log = "\n".join([
@@ -345,6 +351,42 @@ class Look(unittest.TestCase):
         self.assertIsNone(self.look(FakeGitHub(running=True))["action"])
         # A writer's dispatch names its PR.
         self.assertEqual(self.look(FakeGitHub(), trigger="dispatch", branch="", pr="5")["action"], "ready")
+
+
+class Undone(unittest.TestCase):
+    """A CI fix that was held or failed leaves no "fixing it" behind: CI red on that head again is acted on again."""
+
+    def marks(self, *actions):
+        return [{**ci_mark(HEAD, a), "id": i, "created_at": f"2026-12-16T10:0{i}:00Z"} for i, a in enumerate(actions)]
+
+    def test_only_a_fix_that_never_happened_is_undone(self):
+        for actions, done, fixes in ((("revise",), {"revise"}, 1), (("revise", "held"), set(), 0),
+                                     (("revise", "failed"), set(), 1), (("rerun", "revise", "failed"), {"rerun"}, 1),
+                                     (("revise", "failed", "revise"), {"revise"}, 2),
+                                     (("revise", "escalate"), {"revise", "escalate"}, 1)):
+            with self.subTest(actions):
+                comments = self.marks(*actions)
+                self.assertEqual(ci.acted(ci.marks(comments, APP, HEAD)), done)
+                self.assertEqual(ci.ci_fixes(comments, APP), fixes)
+        # The limit still ends it: failed fixes count.
+        self.assertEqual(ci.decide("red", True, True, set(), 2, 2)[0], "escalate")
+        self.assertEqual(ci.decide("red", True, True, set(), 1, 2)[0], "revise")
+
+    def test_the_retry_is_dispatched_not_only_decided(self):
+        # post() read the raw markers and refused what look() had decided.
+        decision = {"action": "revise", "pr": 5, "issue": 7, "head": HEAD, "run": 77}
+        for actions, starts in ((("revise", "failed"), True), (("revise", "held"), True), (("revise",), False)):
+            with self.subTest(actions), mock.patch.object(ci, "gh") as fake_gh, mock.patch.object(ci.subprocess, "run") as fake_run:
+                # Not halted (halt.py exits 1), then the comment posts.
+                fake_run.side_effect = [subprocess.CompletedProcess([], code, "", "") for code in (1, 0)]
+                ci.post(FakeGitHub(pr_comments=self.marks(*actions)), decision, APP, "https://run", "main")
+                self.assertEqual(any(c.args[0][:3] == ["workflow", "run", "factory-revise.yml"] for c in fake_gh.call_args_list), starts)
+
+    def test_the_run_that_didnt_fix_it_says_so_with_its_marker(self):
+        gate = (FACTORY / "revise_gate.sh").read_text()
+        self.assertIn('factory-ci: {\\"v\\":1,\\"head\\":\\"$sha\\",\\"action\\":\\"held\\",\\"run\\":$GITHUB_RUN_ID} -->', gate)
+        failure = (FACTORY / "templates" / "factory-revise.yml").read_text()
+        self.assertIn('factory-ci: {"v":1,"head":"%s","action":"failed","run":%s} -->', failure)
 
 
 class Post(unittest.TestCase):

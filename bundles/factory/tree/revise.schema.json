@@ -43,12 +43,13 @@
     "responses": {
       "type": "array",
       "maxItems": 15,
-      "description": "One per request in the review, in order",
+      "description": "Every request in the review answered, in order; an answer may cover several",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "request",
+          "covers",
           "action",
           "note"
         ],
@@ -57,6 +58,17 @@
             "type": "string",
             "maxLength": 200,
             "description": "The request, briefly, in the words of the reviewer"
+          },
+          "covers": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 15,
+            "description": "The requests this answers, each as <kind>:<id> from the context's requests (comment:123). One no answer names is kept for the next revision and CD is told",
+            "items": {
+              "type": "string",
+              "maxLength": 40,
+              "pattern": "^(comment|review|inline):[0-9]+$"
+            }
           },
           "action": {
             "type": "string",
@@ -142,7 +154,8 @@
             "maxLength": 400
           }
         }
-      }
+      },
+      "maxItems": 30
     },
     "follow_ups": {
       "type": "array",
@@ -182,8 +195,10 @@
         "agents": {
           "type": "array",
           "items": {
-            "type": "string"
-          }
+            "type": "string",
+            "maxLength": 80
+          },
+          "maxItems": 60
         }
       }
     },

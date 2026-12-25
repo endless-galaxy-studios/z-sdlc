@@ -37,6 +37,36 @@ Each entry contains:
 
 ---
 
+## 2026-12-25: finished work, answers and replies the factory lost without saying so
+
+**Origin:** a project's audit of its installed factory, after a finished reproduction was lost. CD: "id rather just fix all, trial wha we can and do a big release".
+
+**What happened:** GitHub drops a whole job output when its log masking would change any part of it, and leaves the job green. A reproduction's spec held an emulator's public constant, so its result vanished. The audit then looked for every other place where work, a decision or a reply is lost or misstated and the run doesn't say so. It found four that had already happened, five likely ones and about 30 rare ones.
+
+**Already happening:**
+
+1. **An agent's result travels as an artifact** (`<stage>-result`, 30 days), never as a job output, and so does the evidence manifest. `test_result_handoff.py` holds the rule for all eight agent jobs and the nine that read them.
+2. **Browser videos and traces came back empty.** The browser host's front end passed on the folders Playwright Test sends with its launch options, which exist only in the job container. The front end drops them now (D6 rule 3, CD's decision of 2026-12-21 narrowed for paths alone), and smoke's probe sends them, so it fails when a front end doesn't.
+3. **Follow-ups CD unticked were ticked again** when an execution carried on (`follow_ups.py keep`).
+4. **"Not reproduced" said the steps behaved when nothing had run.** `with-browser` keeps a line for each command, and the comment says when a run never tried the bug, or says it reproduced one without a browser.
+5. **An App session couldn't push to a repository with Git LFS** (`session_identity.py`).
+
+**Requests and decisions kept:** a revision that failed, or whose answers leave a request out (`covers`, new in both revise schemas), keeps those requests for the next one, in its own receipt. A review with only inline comments counts from when it was submitted. "accept 1, reject 2" reads as both. A claim whose job queued for a day is released.
+
+**Said, where it was silent:** what a stop with no PR leaves CD to do, uncommitted edits and leftovers after a question, a start that failed after its notice, a plan PR whose plan can't be told, a carry-on that couldn't be checked, a draft CI never looked at, a triage that was blocked and why, signals and findings left out by a cap, a comment cut to fit, a follow-ups list too long to file.
+
+**Never said, or done, wrongly:** every production gate done while one is left; a pushed revision called failed; a clean merge called conflicted; saved work that wasn't; an open PR's branch deleted by a re-run; a gate's next segment lost when its start failed; a new plan that takes up an old session; a held issue released without the reproduction triage asked for; a CI fix that never ran still "fixing it".
+
+**Skills:** `sdlc-revise` names in `covers` what each answer answers, and a review that asks for nothing is `done` with that answer, never `failed`.
+
+**Before a project takes this release:** its browser host's front end needs the paths fix first, or the new smoke probe fails there.
+
+**Reviewed** by Codex, which read the whole change: eight major findings and seven minor ones, all fixed but one. A result in a script that needs several bytes a character could still pass what an environment variable holds; the step that keeps it then fails, and says so.
+
+**Run live** in the incubator: @@LIVE-LOST@@
+
+---
+
 ## 2026-12-25: check 6 lets a line through that's already public
 
 **Origin:** archiving July to September's entries. CD, asked whether check 6 may ignore text that's already public here: "yes".

@@ -33,6 +33,19 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # The one list of property labels: not states, so every state change keeps them.
 PROPERTIES=(factory:advisor factory:follow-up factory:go factory:needs-repro factory:pause factory:stop factory:working)
+# Triage's advisor decision, into the label change under way (add, old): fable adds factory:advisor, none takes it off,
+# and no decision leaves it.
+follow_advisor() {
+  case "$1" in
+    "") ;;
+    fable) add="${add:+$add,}factory:advisor" ;;
+    none)
+      # On its own line, so labels that can't be read fail the change, never leave the label on unsaid.
+      has=$(gh issue view "$ISSUE_NUMBER" --json labels -q '[.labels[].name] | index("factory:advisor") != null')
+      if [ "$has" = true ]; then old="${old:+$old,}factory:advisor"; fi ;;
+    *) echo "::error::unknown advisor $1"; exit 1 ;;
+  esac
+}
 cmd=${1:-}
 if [ $# -gt 0 ]; then shift; fi
 
@@ -56,25 +69,22 @@ case "$cmd" in
     old=$(gh issue view "$ISSUE_NUMBER" --json labels \
           -q "[.labels[].name | select(startswith(\"factory:\") and . != \"$new\" and (IN(${kept%,}) | not))] | join(\",\")")
     add=$new
-    case "$advisor" in
-      "") ;;
-      fable) add="${add:+$add,}factory:advisor" ;;
-      none)
-        if [ "$(gh issue view "$ISSUE_NUMBER" --json labels -q '[.labels[].name] | index("factory:advisor") != null')" = true ]; then
-          old="${old:+$old,}factory:advisor"
-        fi ;;
-      *) echo "::error::unknown advisor $advisor"; exit 1 ;;
-    esac
+    follow_advisor "$advisor"
     if [ -n "$add$old" ]; then
       gh issue edit "$ISSUE_NUMBER" ${add:+--add-label "$add"} ${old:+--remove-label "$old"}
     fi
     ;;
 
   pr-labels)
-    # The states that aren't the open code PR's: a start's in-flight label, and a wait it moved past.
+    # The states that aren't the open code PR's: a start's in-flight label, and a wait it moved past. With triage's
+    # advisor decision, factory:advisor follows it, as under labels.
     old=$(gh issue view "$ISSUE_NUMBER" --json labels -q '[.labels[].name | select(startswith("factory:")
           and IN("factory:triage", "factory:ready-for-dispatch", "factory:ready-to-plan", "factory:wait"))] | join(",")')
-    if [ -n "$old" ]; then gh issue edit "$ISSUE_NUMBER" --remove-label "$old"; fi
+    add=""
+    follow_advisor "${1:-}"
+    if [ -n "$add$old" ]; then
+      gh issue edit "$ISSUE_NUMBER" ${add:+--add-label "$add"} ${old:+--remove-label "$old"}
+    fi
     ;;
 
   properties)

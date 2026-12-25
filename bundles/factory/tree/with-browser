@@ -148,4 +148,9 @@ else
   rm -rf "$kept" 2> /dev/null || echo "with-browser: couldn't drop .factory/proof-evidence/: don't --ship-proof after this run" >&2
 fi
 if [ -n "$allow" ]; then export NODE_USE_ENV_PROXY=1; fi
+# Each command run in the browser leaves a line, so a reproduce run's comment can say when none was (reproduce_report.py).
+# `true` only asks whether the host answers.
+if [ "$1" != true ]; then
+  { mkdir -p "$root/.factory" && echo run >> "$root/.factory/browser-runs"; } 2> /dev/null || true
+fi
 exec "$@"

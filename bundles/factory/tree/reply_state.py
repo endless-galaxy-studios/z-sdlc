@@ -25,8 +25,9 @@ Usage: python3 -I reply_state.py read <issue number | pr-<n>> [--finished-run <i
   started (else that start), so a reply CD posted while it worked waits though its own report came after;
   --cutoff-to writes the cutoff used, which the hold writes to the ledger (reply_act.py owe --from). The run is read
   only then, never with a ledger.
-       python3 -I reply_state.py ledger-line <kind:id>[,<kind:id>...] <cutoff> <run> [<claim>]
-  A revision comment's factory-replies marker, for its second line: the requests it answered, consumed.
+       python3 -I reply_state.py ledger-line <kind:id>[,<kind:id>...] <cutoff> <run> [<claim>] [--left <kind:id>,...] [--stopped]
+  A revision comment's factory-replies marker, for its second line: the requests it answered, consumed, and with --left
+  those of them it didn't, kept for the next revision of the PR. With --stopped, a revision that failed keeps them all.
        python3 -I reply_state.py claimed <issue number> [<claim>]
   CD's answers as a stage reads them, wherever CD posted them (the issue or one of its PRs), each reply as the handler
   shows it: the claim's replies when the reply handler restarted the stage (claimed), the replies of the continue that
@@ -192,6 +193,7 @@ def ledger(app_comments):
     """The handled replies, from the App's comments (oldest first): consumed and deferred IDs, as (kind, id) sets,
     and the history cutoff, the earliest any marker carries (None when there's no marker yet)."""
     claims, released, deferred, cutoff, listed, settled, redirected = {}, set(), set(), None, [], {}, set()
+    unanswered = {}
     for c in app_comments:
         for data in marker_payloads(c, "replies"):
             if data.get("v") != 1:
@@ -208,7 +210,10 @@ def ledger(app_comments):
             if isinstance(data.get("release"), int):
                 released.add(data["release"])
             if "replies" in data:
-                claims[c["id"]] = {(kind, i) for kind, ids in id_lists(data["replies"]).items() for i in ids}
+                # A revision's receipt can hold some it left unanswered (ledger_line's left): claimed too, and kept below.
+                unanswered[c["id"]] = {(kind, i) for kind, ids in id_lists(data.get("left") or {}).items() for i in ids}
+                claims[c["id"]] = {(kind, i) for kind, ids in id_lists(data["replies"]).items() for i in ids} \
+                    | unanswered[c["id"]]
                 d = data.get("dispatches")
                 listed.append({"id": c["id"], "created_at": c.get("created_at"), "on": c.get("on"),
                                "action": data.get("action") if isinstance(data.get("action"), str) else None,
@@ -258,6 +263,8 @@ def ledger(app_comments):
             kept[c["on"]] = kept.get(c["on"], set()) | claims[c["id"]]
         elif c["action"] == "revise":
             kept = {pr: ids - claims[c["id"]] for pr, ids in kept.items()}
+            if unanswered[c["id"]] and isinstance(c["on"], int):
+                kept[c["on"]] = kept.get(c["on"], set()) | unanswered[c["id"]]
     # What continues claimed (a stage's answers, a go-on): never a change request for a revision that reads a PR's
     # unconsumed replies (requests()).
     continued = set().union(*(claims[c["id"]] for c in listed if c["action"] == "continue" and c["id"] not in released))
@@ -605,10 +612,12 @@ class GitHub:
             "--jq", f".[] | {{id, created_at, body, {USER}}}")]
 
     def reviews(self, n):
+        """Every submitted review, one with no summary too: it says when its inline comments were posted (as_submitted),
+        and is no reply itself (with_words)."""
         return [{**r, "on": n, "kind": "review"} for r in gh_lines(
             "api", "--paginate", f"repos/{self.repo}/pulls/{n}/reviews?per_page=100",
-            "--jq", f".[] | select((.body // \"\") != \"\" and .state != \"DISMISSED\" and .state != \"PENDING\") "
-                    f"| {{id, state, created_at: .submitted_at, body, {USER}}}")]
+            "--jq", f".[] | select(.state != \"DISMISSED\" and .state != \"PENDING\") "
+                    f"| {{id, state, created_at: .submitted_at, body: (.body // \"\"), {USER}}}")]
 
     def inline(self, n):
         return [{**r, "on": n, "kind": "inline"} for r in gh_lines(
@@ -671,6 +680,11 @@ class CachedGitHub(GitHub):
         return sorted(out, key=lambda p: p["number"])
 
 
+def with_words(reviews):
+    """The reviews that say something themselves: one with no summary is its inline comments alone."""
+    return [r for r in reviews if (r.get("body") or "").strip()]
+
+
 def as_submitted(reviews, inline):
     """A PR's inline comments, each said when its review was submitted, however long before it was drafted: it counts
     from then, so a cutoff between the two never makes it history."""
@@ -726,7 +740,7 @@ def gather(gh, key, app_id, sources="all", open_pr=False):
         comments += issue_comments if t == item["issue"] else gh.comments(t)
         if t != item["issue"]:
             got = gh.reviews(t)
-            reviews += got
+            reviews += with_words(got)
             inline += as_submitted(got, gh.inline(t))
     app_comments = sorted((c for c in comments if is_app(c["user"], app_id)), key=lambda c: (c["created_at"], c["id"]))
     replies = [{**c, "kind": "comment"} for c in comments if not is_app(c["user"], app_id)] + reviews + inline
@@ -1012,23 +1026,29 @@ def claimed(gh, issue, app_id, claim=None):
     return out
 
 
-def ledger_line(words, cutoff, run, claim=None, action="revise"):
+def ledger_line(words, cutoff, run, claim=None, action="revise", left=""):
     """A revision's factory-replies marker: the requests its context held, by ID, so they're consumed (R4), with
     the cutoff the gate settled and the run. words are kind:id. action stopped: a revision that stopped in its
-    resolution, which keeps them for the next revision of the PR (ledger's kept), never answered."""
+    resolution, which keeps them for the next revision of the PR (ledger's kept), never answered. left: those of a
+    revise's words that none of its answers covers, kept the same way in the same receipt."""
     if action not in ("revise", "stopped"):
         raise ValueError(f"not a revision's action: {action!r}")
-    ids = {}
+    ids, kept = {}, {}
+    unanswered = set(left.split(",")) - {""}
+    if not unanswered <= set(words.split(",")):
+        raise ValueError(f"not among the requests: {left!r}")
     for w in words.split(","):
         kind, _, n = w.partition(":")
         if kind not in KINDS or not n.isdigit() or int(n) < 1:
             raise ValueError(f"not a reply: {w!r}")
-        ids.setdefault(kind, []).append(int(n))
+        (kept if w in unanswered else ids).setdefault(kind, []).append(int(n))
     if not re.fullmatch(TIME, cutoff or "") or not cutoff:
         raise ValueError(f"not a cutoff: {cutoff!r}")
     # done: the revision ran and this is its receipt, which no later run cites; the sweep never releases it.
     payload = {"v": 1, "from": cutoff, "action": action, "replies": {k: sorted(v) for k, v in ids.items()},
                "run": int(run), "done": True}
+    if kept:
+        payload["left"] = {k: sorted(v) for k, v in kept.items()}
     if claim:
         payload["claim"] = int(claim)
     return markers.marker("replies", payload)
@@ -1046,10 +1066,13 @@ def usage():
 def main(argv):
     repo = os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
     if argv[:1] == ["ledger-line"]:
+        action = "stopped" if argv[-1] == "--stopped" else "revise"
+        argv = argv[:-1] if action == "stopped" else argv
+        argv, left = (argv[:-2], argv[-1]) if argv[-2] == "--left" else (argv, "")
         if len(argv) not in (4, 5) or not argv[3].isdigit() or (len(argv) == 5 and not argv[4].isdigit()):
             return usage()
         try:
-            print(ledger_line(argv[1], argv[2], argv[3], argv[4] if len(argv) == 5 else None))
+            print(ledger_line(argv[1], argv[2], argv[3], argv[4] if len(argv) == 5 else None, action, left))
             return 0
         except ValueError as e:
             print(f"::error::reply_state.py ledger-line: {e}", file=sys.stderr)

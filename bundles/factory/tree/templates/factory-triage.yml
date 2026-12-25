@@ -225,7 +225,6 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     outputs:
-      result: ${{ steps.claude.outputs.structured_output }}
       # Whether the issue context and the open PRs were read, for the failure comment.
       prepared: ${{ steps.context.outcome }}
     env:
@@ -357,6 +356,29 @@ jobs:
           path: ${{ runner.temp }}/metrics/metrics.json
           retention-days: 35
 
+      # The result goes to the next job as a file, never as a job output: GitHub drops a whole output, saying so only in
+      # the log, when its log masking would change any part of it (`Bearer owner` in a spec was enough). Kept when a
+      # later check here refuses the work, too. Empty when no agent ran or it returned nothing.
+      - name: Keep the result for the next job
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          install -d "$RUNNER_TEMP/result"
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result/result.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: triage-result
+          path: ${{ runner.temp }}/result
+          # As long as GitHub allows a re-run, so the result is still there for one.
+          retention-days: 30
+          if-no-files-found: error
+          # A re-run of this job replaces the earlier attempt's.
+          overwrite: true
+
   apply:
     needs: triage
     # A status function: without one GitHub adds success(), which reads every job before this one.
@@ -382,9 +404,20 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: triage-result
+          path: ${{ runner.temp }}/result
+
+      - name: Read the agent's result
+        id: result
+        run: |
+          json=$(cat "$RUNNER_TEMP/result/result.json")
+          echo "json=$json" >> "$GITHUB_OUTPUT"
+
       - name: Validate the result
         env:
-          RESULT: ${{ needs.triage.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
         run: |
           set -euo pipefail
           printf '%s' "$RESULT" > result.json
@@ -425,7 +458,7 @@ jobs:
           # The open PRs, which the App's issues-only token can't read.
           READ_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.triage.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
         run: |
           set -euo pipefail
           printf '%s' "$RESULT" > result.json
@@ -519,9 +552,19 @@ jobs:
             } > comment.md
           fi
 
+          # Reproduce first (D6 rule 8): its label goes on before the comment says factory:go, or the state it reads. A held
+          # issue has only the label to say so, and factory:go would plan it without reproducing it. A project that hasn't
+          # re-run bootstrap.py --apply has no such label yet: for one that isn't held, warn, and still start the step.
+          if [ "$repro" = true ] && ! gh issue edit "$ISSUE_NUMBER" --add-label factory:needs-repro > /dev/null; then
+            if [ "$held" = true ]; then
+              echo "::error::couldn't add factory:needs-repro, which factory:go reads on this held issue (run bootstrap.py --apply to create it), then re-run"; exit 1
+            fi
+            echo "::warning::couldn't add factory:needs-repro (run bootstrap.py --apply to create it)"
+          fi
           # Comment first: a needs-input label must never exist without its stage marker. Once: a re-run of this job
           # after a failed label change finds the comment it posted (report.sh said); a re-run of the triage agent
           # that decides otherwise posts its own.
+          python3 -I .github/factory/implement_guard.py fit comment.md triage-result
           .github/factory/report.sh said "$ISSUE_NUMBER" comment.md || gh issue comment "$ISSUE_NUMBER" -F comment.md
           # Then labels in one call: add the new state, drop every other factory:* state label
           # (including review-capped/escalated: only CD starts triage). factory:advisor is a property,
@@ -530,16 +573,12 @@ jobs:
           if [ "$open_kind" = impl ]; then
             # The open code PR's state stays (factory:review-capped, factory:gate): only CD's start and what it moved
             # past go.
-            .github/factory/report.sh pr-labels
+            .github/factory/report.sh pr-labels "$advisor"
           else
             .github/factory/report.sh labels "$([ -n "$open_pr" ] || echo "factory:$state")" "$advisor"
           fi
-          # factory:needs-repro follows this run's decision, like factory:advisor. A project that hasn't re-run
-          # bootstrap.py --apply has no such label yet: warn, and still start the step.
-          if [ "$repro" = true ]; then
-            gh issue edit "$ISSUE_NUMBER" --add-label factory:needs-repro > /dev/null \
-              || echo "::warning::couldn't add factory:needs-repro (run bootstrap.py --apply to create it)"
-          else
+          # factory:needs-repro follows this run's decision, like factory:advisor: put on above, before the comment.
+          if [ "$repro" != true ]; then
             gh issue edit "$ISSUE_NUMBER" --remove-label factory:needs-repro > /dev/null 2>&1 || true
           fi
           echo "Triage #$ISSUE_NUMBER: factory:$state (tier $(jq -r '.tier' result.json), advisor $advisor)${open_pr:+; its $open_kind PR is open in #$open_pr, so no stage starts}" >> "$GITHUB_STEP_SUMMARY"
@@ -572,7 +611,7 @@ jobs:
           if gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE_NUMBER" -f continuation="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" "${extra[@]}"; then
             echo "Started $workflow for #$ISSUE_NUMBER" >> "$GITHUB_STEP_SUMMARY"
           else
-            GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE_NUMBER" --body "Factory triage could not start the next stage ([run]($RUN_URL)). Dispatch \`$workflow\` for this issue by hand."
+            GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE_NUMBER" --body "Factory triage could not start the next stage ([run]($RUN_URL)). Start it by hand: \`gh workflow run $workflow -f issue_number=$ISSUE_NUMBER${extra[1]:+ -f ${extra[1]}}\`."
             exit 1
           fi
 
@@ -594,6 +633,14 @@ jobs:
           client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           permission-issues: write
+
+      # What triage said when it couldn't triage, for the comment below: the skill's own reason, never lost to the log.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.triage.result == 'success'
+        continue-on-error: true
+        with:
+          name: triage-result
+          path: ${{ runner.temp }}/result
 
       - name: Comment on the issue
         env:
@@ -620,9 +667,15 @@ jobs:
           elif [ "$WITHHELD" = implement ]; then
             why="Triage decided the issue is ready for implementation, but whether its code PR is already open couldn't be read (the open PRs), so neither its decision nor implementation went ahead, and the issue's labels are as they were. Re-run the workflow."
           elif [ "$TRIAGE" = failure ]; then
-            why="The triage agent failed: it may have run out of plan usage, hit its time or turn limit, or returned no result."
+            why="The triage job failed: a step before the agent may have failed, the agent may have run out of plan usage, hit its time or turn limit or returned no result, or its result couldn't be uploaded. The run page says which."
           else
-            why="The triage result could not be applied: it broke the output rules, or a label or comment call failed."
+            why="The triage result could not be applied: it couldn't be read, it broke the output rules, or a label or comment call failed."
+            # Agent text: one line, with no marker, mention or #ref in it, and nothing credential-shaped.
+            blocked=$(jq -r '(.comment // "") | select(startswith("**Triage blocked:**")) | ltrimstr("**Triage blocked:**")
+                      | select(test("sk-ant-|gh[pousr]_[A-Za-z0-9_]{20}|github_pat_|ctx7sk|PRIVATE KEY") | not)
+                      | gsub("\\s+"; " ") | gsub("<"; "&lt;") | gsub("@(?=[A-Za-z0-9])"; "@\u200b") | gsub("#(?=[0-9])"; "#\u200b")
+                      | .[0:500]' "$RUNNER_TEMP/result/result.json" 2> /dev/null) || blocked=""
+            if [ -n "$blocked" ]; then why="Triage was blocked:$blocked"; fi
           fi
           gh issue comment "$ISSUE_NUMBER" --body "Factory triage failed ([run]($RUN_URL)). $why Check the labels, then use **Re-run all jobs** on the run page."
 

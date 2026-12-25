@@ -103,11 +103,16 @@ jobs:
             spec)
               notice="Spec approved (#$PR merged): planning started." ;;
             plan)
-              # The plan the PR added (the plan stage may only change docs/): lite or full tier.
-              plan=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate \
-                     --jq '.[] | select(.status == "added") | .filename
-                           | select(test("^docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\\.md$"))' | head -1)
-              [ -n "$plan" ] || { echo "::error::PR #$PR added no plan"; exit 1; }
+              # The plan the PR added, or, when it added none, the only one it changed (a plan CD had revised; the plan
+              # stage may only change docs/): lite or full tier. Among several changed, which one is approved isn't known.
+              gh api "repos/$GH_REPO/pulls/$PR/files" --paginate \
+                --jq '.[] | select(.status != "removed") | {added: (.status == "added"), name: .filename}
+                      | select(.name | test("^docs/current_work/(sdlc-lite|planning)/d[0-9]+[a-z]?_[a-z0-9_]+_plan\\.md$"))' > plans.ndjson
+              plan=$(jq -rs '(map(select(.added)) | first) // (if length == 1 then first else null end) | .name // ""' plans.ndjson)
+              if [ -z "$plan" ]; then
+                GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "**Nothing started:** #$PR merged, but the factory can't tell which plan it approves: it adds none, and doesn't change exactly one. If the plan is on \`$DEFAULT_BRANCH\`, start it with \`gh workflow run factory-implement.yml -f issue_number=$ISSUE -f plan=<the plan's path>\`. <sub>factory advance · [run]($RUN_URL)</sub>" > /dev/null || true
+                echo "::error::PR #$PR adds no plan and doesn't change exactly one"; exit 1
+              fi
               notice="Plan approved (#$PR merged): execution started." ;;
           esac
           if [ -n "$notice" ]; then
@@ -118,16 +123,30 @@ jobs:
               || GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" -F notice.md
             echo "$notice" >> "$GITHUB_STEP_SUMMARY"
           fi
+          start() {  # <workflow> [-f name=value]...: a start that fails is said, over the notice above that said it began
+            if gh workflow run "$1" --ref "$DEFAULT_BRANCH" "${@:2}"; then
+              # A re-run that starts it says so, over the earlier attempt's word that it didn't.
+              if [ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]; then
+                GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "**Started now:** \`$1\`, for #$PR's merge. <sub>factory advance · [run]($RUN_URL)</sub>" > /dev/null || true
+              fi
+              return 0
+            fi
+            GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "**It didn't start:** #$PR merged, but the factory couldn't start \`$1\`. Re-run the failed job of [this run]($RUN_URL), or run \`gh workflow run $1 ${*:2}\`. <sub>factory advance · [run]($RUN_URL)</sub>" > /dev/null || true
+            exit 1
+          }
           case $ROUTE in
             spec)
-              gh workflow run factory-plan.yml --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE" ;;
+              start factory-plan.yml -f issue_number="$ISSUE" ;;
             plan)
-              gh workflow run factory-implement.yml --ref "$DEFAULT_BRANCH" -f issue_number="$ISSUE" -f plan="$plan" ;;
+              start factory-implement.yml -f issue_number="$ISSUE" -f plan="$plan" ;;
             split)
-              gh workflow run factory-split.yml --ref "$DEFAULT_BRANCH" -f pr="$PR"
+              start factory-split.yml -f pr="$PR"
               echo "Filing the parts of #$ISSUE's split (PR #$PR)" >> "$GITHUB_STEP_SUMMARY" ;;
             impl)
-              if [ -n "$CHECKLIST_B64" ]; then
+              if [ "$CHECKLIST_B64" = too-long ]; then
+                # Larger than a dispatch's inputs hold (factory-advance.yml): said, never dropped, and the rest goes on.
+                GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "**No follow-ups filed:** the list in #$PR is too long for the factory to pass on. Open an issue for each one you want. <sub>factory advance · [run]($RUN_URL)</sub>" > /dev/null
+              elif [ -n "$CHECKLIST_B64" ]; then
                 gh workflow run factory-follow-ups.yml --ref "$DEFAULT_BRANCH" -f pr="$PR" -f checklist_b64="$CHECKLIST_B64"
               else
                 echo "No follow-up checklist in PR #$PR."

@@ -264,8 +264,6 @@ jobs:
         --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
         --security-opt systempaths=unconfined
     outputs:
-      # The agent's, or the package step's when it made it a stop before the gate.
-      result: ${{ steps.package.outputs.result || steps.claude.outputs.structured_output }}
       prepared: ${{ steps.prepare.outcome }}
       # A resolve: the default branch's commit the job merged in, whether it merged cleanly (nothing to resolve), and what
       # stopped it before the agent: a conflicted dependency file.
@@ -284,12 +282,12 @@ jobs:
       # What the external review found, or why one that was needed didn't run (external_review.py): the PR's words.
       external-review: ${{ steps.external.outputs.record }}
       leftovers: ${{ steps.package.outputs.leftovers }}
+      leftovers-upload: ${{ steps.leftovers-upload.outcome }}
       status: ${{ steps.package.outputs.status }}
       bundle: ${{ steps.package.outputs.bundle }}
       # A revision that merged first and stopped at the merge: nothing to push, and the writer says why.
       stopped: ${{ steps.package.outputs.stopped }}
       # The browser evidence evidence.py packed, and the artifacts it went up as (the writer job links them).
-      evidence: ${{ steps.evidence.outputs.manifest }}
       evidence-report: ${{ steps.evidence-report.outputs.artifact-id }}
       evidence-video: ${{ steps.evidence-video.outputs.artifact-id }}
       evidence-trace: ${{ steps.evidence-trace.outputs.artifact-id }}
@@ -574,7 +572,8 @@ jobs:
           "$CHECKS/agent_job.sh" quiesce
           # Only a revision of an execution PR stops at a gate, and only before the plan's next one; a resolve answers no
           # request, stops at no gate, and lists its resolutions; a revision that merged first lists them unless it
-          # stopped (escalated or failed), and one that didn't lists none. The schema itself (fields, types, statuses,
+          # stopped (escalated or failed), and one that didn't lists none. A finished revision answers at least one request:
+          # one that answers none would consume them all with nothing said. The schema itself (fields, types, statuses,
           # caps) the agent step enforces with --json-schema.
           printf '%s' "$RESULT" | jq -e '
             ((.status == "awaiting-approval") == (.gate | test("^G[1-9][0-9]?$")))
@@ -582,13 +581,27 @@ jobs:
             and (if env.RESOLVE == "true" or env.CI_RUN != "" then .gate == "" and (.responses | length) == 0
                  elif env.MERGED != "" then (.resolve | length) > 0 or .status == "failed" or .status == "escalated"
                  else (.resolve | length) == 0 end)
+            and (env.RESOLVE == "true" or env.CI_RUN != "" or .status == "failed" or .status == "escalated"
+                 or (.responses | length) > 0)
           ' > /dev/null || { echo "::error::the agent's result breaks the output rules"; exit 1; }
+          # The requests none of its answers names in covers, when every answer names some. They go with the result from here
+          # on (unanswered): the receipt keeps them for the next revision, the comment says so, and nothing reads the PR as
+          # finished, or asks for its next gate: one that stopped there is done instead.
+          unanswered=$(printf '%s' "$RESULT" | jq -c '
+            if env.RESOLVE == "true" or (env.CI_RUN // "") != "" or .status == "failed" or (.responses | length) == 0
+               or any(.responses[]; (.covers // []) | length == 0) then []
+            else ((env.REQUESTS // "") | split(",") | map(select(. != ""))) - [.responses[].covers[]] end')
+          if [ "$unanswered" != '[]' ]; then
+            RESULT=$(printf '%s' "$RESULT" | jq -c --argjson left "$unanswered" '.unanswered = $left | if .status == "awaiting-approval" then .status = "done" | .gate = "" else . end')
+            printf 'result=%s\n' "$RESULT" >> "$GITHUB_OUTPUT"
+            echo "::warning::the revision's answers leave out: $unanswered"
+          fi
           status=$(printf '%s' "$RESULT" | jq -r .status)
           # A revision that finished on a PR stopped at its next gate already has moved the PR past what was asked, which
           # nobody can approve any more. So it stops before the gate, as an agent that says so itself does, and the factory
           # asks again at the new commit (D4 rule 17): agents sometimes say only that they're done. Not one that changed
-          # nothing (the request stands) or left something for CD's call.
-          if [ "$status" = done ] && [ "$GATE_ASKED" = yes ] && [ "${RESOLVE:-}" != true ] && [ -z "${CI_RUN:-}" ] \
+          # nothing (the request stands), left something for CD's call or left a request unanswered.
+          if [ "$status" = done ] && [ "$unanswered" = '[]' ] && [ "$GATE_ASKED" = yes ] && [ "${RESOLVE:-}" != true ] && [ -z "${CI_RUN:-}" ] \
              && [ "$(git -c core.hooksPath=/dev/null rev-list --count HEAD "^$BASE")" != 0 ] \
              && ! printf '%s' "$RESULT" | jq -e 'any(.responses[]; .action == "needs-your-call")' > /dev/null; then
             status=awaiting-approval
@@ -630,13 +643,15 @@ jobs:
           # The directory agent_job.sh bundle fills: the bundle, and the Python module names its commits are checked
           # against. Its contents are the artifact's root, so the writer job finds both in its download directory.
           path: ${{ runner.temp }}/revise
-          retention-days: 7
+          # As long as GitHub allows a re-run of the jobs that read it.
+          retention-days: 30
           if-no-files-found: error
 
       # What the agent left in the checkout without committing it (agent_job.sh bundle, leftovers.py): untracked files
       # never stop a result from publishing, so they're kept here, size-capped, for CD to fetch one that was meant to be
       # part of the work. The post names them (LEFTOVERS).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: leftovers-upload
         if: always() && steps.package.outputs.leftovers != ''
         continue-on-error: true
         with:
@@ -776,6 +791,33 @@ jobs:
           path: ${{ runner.temp }}/metrics/metrics.json
           retention-days: 35
 
+      # The result goes to the next job as a file, never as a job output: GitHub drops a whole output, saying so only in
+      # the log, when its log masking would change any part of it (`Bearer owner` in a spec was enough). Kept when a
+      # later check here refuses the work, too. Empty when no agent ran or it returned nothing.
+      - name: Keep the result for the next job
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          # The agent's, or the package step's when it made it a stop before the gate or found requests left unanswered.
+          RESULT: ${{ steps.package.outputs.result || steps.claude.outputs.structured_output }}
+          # What evidence.py kept, with the agent's captions in it.
+          EVIDENCE: ${{ steps.evidence.outputs.manifest }}
+        run: |
+          install -d "$RUNNER_TEMP/result"
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result/result.json"
+          printf '%s' "$EVIDENCE" > "$RUNNER_TEMP/result/evidence.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: revise-result
+          path: ${{ runner.temp }}/result
+          # As long as GitHub allows a re-run, so the result is still there for one.
+          retention-days: 30
+          if-no-files-found: error
+          # A re-run of this job replaces the earlier attempt's.
+          overwrite: true
+
       - name: Remove the agent's repository
         if: always()
         shell: bash
@@ -829,6 +871,18 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: revise-result
+          path: ${{ runner.temp }}/result
+
+      - name: Read the agent's result
+        id: result
+        run: |
+          json=$(cat "$RUNNER_TEMP/result/result.json")
+          echo "json=$json" >> "$GITHUB_OUTPUT"
+          echo "evidence=$(cat "$RUNNER_TEMP/result/evidence.json")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.revise.outputs.bundle == 'yes'
         with:
           name: revise-bundle
@@ -838,16 +892,17 @@ jobs:
         id: check
         if: needs.revise.outputs.bundle == 'yes'
         env:
-          RESULT: ${{ needs.revise.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           KNOWLEDGE: ${{ needs.revise.outputs.knowledge }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
+          LEFTOVERS_UPLOAD: ${{ needs.revise.outputs.leftovers-upload }}
           EXTERNAL_REVIEW: ${{ needs.revise.outputs.external-review }}
           ISSUE: ${{ needs.gate.outputs.issue }}
           REVISION: ${{ needs.gate.outputs.revision }}
           PLAN: ${{ needs.gate.outputs.plan }}
           NEXT_GATE: ${{ needs.gate.outputs.next_gate }}
-          EVIDENCE_MANIFEST: ${{ needs.revise.outputs.evidence }}
+          EVIDENCE_MANIFEST: ${{ steps.result.outputs.evidence }}
           EVIDENCE_REPORT: ${{ needs.revise.outputs.evidence-report }}
           EVIDENCE_VIDEO: ${{ needs.revise.outputs.evidence-video }}
           EVIDENCE_TRACE: ${{ needs.revise.outputs.evidence-trace }}
@@ -955,7 +1010,7 @@ jobs:
           COMMENT: ${{ steps.check.outputs.comment }}
           STATUS: ${{ needs.revise.outputs.status }}
           BUNDLE: ${{ needs.revise.outputs.bundle }}
-          RESULT: ${{ needs.revise.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           REQUESTS: ${{ needs.gate.outputs.requests }}
           CUTOFF: ${{ needs.gate.outputs.cutoff }}
           CLAIM: ${{ inputs.claim }}
@@ -967,6 +1022,7 @@ jobs:
           MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
           MCP_SOFT: ${{ needs.revise.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.revise.outputs.leftovers }}
+          LEFTOVERS_UPLOAD: ${{ needs.revise.outputs.leftovers-upload }}
           EXTERNAL_REVIEW: ${{ needs.revise.outputs.external-review }}
         run: |
           set -euo pipefail
@@ -1023,9 +1079,12 @@ jobs:
             reason=$(printf '%s' "$RESULT" | jq -r '.reason | gsub("<!--"; "&lt;!--") | gsub("@(?=[A-Za-z0-9])"; "@\u200b") | gsub("#(?=[0-9])"; "#\u200b")')
             # With the run's knowledge record (knowledge_record.py), when there is one.
             k=$(python3 -I .github/factory/knowledge_record.py render --room "${#reason}" || true) nl=$'\n'
+            # A failed revision answered nothing: its first line keeps CD's requests for the next revision of this PR, as one
+            # stopped at its merge does (reply_state.py), so a reply that started it is never spent on it.
+            kept=$(python3 -I .github/factory/reply_state.py ledger-line "$REQUESTS" "$CUTOFF" "$GITHUB_RUN_ID" ${CLAIM:+"$CLAIM"} --stopped)
             # Each part its own paragraph (the notice opens with its blank line), the run link last.
             tail="${notice:+$nl$notice$nl}${k:+$nl$k$nl}"
-            printf '%s' "**The revision made no change.** $reason${tail:+$tail$nl} <sub>factory revise · [run]($RUN_URL)</sub>" > comment.md
+            printf '%s' "$kept$nl**The revision made no change.** $reason$nl$nl**Your requests are kept** for the next revision of this PR: say to go on, and it starts.${tail:+$tail$nl} <sub>factory revise · [run]($RUN_URL)</sub>" > comment.md
             .github/factory/report.sh said "$PR" comment.md \
               || gh api "repos/$GH_REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
           elif [ "$BUNDLE" = yes ]; then
@@ -1039,15 +1098,17 @@ jobs:
             # Nothing token-shaped (D2 rule 3), and agent text one line each, with no markers, mentions or #refs.
             printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
             .github/factory/report.sh check revise "$RUNNER_TEMP/result.json" '[.summary, .responses[]]'
-            # Its first line: the requests it answered, by ID, which it consumes (R4).
+            # Its first line: the requests it answered, by ID, which it consumes (R4), and those it left, which it keeps.
+            left=$(jq -r '.unanswered // [] | join(",")' "$RUNNER_TEMP/result.json")
             python3 -I .github/factory/reply_state.py ledger-line "$REQUESTS" "$CUTOFF" "$GITHUB_RUN_ID" ${CLAIM:+"$CLAIM"} \
-              > "$RUNNER_TEMP/answer.md"
+              ${left:+--left "$left"} > "$RUNNER_TEMP/answer.md"
             jq -L .github/factory -r --arg run "$RUN_URL" 'include "report";
               def one: clean | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ");
               {"done": "Done", "declined": "Declined", "needs-your-call": "Needs your call"} as $act
               | ["**The revision made no change.** \(.summary | one)", ""]
                 + [.responses | to_entries[] | "\(.key + 1). **\(.value.request | one)**: \($act[.value.action]). \(.value.note | one)"]
               | join("\n")' "$RUNNER_TEMP/result.json" >> "$RUNNER_TEMP/answer.md"
+            python3 -I .github/factory/implement_guard.py unanswered "$RUNNER_TEMP/result.json" >> "$RUNNER_TEMP/answer.md"
             # A conflicted PR it didn't merge first (a dependency file, a merge git can't name, a head the
             # factory carries on from): the PR still needs that merge.
             if [ -n "${MERGE_SKIPPED:-}" ]; then
@@ -1182,6 +1243,17 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: revise-result
+          path: ${{ runner.temp }}/result
+
+      - name: Read the agent's result
+        id: result
+        run: |
+          json=$(cat "$RUNNER_TEMP/result/result.json")
+          echo "json=$json" >> "$GITHUB_OUTPUT"
+
       - name: Is CD's carry-on finished
         id: finish
         env:
@@ -1191,7 +1263,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           # The commit the revision left: the one it pushed, or the PR head it started from when it answered alone.
           HEAD_SHA: ${{ needs.writer.outputs.head || needs.gate.outputs.base }}
-          RESULT: ${{ needs.revise.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
           # A production gate this run's gate found left, or couldn't tell: never ready.
           NEXT_GATE: ${{ needs.gate.outputs.next_gate }}
@@ -1230,7 +1302,7 @@ jobs:
           CLAIM: ${{ inputs.claim }}
           RUN_ID: ${{ github.run_id }}
           HEAD_SHA: ${{ needs.writer.outputs.head || needs.gate.outputs.base }}
-          RESULT: ${{ needs.revise.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           MERGE_SKIPPED: ${{ needs.revise.outputs.merge-skipped }}
           # A production gate this run's gate found left, or couldn't tell: never ready.
           NEXT_GATE: ${{ needs.gate.outputs.next_gate }}
@@ -1252,6 +1324,26 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GH_REPO/issues/$PR/comments" -f body="**Not marked ready:** $WHY, so #$PR stays a draft. The factory marks it ready when you say to carry on once that's settled, or mark it ready yourself. <sub>factory revise · [run]($RUN_URL)</sub>" > /dev/null
+
+      # This job never fails the run (above), so nothing else says a step of it did. With a token of its own: the one above
+      # is made only once the check has run.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-failed
+        if: failure()
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-issues: write
+          # Comments on a PR need the pull-requests permission too.
+          permission-pull-requests: write
+
+      - name: Say that the carry-on couldn't be finished
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.app-failed.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$GH_REPO/issues/$PR/comments" -f body="**Not marked ready:** the revision is done, but the factory couldn't check whether #$PR is ready to hand over, so it stays a draft. Say to carry on again, or mark it ready yourself. <sub>factory revise · [run]($RUN_URL)</sub>" > /dev/null
 
   report-failure:
     needs: [smoke, gate, revise, writer, stop-at-gate]
@@ -1297,10 +1389,18 @@ jobs:
           # A resolve that found a clean merge tried nothing: its failure to say so records no try.
           CLEAN: ${{ needs.revise.outputs.clean }}
         run: |
+          # A CI fix that never fixed anything undoes the "fixing it" the factory posted for the head (ci_result.py acted),
+          # however early it stopped: before the gate gave that head, it's the PR's own. Only on the App's PR.
+          mark=""
+          if [ -n "${CI_RUN:-}" ]; then
+            at=${BASE:-}
+            if [ -z "$at" ]; then at=$(gh api "repos/$GH_REPO/pulls/$PR" --jq 'select(.user.id == %{app.user_id}) | .head.sha' 2> /dev/null) || at=""; fi
+            if [[ $at =~ ^[0-9a-f]{40}$ ]]; then mark=$(printf '<!-- factory-ci: {"v":1,"head":"%s","action":"failed","run":%s} -->' "$at" "$GITHUB_RUN_ID")$'\n\n'; fi
+          fi
           # Said apart from every other failure: nothing ran, and a re-run keeps the request, a reply's claim with it. A
           # new "Request changes" wouldn't: it leaves out the replies a claim took.
           if [ "$SMOKE" = failure ]; then
-            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory revise didn't start ([run]($RUN_URL)): its wait for the factory's smoke test failed, and the run page says why. Once a smoke test passes, use **Re-run all jobs** there: it starts with the same request. If a reply of yours started it, look for a newer run here first: the factory may have started it again itself." > /dev/null
+            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="${mark}Factory revise didn't start ([run]($RUN_URL)): its wait for the factory's smoke test failed, and the run page says why. Once a smoke test passes, use **Re-run all jobs** there: it starts with the same request. If a reply of yours started it, look for a newer run here first: the factory may have started it again itself." > /dev/null
             # The label that asked for it, so it can ask again. Not a resolve's or a CI fix's: neither has one.
             if [ "${RESOLVE:-}" != true ] && [ -z "${CI_RUN:-}" ]; then
               gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/factory:revise" > /dev/null 2>&1 || true
@@ -1329,15 +1429,17 @@ jobs:
           elif [ "$RAN" != success ] && [ -n "$LOST" ]; then
             why="The revise agent $LOST."
             if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (revise-session-log)."; fi
-          elif [ "$RAN" != success ]; then why="The revise agent failed (usage, time or turn limit, or no result)."
+          elif [ "$RAN" != success ] && [ "$RAN" != skipped ]; then why="The revise agent failed (usage, time or turn limit, or no result)."
           elif [ "$PACKAGED" = failure ]; then why="The agent's result was refused (output rules, no commit, uncommitted changes, or the repository checks)."
           elif [ "$CHECKED" = failure ]; then why="The commits were refused (a protected path, a size cap, a merge, a token-like string)."
           elif [ "$PUSHED" = failure ]; then why="The commits couldn't be pushed (the branch moved since the revision started)."
-          else why="The revision comment couldn't be posted."; fi
+          elif [ -z "$CHECKED" ]; then why="Uploading the revision's commits or result failed."
+          else why="The revision's result couldn't be read, or its comment couldn't be posted."; fi
           if [ -n "${CI_RUN:-}" ]; then
             # A CI fix that failed: CI's next run on the PR, or CD, decides what's next; it was no revision CD asked for.
-            if [ "$GATE" = failure ]; then exit 0; fi
-            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory CI fix failed ([run]($RUN_URL)). $why It counts toward no revision limit. The PR stays a draft: fix CI yourself, or ask for a revision." > /dev/null
+            # On a PR the gate refused, only when it's the App's all the same (a report or an API call that failed).
+            if [ "$GATE" = failure ] && [ -z "$mark" ]; then exit 0; fi
+            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="${mark}Factory CI fix failed ([run]($RUN_URL)). $why It counts toward no revision limit. The PR stays a draft: fix CI yourself, ask for a revision, or re-run CI's failed jobs, and the factory tries again if it has a CI fix left." > /dev/null
             exit 0
           fi
           if [ "${RESOLVE:-}" = true ]; then
@@ -1353,6 +1455,8 @@ jobs:
             if [ "$PUSHED" = success ]; then
               # The merge is on the branch; only its comment is missing.
               gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory resolve ([run]($RUN_URL)): the merge is pushed to this PR, but its comment couldn't be posted. Re-run the run's failed jobs to post it." > /dev/null
+            elif [ "${CLEAN:-}" = yes ]; then
+              gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory resolve ([run]($RUN_URL)): the default branch merges cleanly into this PR now, so there was nothing to resolve, but the run failed before it could say so. Nothing was pushed, and nothing is needed from you." > /dev/null
             else
               # A reply's continue resolves again only from a recorded try (the reply handler's conflicted row).
               again="dispatch the resolve again"
@@ -1366,6 +1470,11 @@ jobs:
           record=""
           if [ "$PUSHED" != success ] && [[ ${BASE:-} =~ ^[0-9a-f]{40}$ ]] && [[ ${MERGED:-} =~ ^[0-9a-f]{40}$ ]]; then
             record=$(printf '<!-- factory-resolve: {"v":1,"head":"%s","merged":"%s","status":"failed"} -->' "$BASE" "$MERGED")$'\n\n'
+          fi
+          if [ "$PUSHED" = success ]; then
+            # Its commits are on the PR, and its comment may be: never "failed", or "doesn't count".
+            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="Factory revise ([run]($RUN_URL)): the revision is pushed to this PR, but a step after that failed (posting its comment, or updating this PR). Re-run the run's failed jobs to finish: they don't push or post anything twice." > /dev/null
+            exit 0
           fi
           gh api "repos/$GH_REPO/issues/$PR/comments" -f body="${record}Factory revise failed ([run]($RUN_URL)). $why This attempt doesn't count toward the revision limit; request changes again to retry." > /dev/null
           gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/factory:revise" > /dev/null 2>&1 || true

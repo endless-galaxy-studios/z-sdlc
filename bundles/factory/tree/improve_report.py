@@ -250,6 +250,11 @@ def render(digest, result, run_url):
 
     body += ["## The week in numbers", "", f"{window['since'][:10]} to {window['until'][:10]}:", ""] + lines + [""]
 
+    unread = digest.get("dropped_signals") or 0
+    if unread:
+        body += [f"**Not all of the week was read:** {unread} more signal{'s' if unread > 1 else ''} past the "
+                 f"{len(digest.get('signals') or [])} the analysis takes {'were' if unread > 1 else 'was'} left out.", ""]
+
     if dropped or bad_ids:
         left_out = []
         if dropped:

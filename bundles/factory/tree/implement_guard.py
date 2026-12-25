@@ -185,6 +185,8 @@ def refused(path, infrastructure=()):
 FOCUS_SETTINGS = pathlib.Path(__file__).resolve().parent / "factory.json"
 MAX_SHOWN_PATH = 300
 MAX_POST = 60_000
+# GitHub takes 65,536 characters; a comment its writer couldn't keep under MAX_POST is cut here (fit_post).
+POST_LIMIT = 65_000
 FOCUS_PATH_KEYS = ("paths", "except")
 FOCUS_LINE_KEYS = ("added", "removed", "changed")
 FOCUS_KEYS = {"name", "why", "tier", *FOCUS_PATH_KEYS, *FOCUS_LINE_KEYS}
@@ -536,13 +538,39 @@ def revision_ledger(result=None, base=""):
     line = os.environ.get("REVISION_LEDGER", "")
     if not LEDGER_LINE.match(line):
         raise Refused("the revision's ledger line (REVISION_LEDGER) isn't one factory-replies marker")
-    if result is not None and unfinished_records.result_work(result) == "revision":
+    late, left = result is not None and unfinished_records.out_of_time(result), (result or {}).get("unanswered") or []
+    if left and not late:
+        # Those none of its answers covers, moved from what this receipt consumes to what it keeps (reply_state.py's left).
+        data = ledger_data(line)
+        given = {f"{kind}:{i}" for kind, ids in (data.get("replies") or {}).items() for i in ids}
+        if data.get("action") != "revise" or not set(left) <= given:
+            raise Refused("the requests left unanswered aren't the revision's")
+        pick = lambda keep: {k: v for k, v in ((kind, [i for i in ids if (f"{kind}:{i}" in left) == keep])  # noqa: E731
+                                               for kind, ids in data["replies"].items()) if v}
+        line = markers.marker("replies", {**data, "replies": pick(False), "left": pick(True)})
+    if late:
         data = ledger_data(line)
         if data.get("action") != "revise":
             raise Refused("the revision's ledger line isn't a revision's")
         line = markers.marker("replies", {**data, "action": "stopped",
                                           **({"base": base} if re.fullmatch(r"[0-9a-f]{40}", base or "") else {})})
     return line
+
+
+def unanswered_lines(result):
+    """What a revision's comment says of the requests none of its answers covers (the package step's unanswered)."""
+    left = result.get("unanswered") or []
+    if not left:
+        return []
+    m = RUN_URL.fullmatch(os.environ.get("RUN_URL", ""))
+    pr = os.environ.get("PR", "")
+    base = os.environ["RUN_URL"].split("/actions/")[0] + f"/pull/{pr}" if m and pr.isdigit() else ""
+    anchor = {"comment": "issuecomment-", "review": "pullrequestreview-", "inline": "discussion_r"}
+    named = [(kind, i) for kind, _, i in (w.partition(":") for w in left)]
+    links = [f"[{kind} {i}]({base}#{anchor[kind]}{i})" if base and kind in anchor else f"{kind} {i}" for kind, i in named]
+    return ["", f"**Not answered yet:** {', '.join(links)}. The answers above leave {'it' if len(left) == 1 else 'them'} out, so "
+            "the factory keeps what you asked there for the next revision of this PR: say to go on, and it starts. Until then "
+            "the PR isn't marked ready."]
 
 
 def ledger_data(line):
@@ -646,6 +674,8 @@ def revise_comment(result, revision, limit, run_url, paths, flags=(), focus_erro
     if kept_ledger(ledger):
         # Out of time (revision_ledger): CD's requests pass to the next revision, never asked for again.
         lines += ["", KEPT_TEXT]
+    else:
+        lines += unanswered_lines(result)
     if focus_error:
         lines += ["", "### Where to look", ""] + focus_off(focus_error)
     elif flags:
@@ -656,7 +686,7 @@ def revise_comment(result, revision, limit, run_url, paths, flags=(), focus_erro
         lines += ["", "### Other open PRs", ""] + list(overlaps)
     if result["verification"]:
         lines += ["", "### How it was verified", ""] + verification_lines(result["verification"])
-    elif re.fullmatch(r"[0-9a-f]{40}", head):
+    else:
         lines += ["", "### How it was verified", "", "No checks recorded for this revision."]
     lines += evidence_parts(evidence)[0]
     serious = [f for f in result["findings"] if f["severity"] in ("critical", "major")]
@@ -742,8 +772,8 @@ def resolve_comment(result, run_url, paths, merge, merged, conflicted, default_b
     elif flags:
         lines += ["", "### Where to look", "", "The files the resolution changes that the project's review rules flag "
                   "(found by the factory, not the agent):", ""] + focus_bullets(flags)
-    if result["verification"]:
-        lines += ["", "### How it was verified", ""] + verification_lines(result["verification"])
+    lines += ["", "### How it was verified", ""] + (verification_lines(result["verification"]) if result["verification"]
+                                                    else ["No checks recorded for this resolution."])
     lines += evidence_parts(evidence)[0]
     # Work the resolution's review found outside this PR, as a revision's comment lists it.
     if result["follow_ups"]:
@@ -1210,7 +1240,8 @@ def run_notes(result):
     """The notes every post of a run carries whatever its stage: the external review (whole, or its first line alone), the
     soft notice for an optional MCP service the run went without (MCP_SOFT), and the files the agent left uncommitted
     (LEFTOVERS). (whole, short)."""
-    fixed = [soft_notice(os.environ.get("MCP_SOFT", "")), leftovers_notice(os.environ.get("LEFTOVERS", ""))]
+    fixed = [soft_notice(os.environ.get("MCP_SOFT", "")), leftovers_notice(os.environ.get("LEFTOVERS", ""),
+                                                                              os.environ.get("LEFTOVERS_UPLOAD", ""))]
     return tuple("\n\n".join(n for n in (*fixed, external) if n) for external in external_notice(result))
 
 
@@ -2051,11 +2082,12 @@ LEFTOVERS_UNREADABLE = ("**Not published:** the agent left files in the checkout
                         "couldn't read which. They're in this run's leftovers artifact for 7 days.")
 
 
-def leftovers_notice(raw):
+def leftovers_notice(raw, upload=""):
     """The paragraph a post carries when the agent left untracked files it never committed (LEFTOVERS, agent_job.sh
     bundle's output: {n, paths, kept}). They aren't published, which loses nothing that was committed, and the run's
-    leftovers artifact keeps them, so CD can fetch one that was meant to be part of the work. "" when there were none;
-    a fixed line when the value can't be read."""
+    leftovers artifact keeps them, so CD can fetch one that was meant to be part of the work, unless its upload failed
+    (upload, the step's outcome), which the paragraph says. "" when there were none; a fixed line when the value can't
+    be read."""
     if not raw.strip():
         return ""
     try:
@@ -2063,18 +2095,27 @@ def leftovers_notice(raw):
     except ValueError:
         return LEFTOVERS_UNREADABLE
     n, paths, kept = (data.get(k) for k in ("n", "paths", "kept")) if isinstance(data, dict) else (None, None, None)
-    if not (isinstance(n, int) and not isinstance(n, bool) and n > 0 and isinstance(paths, list) and paths
-            and all(isinstance(x, str) and x for x in paths) and isinstance(kept, int) and not isinstance(kept, bool)
+    edits = data.get("edits", []) if isinstance(data, dict) else None
+    if not (isinstance(n, int) and not isinstance(n, bool) and isinstance(paths, list) and isinstance(edits, list)
+            and (n > 0) == bool(paths) and (n > 0 or edits)
+            and all(isinstance(x, str) and x for x in paths + edits) and isinstance(kept, int) and not isinstance(kept, bool)
             and 0 <= kept <= n):
         return LEFTOVERS_UNREADABLE
+    # A question stop's changes to tracked files, never committed: no artifact holds them.
+    lost = ("**Lost:** the agent had changed " + ", ".join(path_text(x) for x in edits[:MAX_LEFTOVERS_SHOWN])
+            + (f", and {len(edits) - MAX_LEFTOVERS_SHOWN} more," if len(edits) > MAX_LEFTOVERS_SHOWN else "")
+            + " without committing it when it stopped to ask. Your answer starts from what it committed.") if edits else ""
+    if not n:
+        return lost
     shown = [path_text(x) for x in paths[:MAX_LEFTOVERS_SHOWN]]
     more = n - len(shown)
-    where = ("They're in this run's leftovers artifact for 7 days." if kept == n
+    where = ("Their upload failed, so nothing keeps them." if upload == "failure"
+             else "They're in this run's leftovers artifact for 7 days." if kept == n
              else f"This run's leftovers artifact keeps {kept} of them for 7 days: links, very large files and names "
                   f"an upload can't take are left out.")
     return (f"**Not published:** the agent left {n} file{'s' if n != 1 else ''} in the checkout it never committed: "
             + ", ".join(shown) + (f", and {more} more" if more > 0 else "") + f". {where} If one was meant to be part "
-            "of the work, add it in a revision.")
+            "of the work, add it in a revision.") + (f"\n\n{lost}" if lost else "")
 
 
 EVIDENCE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(png|webm|zip)")
@@ -2254,6 +2295,44 @@ def open_questions(result):
     """The run's questions that didn't stop it (deferred), after what CD approves."""
     asked = bullets(result.get("deferred") or [])
     return ["", "## Open questions", "", "None of these stopped the work:", ""] + asked if asked else []
+
+
+def stop_notes(result):
+    """What a stop that opened no PR leaves CD (outbound and deferred), for its comment: a PR's description lists both,
+    and without one the comment is the only place they're said. "" when there is neither."""
+    out = []
+    for key, says in (("outbound", "**What you need to do:** the run couldn't do these itself."),
+                      ("deferred", "**Open questions:** none of these stopped the run.")):
+        said = bullets(result.get(key) or [])
+        if said:
+            out += ["", says, ""] + said
+    return "\n".join(out)
+
+
+def fit_post(text, kept):
+    """A comment cut to what GitHub takes, at a line's end: its footer stays, what the cut left open is closed, and it
+    says where the whole of it is (kept). One that fits is returned as it is."""
+    if len(text.encode()) <= POST_LIMIT:
+        return text
+    lines = text.rstrip("\n").split("\n")
+    footer = [lines.pop()] if lines[-1].startswith("<sub>") else []
+    room = POST_LIMIT - 1_000 - len("".join(footer).encode())
+    out, size = [], 0
+    for line in lines:
+        size += len(line.encode()) + 1
+        if size > room:
+            break
+        out.append(line)
+    fence = None
+    for line in out:
+        m = FENCE.match(line)
+        if m:
+            fence = None if fence else re.match(r"\s*(`+|~+)", line).group(1)
+    out += [fence] if fence else []
+    body = "\n".join(out)
+    out += [""] + ["</details>"] * max(0, body.count("<details>") - body.count("</details>"))
+    out += ["", f"**Cut to fit GitHub's limit:** {len(lines) - len(body.splitlines()) + (1 if fence else 0)} more lines are left out. {kept}", ""]
+    return "\n".join(out + footer) + "\n"
 
 
 def after_section(top, heading, lines):
@@ -2530,6 +2609,21 @@ def main():
                                           external_notice(result if isinstance(result, dict) else None)[0]) if n)
         if notice:
             print(f"\n{notice}")
+        return 0
+    if sys.argv[1:2] == ["fit"] and len(sys.argv) == 4:
+        post = pathlib.Path(sys.argv[2])
+        post.write_text(fit_post(post.read_text(), f"All of it is in this run's {sys.argv[3]} artifact for 30 days."))
+        return 0
+    if sys.argv[1:2] == ["stop-notes"]:
+        notes = stop_notes(json.loads(pathlib.Path(sys.argv[2]).read_text()))
+        left = leftovers_notice(os.environ.get("LEFTOVERS", ""), os.environ.get("LEFTOVERS_UPLOAD", ""))
+        for part in (notes, f"\n{left}" if left else ""):
+            if part:
+                print(part)
+        return 0
+    if sys.argv[1:2] == ["unanswered"]:
+        for line in unanswered_lines(json.loads(pathlib.Path(sys.argv[2]).read_text())):
+            print(line)
         return 0
     if sys.argv[1:2] == ["merged-in"]:
         try:

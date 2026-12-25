@@ -7,8 +7,11 @@ import contextlib
 import io
 import json
 import pathlib
+import shutil
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FACTORY))
@@ -524,6 +527,54 @@ class RealGitHub(unittest.TestCase):
             with self.subTest(cls=cls.__name__):
                 self.assertEqual({n for n in wanted if not callable(getattr(cls, n, None))}, set())
 
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_a_review_with_only_inline_comments_dates_them(self):
+        # Its filter once dropped a review with no summary, so a comment CD drafted before the App's newest comment and
+        # submitted after it read as history, and was never answered.
+        cd = {"login": "cd", "id": 5, "type": "User"}
+        answers = {"reviews": [{"id": 70, "state": "COMMENTED", "submitted_at": T3, "body": None, "user": cd},
+                               {"id": 71, "state": "PENDING", "submitted_at": None, "body": "", "user": cd},
+                               {"id": 72, "state": "APPROVED", "submitted_at": T2, "body": "Fine.", "user": cd}],
+                   "comments": [{"id": 73, "pull_request_review_id": 70, "path": "a.py", "line": 3, "created_at": T0,
+                                 "body": "Rename this.", "user": cd}]}
+
+        def gh_lines(*args):
+            data = json.dumps(answers[args[2].split("?")[0].rsplit("/", 1)[-1]])
+            out = subprocess.run(["jq", "-c", args[args.index("--jq") + 1]], input=data, capture_output=True, text=True,
+                                 check=True).stdout
+            return [json.loads(line) for line in out.splitlines()]
+        gh = rs.GitHub.__new__(rs.GitHub)
+        gh.repo = "o/r"
+        with mock.patch.object(rs, "gh_lines", gh_lines):
+            got = gh.reviews(40)
+            self.assertEqual([(r["id"], r["created_at"], r["body"]) for r in got], [(70, T3, ""), (72, T2, "Fine.")])
+            self.assertEqual([r["id"] for r in rs.with_words(got)], [72])
+            self.assertEqual([c["created_at"] for c in rs.as_submitted(got, gh.inline(40))], [T3])
+
+
+class Unanswered(unittest.TestCase):
+    """A request none of a revision's answers covers is kept for the next one, in the same receipt that consumes the rest:
+    with a comment of its own, a post that failed left it consumed and unsaid."""
+
+    ASKED = "comment:3,review:6,inline:7"
+
+    def test_one_receipt_consumes_the_answered_and_keeps_the_rest(self):
+        line = rs.ledger_line(self.ASKED, T1, 9, 77, left="review:6,inline:7")
+        self.assertIn('"replies":{"comment":[3]}', line)
+        self.assertIn('"left":{"review":[6],"inline":[7]}', line)
+        book = rs.ledger([app(20, line + "\n**Revision 1 of 3:** Done.", T2, on=40)])
+        self.assertEqual(book["consumed"], {("comment", 3), ("review", 6), ("inline", 7)})
+        self.assertEqual(book["kept"], {40: {("review", 6), ("inline", 7)}})
+        # The next revision, given them, answers them.
+        after = app(21, rs.ledger_line("review:6,inline:7", T1, 10) + "\nDone.", T3, on=40)
+        self.assertEqual(rs.ledger([app(20, line + "\nDone.", T2, on=40), after])["kept"], {})
+        with self.assertRaises(ValueError):
+            rs.ledger_line(self.ASKED, T1, 9, left="comment:99")
+
+    def test_a_receipt_with_none_left_is_as_before(self):
+        self.assertEqual(rs.ledger_line(self.ASKED, T1, 9, 77), rs.ledger_line(self.ASKED, T1, 9, 77, left=""))
+        self.assertNotIn("left", rs.ledger_line(self.ASKED, T1, 9, 77))
+
 
 class Read(unittest.TestCase):
     def world(self, **kw):
@@ -614,7 +665,9 @@ class Read(unittest.TestCase):
         world._inline[40] = [{"id": 71, "review": 70, "path": "a.py", "line": 3, "created_at": T0, "body": "Rename this.",
                               "user": CD}]
         got = rs.read(world, "pr-40", APP)
-        self.assertIn(("inline", 71), [(r["kind"], r["id"]) for r in got["pending"]])
+        # The review itself says nothing, so its comment is the one reply.
+        self.assertEqual([(r["kind"], r["id"]) for r in got["pending"] if r["on"] == 40 and r["kind"] != "comment"],
+                         [("inline", 71)])
 
     def test_the_issue_thread_only(self):
         got = rs.read(self.world(), "7", APP, sources="issue")

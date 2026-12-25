@@ -104,6 +104,11 @@ WEEK = re.compile(r"^[0-9]{4}-W[0-9]{2}$")
 DECISIONS = {"accept": "accepted", "reject": "rejected", "defer": "deferred"}
 CLAUSE = re.compile(r"^(accept|reject|defer)(?:ed)?\b[\s:]*([0-9]{1,3}(?:\s*(?:,|and|&|\s)\s*[0-9]{1,3})*)\b\s*[:,.\-–—]?\s*(.*)$",
                     re.I)
+# Where one part of a reply on a report ends: a line, a semicolon or a middle dot; and before another decision, a comma
+# or full stop ("accept 1, reject 2", "reject 2: noise, accept 3"), or, straight after the numbers, "and" or a space.
+NEXT_DECISION = r"(?=[`*_]*(?:accept|reject|defer)(?:ed)?\b[\s:]*[0-9])"
+PARTS = re.compile(r"[\n;·]+|[,.]\s*(?:(?:and|but|&)\s+)?" + NEXT_DECISION
+                   + r"|(?<=[0-9])\s+(?:(?:and|but|&)\s+)?" + NEXT_DECISION, re.I)
 METRIC_KEYS = {"v", "stage", "issue", "workflow", "run_id", "run_attempt", "status", "end", "lost", "cost", "turns",
                "duration_ms", "models", "denials", "inputs", "knowledge"}
 
@@ -144,7 +149,7 @@ def cap(text, limit=TEXT_CAP):
 def clauses(body):
     """CD's decisions in a reply on a report: [(decision, [numbers], reason)]."""
     out = []
-    for part in re.split(r"[\n;·]+", body or ""):
+    for part in PARTS.split(body or ""):
         m = CLAUSE.match(part.strip().strip("`*_ "))
         if m:
             numbers = [int(n) for n in re.findall(r"[0-9]{1,3}", m.group(2))]
@@ -154,7 +159,7 @@ def clauses(body):
 
 def unclaused(body):
     """A reply on a report without its decisions: the parts clauses() doesn't read, each on its own line."""
-    return "\n".join(part.strip() for part in re.split(r"[\n;·]+", body or "")
+    return "\n".join(part.strip() for part in PARTS.split(body or "")
                      if part.strip() and not CLAUSE.match(part.strip().strip("`*_ ")))
 
 

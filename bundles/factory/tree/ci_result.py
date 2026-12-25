@@ -29,7 +29,8 @@ Each comment's leading block is a factory-ci marker, {"v": 1, "head", "action", 
 the CI fixes' count.
 
 Usage: python3 -I ci_result.py look <pr or ''> <out-dir>
-         TRIGGER (run: a CI run finished, HEAD_BRANCH its branch; dispatch: a writer asked, the PR given),
+         TRIGGER (run: a CI run finished, HEAD_BRANCH its branch; dispatch: a writer asked, the PR given;
+         late: the hourly sweep asked, for a finished head nothing was said of in an hour),
          DEFAULT_BRANCH, GH_REPO, RUN_ID; GH_TOKEN reads (contents, pull-requests, issues, checks, statuses and actions
          read). Writes <out-dir>/decision.json and, when CI failed, <out-dir>/ci-report.json (the CI fix's request);
          prints action=, pr= and head= lines for $GITHUB_OUTPUT.
@@ -61,7 +62,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 SHA = re.compile(r"[0-9a-f]{40}")
 BRANCH = re.compile(r"factory/([0-9]+)-impl")
 MARKER = "ci"
-ACTIONS = ("ready", "wait", "report", "rerun", "revise", "escalate", "fixed")
+ACTIONS = ("ready", "wait", "report", "rerun", "revise", "escalate", "fixed", "held", "failed")
+# What the CI fix's own run says when it never got to fix anything: held before it started, or failed (acted()).
+UNDONE = ("held", "failed")
 PASS = ("success", "neutral")
 # A job that never ran its steps, or was stopped from outside: the runner's or GitHub's, not the PR's.
 INFRA_CONCLUSIONS = ("cancelled", "timed_out", "startup_failure")
@@ -122,9 +125,10 @@ def check_states(required, check_runs, statuses):
 
 def verdict(states, running=False, trigger="run"):
     """green, red, waiting, pending or none, from check_states. running: a CI run at the head hasn't finished. A missing
-    check after a CI run finished never ran (waiting); on a writer's dispatch, CI may not have started yet (pending)."""
+    check after a CI run finished never ran (waiting); on a writer's dispatch, CI may not have started yet (pending). On
+    the sweep's (late), it had an hour to: nothing running means it never started (waiting), and nothing else will say so."""
     if not states:
-        return "pending" if running else "none"
+        return "pending" if running else "waiting" if trigger == "late" else "none"
     values = set(states.values())
     if "pending" in values or running:
         return "pending"
@@ -132,7 +136,7 @@ def verdict(states, running=False, trigger="run"):
         return "red"
     if values == {"pass"}:
         return "green"
-    return "waiting" if trigger == "run" else "pending"
+    return "waiting" if trigger in ("run", "late") else "pending"
 
 
 def marks(comments, app_id, head=None):
@@ -146,9 +150,22 @@ def marks(comments, app_id, head=None):
     return out
 
 
+def acted(marked):
+    """What the factory did about one head's failure, from its markers in order. A CI fix that was held, or failed, undoes
+    the "fixing it" before it: CI red on that head again is acted on again, up to the limit, never taken for handled."""
+    done = set()
+    for m in marked:
+        if m["action"] in UNDONE:
+            done.discard("revise")
+        else:
+            done.add(m["action"])
+    return done
+
+
 def ci_fixes(comments, app_id):
-    """How many CI fixes the factory started on the PR: its revise markers, any head."""
-    return sum(1 for m in marks(comments, app_id) if m["action"] == "revise")
+    """How many CI fixes the factory started on the PR: its revise markers, any head, less the held ones, which never ran."""
+    actions = [m["action"] for m in marks(comments, app_id)]
+    return max(0, actions.count("revise") - actions.count("held"))
 
 
 def to_the_error(log):
@@ -381,7 +398,7 @@ def look(github, pr_arg, trigger, head_branch, default, run_id, app_id, limit):
     runs = github.check_runs(head)
     states = check_states(github.required(default), runs, github.statuses(head))
     v = verdict(states, github.running(head), trigger)
-    done = {mk["action"] for mk in marks(pr_comments, app_id, head)}
+    done = acted(marks(pr_comments, app_id, head))
     fixes = ci_fixes(pr_comments, app_id)
     failures, infra, also = [], False, False
     if v == "red":
@@ -440,7 +457,7 @@ def post(github, decision, app_id, run_url, default):
     p = github.pr(pr)
     if p["state"] != "open" or p["head"]["sha"] != head:
         return f"#{pr} moved since CI was read: nothing done"
-    if action in {m["action"] for m in marks(github.comments(pr), app_id, head)}:
+    if action in acted(marks(github.comments(pr), app_id, head)):
         return f"#{pr}'s head was {action} already: nothing done"
     # A halt (factory:stop or factory:pause) stops the factory on the issue: nothing is done, and CI's next run, or
     # the writer that carries the work on, reads it again.
@@ -484,6 +501,8 @@ def stopped_comment(result, head, run, run_url):
     if serious:
         lines += [""] + [f"- **{one(f.get('severity'), 10).capitalize()}** at {one(f.get('location'), 200)}: "
                          f"{one(f.get('summary'))}" for f in serious[:10]]
+        if len(serious) > 10:
+            lines.append(f"- And {len(serious) - 10} more, in the result in this run's revise-result artifact (30 days).")
     # The external review a CI fix had once its rounds ran out: nothing is pushed, so this comment is where CD reads it.
     import external_review  # noqa: E402 -- only a stopped fix needs it
     reviewed = external_review.notice(os.environ.get("EXTERNAL_REVIEW", ""), result.get("external_review"))[0]

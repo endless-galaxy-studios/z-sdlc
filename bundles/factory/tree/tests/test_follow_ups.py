@@ -2,7 +2,9 @@
 and trusting only the App's provenance marker."""
 
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
 
 FACTORY = pathlib.Path(__file__).resolve().parents[1]
@@ -90,6 +92,46 @@ class Parse(unittest.TestCase):
         self.assertLess(len(text.encode()), 5_000)
         self.assertEqual(fu.parse(text), fu.parse(body))
         self.assertEqual([i["id"] for i in fu.parse(text)], [f"F{i}" for i in range(1, 11)])
+
+
+class Keep(unittest.TestCase):
+    """An execution that carries on writes its checklist again: CD's boxes are carried into it."""
+
+    def live(self, items, unticked):
+        body = rendered(items)
+        for i in unticked:
+            at = body.index(f"### F{i}: ")
+            body = body[:at] + body[at:].replace("- [x]", "- [ ]", 1)
+        return body
+
+    def test_what_cd_unticked_stays_unticked(self):
+        live = self.live([item(1), item(2), item(3)], [2])
+        # Renumbered, one reworded, one new: only a title CD had left ticked is ticked.
+        new = rendered([item(3), item(1, title="follow-up 1"), item(2), item(4)])
+        kept = fu.keep(live, new)
+        self.assertEqual({i["title"]: i["checked"] for i in fu.parse(kept)},
+                         {"Follow-up 3": True, "follow-up 1": True, "Follow-up 2": False, "Follow-up 4": False})
+        self.assertEqual(kept.count(fu.KEPT), 1)
+        self.assertLess(kept.index(fu.KEPT), kept.index(fu.OPEN))
+        self.assertEqual(kept.replace(fu.KEPT + "\n\n", "").replace("- [ ]", "- [x]"), new)
+        # Again, from the description it wrote.
+        self.assertEqual({i["title"] for i in fu.parse(fu.keep(kept, new)) if i["checked"]}, {"Follow-up 3", "follow-up 1"})
+
+    def test_a_list_cd_left_whole_changes_nothing(self):
+        new = rendered([item(1), item(5)])
+        for live in (rendered([item(1), item(2)]), "", "A description CD wrote again.", rendered([])):
+            self.assertEqual(fu.keep(live, new), new)
+        # A run that lists none has nothing to carry them into.
+        none = rendered([])
+        self.assertEqual(fu.keep(self.live([item(1)], [1]), none), none)
+
+    def test_the_command_rewrites_the_new_body_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            live, new = pathlib.Path(tmp, "live.md"), pathlib.Path(tmp, "new.md")
+            live.write_text(self.live([item(1), item(2)], [1]).replace("\n", "\r\n"), newline="")
+            new.write_text(rendered([item(1), item(2)]))
+            subprocess.run([sys.executable, "-I", str(FACTORY / "follow_ups.py"), "keep", str(live), str(new)], check=True)
+            self.assertEqual([i["checked"] for i in fu.parse(new.read_text())], [False, True])
 
 
 class Filing(unittest.TestCase):

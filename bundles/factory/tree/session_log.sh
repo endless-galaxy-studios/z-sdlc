@@ -27,7 +27,8 @@ fi
 install -d -m 700 "$out"
 n=0
 while IFS= read -r -d '' f; do
-  dest="$out/${f#/}"
+  # Their folders are kept without a leading dot (.claude as claude): upload-artifact leaves hidden folders out.
+  dest="$out/$(sed -E 's#(^|/)\.+#\1#g' <<< "${f#/}")"
   install -d -m 700 "$(dirname "$dest")" && cp "$f" "$dest" && n=$((n + 1))
 done < <(find /github/home/.claude/projects "${CHECKS:-/nonexistent}" -type f -name '*.jsonl' -newer "$stamp" -print0 2> /dev/null)
 for v in "${OAUTH:-}" "${GHTOKEN:-}"; do

@@ -10,6 +10,10 @@ hands CD's waiting replies to the handler when the stage's run ends; the sweep f
 - **The replies runner:** a classify job queued over QUEUED_MINUTES gets one notice on its item, that the general
   tier's replies runner isn't taking work. GitHub cancels it after 24 hours queued, and notice skips a cancelled run.
 
+- **A finished draft CI never looked at:** a draft code PR whose head the factory finished over CI_SILENT_MINUTES ago, with
+  nothing said about CI there. factory-ci.yml hears of a CI run that ends, so one that never started would leave the draft
+  waiting in silence: it's asked to look, and says so on the PR.
+
 Usage: python3 -I reply_sweep.py
   Prints what it did, one JSON line each. Exit 2 when GitHub can't be read; one item that can't be read is logged
   and skipped, so it never stops the rest.
@@ -29,16 +33,20 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import ci_result  # noqa: E402
 import reply_act  # noqa: E402
 import reply_state  # noqa: E402
 import stages  # noqa: E402
+import unfinished  # noqa: E402
 import wait_notice  # noqa: E402
 
 STRANDED_MINUTES = 15
 QUEUED_MINUTES = 15
+CI_SILENT_MINUTES = 60
 # Only claims this recent are checked: the runs read are this window's (runs_since()), and a claim whose run can't
 # be seen must never read as stranded.
-CLAIM_HOURS = 24
+# Two days: a job no runner takes is cancelled by GitHub after 24 hours queued, and only then can its claim be released.
+CLAIM_HOURS = 48
 # An action whose claim starts a run, and the workflows that run, whose titles cite the claim as `claim-<id>`.
 # continue on a conflicted PR's row starts its resolve, in the PR's revise workflow.
 STARTS = {"continue": ("factory-resume.yml", "factory-release.yml", "factory-revise.yml", "factory-revise-doc.yml"),
@@ -53,6 +61,17 @@ WAITING_TEXT = ("The factory hasn't started reading your reply: its replies runn
 
 def iso(value):
     return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def ci_silent(pr, comments, app_id, now):
+    """Whether a draft's head was finished clean over CI_SILENT_MINUTES ago with nothing said of CI there since: neither
+    handed over nor reported. comments: the PR's and its issue's."""
+    if not pr.get("draft") or not unfinished.head_ready(comments, app_id, pr["number"], pr["head"]) \
+            or ci_result.marks(comments, app_id, pr["head"]):
+        return False
+    said = [c["created_at"] for c in comments if c.get("created_at")
+            and (unfinished.markers.read(c, unfinished.STOPPED, app_id) or {}).get("head") == pr["head"]]
+    return bool(said) and minutes_since(max(said), now) >= CI_SILENT_MINUTES
 
 
 def minutes_since(value, now):
@@ -205,6 +224,15 @@ class Sweep:
             out[run["id"]] = (run["display_title"], jobs)
         return out
 
+    def silent_drafts(self, item, now):
+        """The item's draft code PRs whose finished head CI never answered (ci_silent)."""
+        if item.get("issue") is None:
+            return []
+        drafts = [p for p in self.read_gh.issue_prs(item["issue"])
+                  if p["kind"] == "impl" and p.get("draft") and p.get("author") == self.app_id]
+        there = self.read_gh.comments(item["issue"]) if drafts else []
+        return [p["number"] for p in drafts if ci_silent(p, there + self.read_gh.comments(p["number"]), self.app_id, now)]
+
     def run(self, now=None):
         now = now or dt.datetime.now(dt.timezone.utc)
         log = []
@@ -220,6 +248,13 @@ class Sweep:
                 continue
             # A release PR is an item of its own, with no issue: its releases go on the PR.
             issue = read["item"]["issue"] or int(key.removeprefix("pr-"))
+            try:
+                # Not under a halt, where the look does nothing and leaves nothing to say it looked: every sweep would ask.
+                for pr in [] if read["state"].get("halted") else self.silent_drafts(read["item"], now):
+                    self.act_gh.dispatch("factory-ci.yml", {"pr": str(pr), "late": "true"})
+                    log.append({"item": key, "ci": "never looked at", "pr": pr})
+            except (reply_state.Failed, reply_act.Failed) as e:
+                log.append({"item": key, "ci": str(e)[:200]})
             try:
                 carried = dispatched(self.repo, read["claims"], now)
             except reply_state.Failed as e:

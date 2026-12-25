@@ -1,8 +1,10 @@
 import json
+import os
 import pathlib
 import re
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import split_parts as sp  # noqa: E402
@@ -40,6 +42,38 @@ class Split(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 sp.check_split(record, index, "D34")
+
+    def test_a_split_fixed_on_the_default_branch_is_read_there(self):
+        # The comment says to fix it there and re-run, and a re-run read the merge's own commit again.
+        env = {"REPO": "o/r", "PR": "9", "DEFAULT_BRANCH": "main", "GH_TOKEN": "r", "APP_TOKEN": "w", "RUN_URL": "https://r"}
+        bad = INDEX.replace("D34b", "D34x")
+        pull = {"merged_at": "2026-12-20T10:00:00Z", "merge_commit_sha": "m" * 40, "base": {"ref": "main"}, "user": APP,
+                "head": {"ref": "factory/7-split", "repo": {"full_name": "o/r"}}, "body": sp.SPLIT_MARKER + "\nThe split."}
+
+        class Filing(Exception):
+            """The rules held: it went on to file the parts."""
+
+        def api_list(token, path):
+            if path.endswith("/files"):
+                return [{"filename": "docs/current_work/planning/d34_big_thing_split.md"}]
+            if path.endswith("/comments"):
+                return [{"user": APP, "body": "<!-- factory-id: D34 -->"}]
+            raise Filing
+        for name, at_main, filed in (("fixed", INDEX, True), ("still broken", bad, False)):
+            read_at, said = [], []
+
+            def raw(token, repo, path, ref):
+                read_at.append(ref)
+                return RECORD if path.endswith("_split.md") else bad if ref == "m" * 40 else at_main
+            with self.subTest(name), mock.patch.dict(os.environ, env), mock.patch.object(sp, "raw", raw), \
+                    mock.patch.object(sp, "api", lambda *a: pull), mock.patch.object(sp, "api_list", api_list), \
+                    mock.patch.object(sp, "gh", lambda *a, data=None: said.append(data)):
+                if filed:
+                    self.assertRaises(Filing, sp.main)
+                else:
+                    self.assertEqual(sp.main(), 1)
+                    self.assertIn("no parts were filed", said[-1])
+                self.assertEqual(set(read_at), {"m" * 40, "main"})
 
     def test_reserved_id(self):
         comments = [{"user": {"id": 1}, "body": "<!-- factory-id: D99 -->"},

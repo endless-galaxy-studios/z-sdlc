@@ -623,9 +623,64 @@ def without_writer_markers(body):
 
 
 
+class FitPost(unittest.TestCase):
+    def test_a_comment_that_fits_is_left_alone(self):
+        self.assertEqual(guard.fit_post("**Hi**\n\n<sub>run</sub>\n", "x"), "**Hi**\n\n<sub>run</sub>\n")
+
+    def test_one_that_doesnt_is_cut_closed_and_says_so(self):
+        body = "\n".join(["**Stopped.**", "", "<details><summary>Notes</summary>", "", "```"] + ["é" * 60] * 900
+                         + ["```", "", "</details>", "", "<sub>factory plan · [run](u)</sub>"]) + "\n"
+        cut = guard.fit_post(body, "All of it is in the plan-result artifact.")
+        self.assertLessEqual(len(cut.encode()), guard.POST_LIMIT)
+        self.assertTrue(cut.startswith("**Stopped.**\n"))
+        self.assertTrue(cut.endswith("<sub>factory plan · [run](u)</sub>\n"))
+        self.assertEqual((cut.count("<details>"), cut.count("```") % 2), (cut.count("</details>"), 0))
+        self.assertRegex(cut, r"\*\*Cut to fit GitHub's limit:\*\* [0-9]+ more lines are left out\. All of it is in")
+
+
+class ResultSize(unittest.TestCase):
+    """Each stage's result passes through one environment variable, which takes 131,071 bytes: a longer one never started
+    the step that reads it."""
+
+    def most(self, s):
+        if "enum" in s:
+            return max(len(str(e)) for e in s["enum"]) + 2
+        kind = s["type"][0] if isinstance(s.get("type"), list) else s.get("type")
+        if kind == "string":
+            return s["maxLength"] + 2
+        if kind == "array":
+            return s["maxItems"] * (self.most(s["items"]) + 1) + 2
+        if kind == "object":
+            return sum(len(k) + 4 + self.most(v) for k, v in s.get("properties", {}).items()) + 2
+        return 8
+
+    def test_no_schema_lets_a_result_pass_the_limit(self):
+        for path in sorted(FACTORY.glob("*.schema.json")):
+            with self.subTest(path.name):
+                self.assertLess(self.most(json.loads(path.read_text())), 131_071)
+
+
 class LeftoversNotice(unittest.TestCase):
     """Files the agent left in the checkout without committing them (agent_job.sh bundle's leftovers): they never stop
     a result (CD, 2026-12-21), and the post says what wasn't published and where it's kept."""
+
+    def test_a_failed_upload_never_reads_as_kept(self):
+        raw = json.dumps({"n": 1, "paths": ["a.txt"], "kept": 1})
+        self.assertIn("in this run's leftovers artifact for 7 days", guard.leftovers_notice(raw, "success"))
+        said = guard.leftovers_notice(raw, "failure")
+        self.assertIn("Their upload failed, so nothing keeps them.", said)
+        self.assertNotIn("artifact for 7 days", said)
+
+    def test_a_questions_uncommitted_edits_are_said(self):
+        only = guard.leftovers_notice(json.dumps({"n": 0, "paths": [], "kept": 0, "edits": ["api/a.py", "api/b.py"]}))
+        self.assertTrue(only.startswith("**Lost:** the agent had changed "))
+        self.assertIn("api/a.py", only)
+        self.assertNotIn("Not published", only)
+        both = guard.leftovers_notice(json.dumps({"n": 1, "paths": ["a.txt"], "kept": 1, "edits": ["api/a.py"]}))
+        self.assertIn("**Not published:**", both)
+        self.assertIn("\n\n**Lost:**", both)
+        for bad in ({"n": 0, "paths": [], "kept": 0}, {"n": 0, "paths": [], "kept": 0, "edits": [1]}):
+            self.assertEqual(guard.leftovers_notice(json.dumps(bad)), guard.LEFTOVERS_UNREADABLE)
 
     def test_none(self):
         self.assertEqual(guard.leftovers_notice(""), "")
@@ -1793,13 +1848,33 @@ class Revise(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {**env, "STOPPED_BASE": "maybe"}), self.assertRaises(guard.Refused):
             guard.stopped_marker(self.ok(), HEAD)
 
-    def test_a_code_revision_with_no_checks_says_so(self):
+    def test_requests_left_unanswered_are_kept_and_said(self):
+        asked = ('<!-- factory-replies: {"v":1,"from":"2026-12-14T10:00:00Z","action":"revise",'
+                 '"replies":{"review":[21],"comment":[13]},"run":5,"done":true} -->')
+        result = self.ok(unanswered=["comment:13"])
+        env = {"REVISION_LEDGER": asked, "RUN_URL": "https://github.com/o/r/actions/runs/5", "PR": "40"}
+        with mock.patch.dict(os.environ, env):
+            line = guard.revision_ledger(result)
+            body = guard.revise_comment(result, 1, 3, env["RUN_URL"], [], ledger=line, head=HEAD)
+            # Out of time: every request is kept, as before, whatever its answers cover.
+            late = guard.revision_ledger({**result, "status": "escalated",
+                                          "findings": [{"severity": "major", "summary": "Unfinished: x", "location": "a"}]})
+        self.assertIn('"replies":{"review":[21]},"run":5,"done":true,"left":{"comment":[13]}}', line)
+        self.assertIn("**Not answered yet:** [comment 13](https://github.com/o/r/pull/40#issuecomment-13).", body)
+        self.assertIn('"action":"stopped","replies":{"review":[21],"comment":[13]}', late)
+        self.assertNotIn('"left"', late)
+        # Nothing reads it as finished.
+        self.assertFalse(guard.unfinished_records.result_ready(result))
+        self.assertEqual(guard.unfinished_records.result_work(result), "revision")
+        self.assertNotIn("Not answered yet", guard.revise_comment(self.ok(), 1, 3, "https://r", [], ledger=LEDGER, head=HEAD))
+
+    def test_a_revision_with_no_checks_says_so(self):
         body = guard.revise_comment(self.ok(verification=[]), 1, 3, "https://r", [], ledger=LEDGER, head=HEAD)
         self.assertEqual(markers.find(body.split("\n", 2)[2], "verification"), {"v": 1, "head": HEAD, "verification": []})
         self.assertIn("### How it was verified\n\nNo checks recorded for this revision.\n", body)
-        # A doc revision (no head) with none says nothing.
+        # A doc revision (no head) says so as well, with no copy.
         doc = guard.revise_comment(self.ok(verification=[]), 1, 3, "https://r", [], ledger=LEDGER)
-        self.assertNotIn("How it was verified", doc)
+        self.assertIn("### How it was verified\n\nNo checks recorded for this revision.\n", doc)
         self.assertNotIn("factory-verification", doc)
 
     def test_a_copy_past_the_cap_is_left_out_of_the_comment(self):

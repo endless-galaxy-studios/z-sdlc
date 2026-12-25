@@ -820,12 +820,26 @@ class Advance(Steps):
                 self.assertEqual(kinds.count("dispatch"), len(want))
                 self.assertTrue(all(w["token"] == "job" for w in writes if w.get("call", [""])[:2] == ["workflow", "run"]))
 
-    def test_a_plan_pr_that_added_no_plan_starts_nothing(self):
-        results, _, writes = self.merged({"pr": "45", "issue_number": "7", "route": "plan"},
-                                         {"repos/o/r/pulls/45/files": [{"status": "modified", "filename": self.PLAN}]})
-        self.assertEqual(results[-1].returncode, 1)
-        self.assertIn("PR #45 added no plan", results[-1].stdout)
-        self.assertEqual([w for w in writes if "call" in w], [], "no notice, no dispatch")
+    def test_a_plan_pr_starts_the_plan_it_approves_or_says_why_not(self):
+        other = self.PLAN.replace("d12_", "d13_")
+        self.assertNotEqual(other, self.PLAN)
+        route = {"pr": "45", "issue_number": "7", "route": "plan"}
+        for name, files, started in (
+                ("added, beside one it changed", [("modified", other), ("added", self.PLAN)], self.PLAN),
+                ("the only one it changed", [("modified", self.PLAN), ("modified", "docs/_index.md")], self.PLAN),
+                ("two changed", [("modified", self.PLAN), ("modified", other)], None),
+                ("removed", [("removed", self.PLAN)], None), ("none", [("modified", "docs/_index.md")], None)):
+            with self.subTest(name):
+                results, _, writes = self.merged(route, {"repos/o/r/pulls/45/files": [
+                    {"status": status, "filename": path} for status, path in files]})
+                calls = [w["call"] for w in writes if "call" in w]
+                if started:
+                    self.assertEqual(results[-1].returncode, 0, results[-1].stderr)
+                    self.assertIn(f"plan={started}", str(calls[-1]))
+                else:
+                    self.assertEqual(results[-1].returncode, 1)
+                    self.assertEqual([c[:2] for c in calls], [["issue", "comment"]], "said, and nothing started")
+                    self.assertIn("**Nothing started:** #45 merged", str(calls[0]))
 
     def test_a_large_body_passes_only_its_checklist_to_the_filer(self):
         # An execution PR's body may be up to 60,000 bytes, more than a dispatch's inputs hold once encoded: only

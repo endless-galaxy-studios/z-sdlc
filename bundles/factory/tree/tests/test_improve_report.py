@@ -90,6 +90,13 @@ class Render(unittest.TestCase):
         items = state(body)["items"]
         self.assertEqual([(i["n"], i["e"]) for i in items], [(1, ["review:1"])])
 
+    def test_a_week_too_long_to_read_whole_says_so(self):
+        d = digest([signal("review:1")])
+        self.assertNotIn("Not all of the week was read", ir.render(d, result(proposal(evidence=["review:1"])), "https://run")[1])
+        d["dropped_signals"] = 12
+        self.assertIn("**Not all of the week was read:** 12 more signals past the 1 the analysis takes were left out.",
+                      ir.render(d, result(proposal(evidence=["review:1"])), "https://run")[1])
+
     def test_headline_cap_sections_and_ranking(self):
         sigs = [signal(f"review:{i}") for i in range(1, 9)]
         props = [proposal(f"P{i}", evidence=[f"review:{i}"], severity="low") for i in range(1, 7)]

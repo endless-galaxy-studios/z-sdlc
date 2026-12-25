@@ -78,7 +78,7 @@ jobs:
           fi
           # What the writer acts on, bounded: the PRs to resolve and the held, each with at most 10 conflicted files, and
           # those past this sweep's resolves, which wait their turn (their notice: the PR and its head alone).
-          echo "found=$(jq -c '{merged, resolve: [.resolve[] | .conflicted |= .[0:10]], held: [.held[] | .conflicted |= .[0:10]],
+          echo "found=$(jq -c '{merged, resolve: [.resolve[] | .total = (.conflicted | length) | .conflicted |= .[0:10]], held: [.held[] | .conflicted |= .[0:10]],
                                 waiting: [.waiting[] | {pr, head}]}' \
             "$RUNNER_TEMP/conflicts.json")" >> "$GITHUB_OUTPUT"
           echo "act=$(jq -r 'if (.resolve | length) + (.held | length) + (.waiting | length) > 0 then "yes" else "no" end' \
@@ -173,7 +173,7 @@ jobs:
             fi
             if GH_TOKEN="$ACTIONS_TOKEN" gh workflow run "$workflow" --ref "$DEFAULT_BRANCH" -f pr="$pr" \
                  -f requester=factory-conflicts -f resolve=true; then
-              python3 -I .github/factory/resolve_notice.py started "$pr" "$head" "$merged" "$RUNNER_TEMP/conflicted.json" \
+              python3 -I .github/factory/resolve_notice.py started "$pr" "$head" "$merged" "$RUNNER_TEMP/conflicted.json" "$(jq -r '.total // 0' <<< "$entry")" \
                 || failed=1
               echo "Resolving PR #$pr ($workflow)" >> "$GITHUB_STEP_SUMMARY"
             else

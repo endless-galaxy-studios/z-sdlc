@@ -624,7 +624,7 @@ class Workflows(unittest.TestCase):
                 results |= {k: "skipped" for k, v in step["env"].items() if str(v).endswith(".result }}")}
                 r = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, env={
                     "PATH": f"{tmp}:{os.environ['PATH']}", **results, **inputs, "SMOKE": "failure", "GH_REPO": "o/r",
-                    "GH_TOKEN": "app", "ISSUE_NUMBER": "7", "PR": "40", "RUN_URL": "https://run",
+                    "GH_TOKEN": "app", "ISSUE_NUMBER": "7", "PR": "40", "RUN_URL": "https://run", "GITHUB_RUN_ID": "9",
                     "LOG": str(tmp / "log"),
                     "FAKE": json.dumps({"issue comment": [], "issues/40/comments": [], "labels/factory:revise": []})})
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -632,7 +632,10 @@ class Workflows(unittest.TestCase):
                 # The label that asked for a revision goes, so it can ask again.
                 labels = [s for s in said if "labels/factory:revise" in s]
                 self.assertEqual(len(labels), int(workflow.startswith("factory-revise") and not inputs))
-                said = [s for s in said if s not in labels]
+                # A CI fix's report first reads the PR's head, whose "fixing it" it undoes.
+                looked = [s for s in said if s.startswith("api repos/o/r/pulls/40 --jq")]
+                self.assertEqual(len(looked), int("CI_RUN" in inputs))
+                said = [s for s in said if s not in labels + looked]
                 self.assertEqual(len(said), 1, said)
                 self.assertTrue(set(job["permissions"]) & {"issues", "pull-requests"}, "the fallback token may post")
                 self.assertIn("didn't start ([run](https://run)): its wait for the factory's smoke test failed",

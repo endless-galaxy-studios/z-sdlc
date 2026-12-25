@@ -329,7 +329,11 @@ if [ "$kind" = resolve ] || [ "$kind" = ci ]; then
       continuation) words="the factory carries this PR on from its head, and a push now would strand that" ;;
       *) words="another revision of this PR is queued or running" ;;
     esac
-    say "**The CI fix is held:** $words. The PR stays a draft; CI's next run on it, or your review, decides what's next."
+    # Its first line undoes the "fixing it" the factory posted for this head (ci_result.py acted): CI red here again is
+    # acted on again.
+    say "<!-- factory-ci: {\"v\":1,\"head\":\"$sha\",\"action\":\"held\",\"run\":$GITHUB_RUN_ID} -->
+
+**The CI fix is held:** $words. The PR stays a draft; CI's next run on it, or your review, decides what's next."
     echo "Held the CI fix of PR #$PR ($why) at ${sha:0:12}" >> "$GITHUB_STEP_SUMMARY"
     exit 0
   fi

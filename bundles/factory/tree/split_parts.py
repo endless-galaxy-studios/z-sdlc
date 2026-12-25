@@ -203,10 +203,15 @@ def main():
         if mine != parent:
             raise Stop(f"the split record is for {parent}, but this issue's deliverable is {mine or 'unreserved'}")
         merge = pull["merge_commit_sha"]
-        try:
-            parts = check_split(raw(read, repo, record_path, merge), raw(read, repo, "docs/_index.md", merge), parent)
-        except ValueError as e:
-            raise Stop(f"the merged split doesn't follow the rules: {e}")
+        # As merged; when that breaks the rules, as the default branch has it now, where CD fixes it before a re-run.
+        for at in (merge, default):
+            try:
+                parts = check_split(raw(read, repo, record_path, at), raw(read, repo, "docs/_index.md", at), parent)
+                break
+            except ValueError as e:
+                why = e
+        else:
+            raise Stop(f"the merged split doesn't follow the rules: {why}")
     except Stop as e:
         comment(f"**The split in PR #{pr} was merged, but no parts were filed:** {e}. Fix it on `{default}` "
                 f"(the split record and the catalog rows), then re-run the factory-split workflow for PR #{pr}.")

@@ -345,9 +345,12 @@ print(bad[0] if bad else "")' "$here" "$stage")
     head=$(cat "$RUNNER_TEMP/out/head")
     now=$(git ls-remote "$remote" "refs/heads/$branch" | cut -f1)
     if [ -n "$now" ] && [ "$now" != "$head" ]; then
-      echo "::error::$branch already exists (an open factory PR?); close it and delete the branch, then re-run"; exit 1
+      echo "::error::$branch already exists (an open factory PR?); close it and delete the branch, then re-run" >&2; exit 1
     fi
-    [ -n "$now" ] || git -c core.hooksPath=/dev/null push --quiet "$remote" "$head:refs/heads/$branch"
+    # pushed=yes only when this call made the branch: the writer deletes no other when its PR can't be opened.
+    if [ -n "$now" ]; then echo "pushed=no"; exit 0; fi
+    git -c core.hooksPath=/dev/null push --quiet "$remote" "$head:refs/heads/$branch"
+    echo "pushed=yes"
     ;;
 
   keep-both)

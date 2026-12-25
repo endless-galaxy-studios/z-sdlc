@@ -458,7 +458,6 @@ jobs:
         --security-opt seccomp=/etc/factory-runner/seccomp-bwrap.json
         --security-opt systempaths=unconfined
     outputs:
-      result: ${{ steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
       # The base the agent's commits sit on (the package step measures it), which the writer job checks them from.
       base: ${{ steps.package.outputs.base || steps.prepare.outputs.base }}
       prepared: ${{ steps.prepare.outcome }}
@@ -476,6 +475,7 @@ jobs:
       # What the external review found, or why one that was needed didn't run (external_review.py): the PR's words.
       external-review: ${{ steps.external.outputs.record }}
       leftovers: ${{ steps.package.outputs.leftovers }}
+      leftovers-upload: ${{ steps.leftovers-upload.outcome }}
       bundle: ${{ steps.package.outputs.bundle }}
       # Cost, turns and models for the PR's agent record.
       # Which knowledge files the agents opened (knowledge_record.py), for the writer's dropdown.
@@ -485,7 +485,9 @@ jobs:
       lost-log: ${{ steps.lost.outputs.saved }}
       # A run lost with no result whose MCP check passed, and whose session and work tree the keep step let it save:
       # resumable like a question.
-      resumable: ${{ steps.lost.outputs.resumable }}
+      # Only once its session is uploaded; and whether its work went with it.
+      resumable: ${{ steps.lost-session.outcome == 'success' && steps.lost.outputs.resumable || '' }}
+      work-saved: ${{ steps.lost.outputs.work-saved }}
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
       # A headless run ends with the orchestrator's turn: agents run in the foreground.
@@ -558,12 +560,18 @@ jobs:
           # question, or at its time budget, is, and a lost run with no execution file (a time-limit kill, a crash, a
           # usage stop) isn't. Only this workflow's own artifact counts, from a run on the default branch, and only its
           # named files are taken from it.
+          # Only for CD's reply (the handler's claim) or this same run started again (a lifted halt, a re-run): a start of any
+          # other kind, factory:ready-to-plan on a plan CD closed among them, plans afresh and never takes up an old session.
           resume=no
           restored=no
           soft_prior=
           tree="This is a fresh container: the working tree is back at main, and nothing from the earlier run survives in it, committed or not, so re-create what you need."
           art=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=factory-session-$ISSUE_NUMBER-$STAGE&per_page=1" \
                 --jq '.artifacts[0] | select(.expired == false) | "\(.id) \(.workflow_run.id)"' 2> /dev/null || true)
+          if [ -n "$art" ] && [ -z "${REPLY_CLAIM:-}" ] && [ "${art##* }" != "$GITHUB_RUN_ID" ]; then
+            echo "An earlier session of this issue's planning is kept, and this start isn't CD's reply to it: planning afresh." >> "$GITHUB_STEP_SUMMARY"
+            art=
+          fi
           if [ -n "$art" ]; then
             read -r art_id art_run <<< "$art"
             origin=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$art_run" --jq '"\(.path) \(.head_branch)"' 2> /dev/null || true)
@@ -879,13 +887,15 @@ jobs:
         with:
           name: plan-bundle
           path: ${{ runner.temp }}/plan/plan.bundle
-          retention-days: 7
+          # As long as GitHub allows a re-run of the jobs that read it.
+          retention-days: 30
           if-no-files-found: error
 
       # What the agent left in the checkout without committing it (agent_job.sh bundle, leftovers.py): untracked files
       # never stop a result from publishing, so they're kept here, size-capped, for CD to fetch one that was meant to be
       # part of the work. The post names them (LEFTOVERS).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: leftovers-upload
         if: always() && steps.package.outputs.leftovers != ''
         continue-on-error: true
         with:
@@ -973,7 +983,10 @@ jobs:
               # Saved from the base its commits sit on, as the package step measures it, or restore refuses them.
               measured=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" base "$BASE" "$MAIN" | sed -n 's/^base=//p') || true
               if [[ $measured =~ ^[0-9a-f]{40}$ ]] && [ "$measured" = "$MAIN" ]; then BASE=$MAIN; fi
-              /usr/local/bin/python3 -I "$CHECKS/resume_state.py" save "$RUNNER_TEMP/session" "$BASE" >> "$GITHUB_STEP_SUMMARY" || true
+              # It says saved=no, and exits 0, for work too big to keep.
+              kept=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" save "$RUNNER_TEMP/session" "$BASE") || kept=""
+              echo "$kept" >> "$GITHUB_STEP_SUMMARY"
+              if [ "$kept" = saved=yes ]; then echo "work-saved=yes" >> "$GITHUB_OUTPUT"; fi
             fi
             echo "resumable=yes" >> "$GITHUB_OUTPUT"
             echo "Resumable: its session is kept for a restart." >> "$GITHUB_STEP_SUMMARY"
@@ -989,6 +1002,7 @@ jobs:
 
       # A run that ended with no result: its session and work, for the restart CD's reply starts.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: lost-session
         if: always() && steps.keep.outputs.resume == 'yes' && steps.lost.outputs.resumable == 'yes'
         continue-on-error: true
         with:
@@ -1026,6 +1040,29 @@ jobs:
           path: ${{ runner.temp }}/metrics/metrics.json
           retention-days: 35
 
+      # The result goes to the next job as a file, never as a job output: GitHub drops a whole output, saying so only in
+      # the log, when its log masking would change any part of it (`Bearer owner` in a spec was enough). Kept when a
+      # later check here refuses the work, too. Empty when no agent ran or it returned nothing.
+      - name: Keep the result for the next job
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RESULT: ${{ steps.resumed.outputs.structured_output || steps.fresh.outputs.structured_output }}
+        run: |
+          install -d "$RUNNER_TEMP/result"
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result/result.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: plan-result
+          path: ${{ runner.temp }}/result
+          # As long as GitHub allows a re-run, so the result is still there for one.
+          retention-days: 30
+          if-no-files-found: error
+          # A re-run of this job replaces the earlier attempt's.
+          overwrite: true
+
       - name: Remove the agent's repository
         if: always()
         shell: bash
@@ -1062,6 +1099,17 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-result
+          path: ${{ runner.temp }}/result
+
+      - name: Read the agent's result
+        id: result
+        run: |
+          json=$(cat "$RUNNER_TEMP/result/result.json")
+          echo "json=$json" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.outputs.bundle == 'yes'
         with:
           name: plan-bundle
@@ -1072,10 +1120,11 @@ jobs:
         if: needs.plan.outputs.bundle == 'yes'
         env:
           BASE: ${{ needs.plan.outputs.base }}
-          RESULT: ${{ needs.plan.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           KNOWLEDGE: ${{ needs.plan.outputs.knowledge }}
           MCP_SOFT: ${{ needs.plan.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.plan.outputs.leftovers }}
+          LEFTOVERS_UPLOAD: ${{ needs.plan.outputs.leftovers-upload }}
           EXTERNAL_REVIEW: ${{ needs.plan.outputs.external-review }}
           DELIVERABLE: ${{ needs.claim.outputs.id }}
           READ_TOKEN: ${{ github.token }}
@@ -1130,12 +1179,17 @@ jobs:
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
           # A re-run of this job after its push finds the branch at this head, and its PR if it was opened: it goes
           # on to report. A branch anywhere else is another run's.
-          .github/factory/factory_branch.sh create "$BRANCH"
+          # Looked for before the push: a list that can't be read fails this step with nothing pushed.
           url=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // ""')
+          made=$(.github/factory/factory_branch.sh create "$BRANCH")
           if [ -z "$url" ] && ! url=$(gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" \
                                       --title "$(cat "$RUNNER_TEMP/out/title")" --body-file "$RUNNER_TEMP/out/pr-body.md"); then
-            git -c core.hooksPath=/dev/null push --quiet "$remote" --delete "$BRANCH" || true
-            echo "::error::opening the PR failed; the branch was deleted"; exit 1
+            # Only the branch this attempt pushed: one that was there may hold an open PR, which deleting it would close.
+            if [ "$made" = pushed=yes ]; then
+              git -c core.hooksPath=/dev/null push --quiet "$remote" --delete "$BRANCH" || true
+              echo "::error::opening the PR failed; the branch was deleted"; exit 1
+            fi
+            echo "::error::opening the PR failed; $BRANCH was there before this attempt, so it's kept: re-run the failed jobs"; exit 1
           fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "${STAGE^} PR: $url" >> "$GITHUB_STEP_SUMMARY"
@@ -1153,12 +1207,13 @@ jobs:
           STAGE: ${{ needs.claim.outputs.stage }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.plan.outputs.result }}
+          RESULT: ${{ steps.result.outputs.json }}
           PR_URL: ${{ steps.pr.outputs.url }}
           PARTS: ${{ steps.check.outputs.parts }}
           KNOWLEDGE: ${{ needs.plan.outputs.knowledge }}
           MCP_SOFT: ${{ needs.plan.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.plan.outputs.leftovers }}
+          LEFTOVERS_UPLOAD: ${{ needs.plan.outputs.leftovers-upload }}
           EXTERNAL_REVIEW: ${{ needs.plan.outputs.external-review }}
         run: |
           set -euo pipefail
@@ -1209,10 +1264,11 @@ jobs:
               fi
             } > comment.md
           fi
-          # An optional MCP service the run went without: a PR carries the notice in its body; these comments are the
-          # only place a run that opened none says it.
+          # What the run leaves CD (what to do by hand, the questions that didn't stop it), and an optional MCP service it
+          # went without: a PR carries them in its body; these comments are the only place a run that opened none says them.
           case "$status" in
             needs-input|rescope|failed)
+              python3 -I .github/factory/implement_guard.py stop-notes result.json >> comment.md
               python3 -I .github/factory/implement_guard.py soft-notice result.json >> comment.md \
                 || printf '\n%s\n' "An optional service may have been unavailable to this run; the factory could not build the notice." >> comment.md ;;
           esac
@@ -1221,6 +1277,7 @@ jobs:
           python3 -I .github/factory/knowledge_record.py render --room "$(wc -c < comment.md)" >> comment.md || true
           printf '\n<sub>factory plan · [run](%s)</sub>\n' "$RUN_URL" >> comment.md
           # Once: a re-run of this job after a failed label change finds the comment it posted (report.sh said).
+          python3 -I .github/factory/implement_guard.py fit comment.md plan-result
           .github/factory/report.sh said "$ISSUE_NUMBER" comment.md || gh issue comment "$ISSUE_NUMBER" -F comment.md
           case "$status" in
             awaiting-approval|escalated|split) new="" ;;
@@ -1267,6 +1324,7 @@ jobs:
           LOST: ${{ needs.plan.outputs.lost }}
           LOST_LOG: ${{ needs.plan.outputs.lost-log }}
           RESUMABLE: ${{ needs.plan.outputs.resumable }}
+          WORK_SAVED: ${{ needs.plan.outputs.work-saved }}
           APP_TOKEN: ${{ steps.app.outputs.token }}
           WRITER: ${{ needs.writer.result }}
           CHECKED: ${{ needs.writer.outputs.checked }}
@@ -1283,7 +1341,9 @@ jobs:
           # App with the stage marker (D1), so CD's reply continues it instead of starting over.
           # (Only after a passed MCP check, a backstop to the keep step, which decides whether a session was saved.)
           if [ "$PLAN" = failure ] && [ "$MCPCHECK" = success ] && [ -n "$LOST" ] && [ "$RESUMABLE" = yes ] && [ -n "$APP_TOKEN" ]; then
-            body=$(printf '<!-- factory-stage: plan -->\n**Planning stopped before it finished:** the agent %s. Its session and its work so far are saved.\n\n_Reply on this issue to continue from where it stopped._\n\n<sub>factory plan · [run](%s)</sub>\n' "$LOST" "$RUN_URL")
+            saved="Its session and its work so far are saved."
+            if [ "$WORK_SAVED" != yes ]; then saved="Its session is saved, but the files it had written could not be: it writes them again."; fi
+            body=$(printf '<!-- factory-stage: plan -->\n**Planning stopped before it finished:** the agent %s. %s\n\n_Reply on this issue to continue from where it stopped._\n\n<sub>factory plan · [run](%s)</sub>\n' "$LOST" "$saved" "$RUN_URL")
             GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE_NUMBER" --body "$body"
             # report.sh's property labels, inline: a failure report posts even when a checkout would fail
             # (test_report.py holds this copy to report.sh's list).
@@ -1317,11 +1377,12 @@ jobs:
           elif [ "$PLAN" = failure ] && [ -n "$LOST" ]; then
             why="The planning agent $LOST."
             if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (plan-session-log)."; fi
+          elif [ "$PLAN" = failure ] && [ "$RAN" = success ]; then why="The agent finished, but a step after it failed (combining the optional services' record, or uploading the plan, its session or its result); the run page says which."
           elif [ "$PLAN" = failure ]; then why="The planning agent failed: it may have run out of plan usage, hit its time or turn limit, or returned no result."
           elif [ "$WRITER" = failure ] && [ "$CONFLICT" = yes ]; then why="The default branch changed what this run touched while it ran. A workflow changed there too, so the commits had to move onto it to be pushed, and they don't apply there. Its commits are in the run's plan-bundle artifact; a re-run starts the agent again from the default branch."
           elif [ "$WRITER" = failure ] && [ "$CHECKED" = failure ]; then why="The plan was refused (only docs/ may change, and the document needs its Approval Brief; the run page says which)."
           elif [ "$WRITER" = failure ] && [ "$PUBLISHED" = failure ]; then why="The plan could not be pushed or its PR could not be opened; the run page says which."
-          else why="The result could not be reported."; fi
+          else why="The result could not be read or reported."; fi
           if [ -n "$PR_URL" ]; then next="The PR is open ($PR_URL). Re-run the failed jobs: the writer job keeps the PR and finishes the report."; fi
           gh issue comment "$ISSUE_NUMBER" --body "Factory plan failed ([run]($RUN_URL)). $why $next"
 

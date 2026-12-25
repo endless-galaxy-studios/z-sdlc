@@ -587,7 +587,16 @@ class Bundle(Repo):
         self.assertIn("::warning::the agent asked with changes to tracked files uncommitted; they're not published:\n  a.txt",
                       r.stdout)
         self.assertTrue(self.bundle.exists())
-        self.assertEqual(self.lines("output"), ["bundle=yes"])
+        # The question's comment names it too: nothing publishes or keeps it.
+        self.assertEqual(self.lines("output"), ['leftovers={"n":0,"paths":[],"kept":0,"edits":["a.txt"]}', "bundle=yes"])
+
+    def test_a_question_before_any_commit_names_what_it_left(self):
+        (self.repo / "a.txt").write_text("changed\n")
+        (self.repo / "new.txt").write_text("new\n")
+        r = self.bundle_run("needs-input", "needs-input?")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.bundle.exists())
+        self.assertEqual(self.lines("output"), ['leftovers={"n":1,"paths":["new.txt"],"kept":1,"edits":["a.txt"]}'])
 
     def test_uncommitted_changes_are_refused_after_bundling(self):
         self.commit()

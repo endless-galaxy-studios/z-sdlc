@@ -37,7 +37,8 @@ import settings  # noqa: E402
 def thread(gh, issue, pr):
     """(the PR's comments, everything written on the PR and the issue), as the reply handler reads them."""
     on_pr, reviews = gh.comments(pr), gh.reviews(pr)
-    return on_pr, [*on_pr, *reviews, *reply_state.as_submitted(reviews, gh.inline(pr)), *gh.comments(issue)]
+    return on_pr, [*on_pr, *reply_state.with_words(reviews), *reply_state.as_submitted(reviews, gh.inline(pr)),
+                   *gh.comments(issue)]
 
 
 def last_done(state):

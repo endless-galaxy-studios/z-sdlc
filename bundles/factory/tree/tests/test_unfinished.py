@@ -608,6 +608,29 @@ class Report(unittest.TestCase):
                                  {"v": 1, "pr": 45, "head": HEAD, "run": 9, "work": work,
                                   **({"ready": True} if work == "done" else {})})
 
+    def test_done_with_a_gate_to_pass_is_never_announced_as_finished(self):
+        plan_path, passed = f"repos/o/r/contents/{Continue.PLAN}", gates_passed(45)
+        done = dict(result(status="done"), findings=[])
+        for fixture, says in (({plan_path: GATED, "repos/o/r/issues/45/comments": passed[:2]}, "has not passed on this PR"),
+                              ({}, "could not read its production gates")):
+            r, body = self.comment(done, plan=Continue.PLAN, continue_pr="45", fixture=fixture, tier=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("**Execution says it is finished on** https://github.com/o/r/pull/45", body)
+            self.assertIn(says, body)
+            self.assertIn("The PR stays a draft.", body)
+            self.assertIn(f"-f continue_pr=45 -f plan={Continue.PLAN}`", body)
+            self.assertNotIn("every production gate is done", body)
+            self.assertNotIn('"ready":true', body)
+            # What the command, and CD's carry-on, go on from: implement refuses a head with no gate passed and no record.
+            record = markers.read(by_app(body), "unfinished", APP)
+            self.assertEqual((record["pr"], record["head"], record["plan"]), (45, HEAD, Continue.PLAN))
+            self.assertIn("A production gate of the plan has not passed", record["left"])
+        r, body = self.comment(done, plan=Continue.PLAN, continue_pr="45", tier=True,
+                               fixture={plan_path: GATED, "repos/o/r/issues/45/comments": passed})
+        self.assertIn("every production gate is done", body)
+        self.assertIn('"ready":true', body)
+        self.assertIsNone(markers.read(by_app(body), "unfinished", APP))
+
     def test_an_execution_records_the_gates_its_plan_still_has(self):
         # An execution that stops short of its plan's production gates (escalated for CD's decision, rule 17) has
         # work left however its review ended; one past every gate, or a gate result it can't read, says so too. With
@@ -615,8 +638,11 @@ class Report(unittest.TestCase):
         passed = gates_passed(45)
         plan_path = f"repos/o/r/contents/{Continue.PLAN}"
         decision = escalated("A decision for you")
-        # A done execution ran its last phase, which every gate comes before: nothing is read.
-        for res, fixture, work in ((dict(result(status="done"), findings=[]), {}, "done"),
+        # One that says it's done is held to the same: its word alone announced every gate passed.
+        done = dict(result(status="done"), findings=[])
+        for res, fixture, work in ((done, {plan_path: GATED, "repos/o/r/issues/45/comments": passed}, "done"),
+                                   (done, {plan_path: GATED, "repos/o/r/issues/45/comments": passed[:2]}, "execution"),
+                                   (done, {}, "execution"),
                                    (decision, {plan_path: GATED, "repos/o/r/issues/45/comments": passed}, "done"),
                                    (decision, {plan_path: GATED, "repos/o/r/issues/45/comments": passed[:2]},
                                     "execution"),
@@ -706,7 +732,7 @@ class Report(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(body.startswith(f"<!-- factory-stage: execute plan={Continue.PLAN} -->\n"), body)
         self.assertIn("The work it committed couldn't be published, so your answer starts it again. Its commits are in "
-                      "this run's implement-bundle artifact for 7 days.", body)
+                      "this run's implement-bundle artifact for 30 days.", body)
         self.assertNotIn("factory-unfinished", body)
         # A continued PR's: the answer carries on from the PR as the earlier run left it.
         r, body = self.comment(ask, plan=Continue.PLAN, continue_pr="45", pr_url="", bundle="yes")
@@ -756,11 +782,13 @@ class QuestionWiring(unittest.TestCase):
 
     def test_a_continued_question_rewrites_the_prs_description(self):
         run = self.steps()["pr"]["run"]
-        self.assertIn('[ "$STATUS" = needs-input ]; then\n    gh api -X PATCH', run)
+        rewrites = run[run.index('[ "$STATUS" = needs-input ]; then\n'):]
+        self.assertLess(rewrites.index("gh api -X PATCH"), rewrites.index("\n  elif "))
         # The head is recorded (url) before the description update, which may fail without losing the question's PR.
         self.assertLess(run.index('echo "url=$GITHUB_SERVER_URL/$GH_REPO/pull/$CONTINUE_PR"'), run.index("gh api -X PATCH"))
-        # A failed lookup goes on to open the PR, whose failure deletes the branch, rather than leave it behind.
-        self.assertIn("""--json url --jq '.[0].url // ""') || url=\"\"""", run)
+        # A lookup that fails stops the step, with the branch left for a re-run, which finds it at its own head
+        # (test_publish_step.py): going on to open a second PR deleted the first one's branch.
+        self.assertIn("""--json url --jq '.[0].url // ""')\n""", run)
 
     def test_the_package_step_bundles_a_question_only_with_commits(self):
         # The rendered step's own decision, run in a repository: none past the base bundles nothing, one bundles it.
@@ -780,8 +808,9 @@ class QuestionWiring(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 return r.stdout.split()
 
-            for status in ("needs-input", "done"):
-                self.assertEqual(publishing(status), ["done", "escalated", "unfinished", "awaiting-approval"], status)
+            # With none, the question goes through the step all the same, which names what it left uncommitted.
+            self.assertEqual(publishing("needs-input"), ["needs-input?"])
+            self.assertEqual(publishing("done"), ["done", "escalated", "unfinished", "awaiting-approval"])
             subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "phase 1"], cwd=repo, check=True)
             self.assertEqual(publishing("needs-input"), ["needs-input"])
             self.assertEqual(publishing("done"), ["done", "escalated", "unfinished", "awaiting-approval"])

@@ -46,11 +46,15 @@ class Check(unittest.TestCase):
         for bad in (result(spec=no_spec),  # reproduced needs its spec
                     result(status="partially-reproduced", spec=no_spec),
                     result(status="blocked", spec=no_spec),  # blocked says why
-                    result(status="not-reproduced", spec=no_spec, reason="x", tried=[])):  # and what was tried
+                    result(status="not-reproduced", reason="x", tried=[])):  # and what was tried
             with self.subTest(bad=bad["status"]), self.assertRaises(rr.Refused):
                 rr.check(bad)
         rr.check(result(status="blocked", spec=no_spec, reason="UNAVAILABLE: browser host (no answer)"))
         rr.check(result(status="not-reproduced", reason="The issue doesn't say which deck.", tried=["x"]))
+        # One that tried nothing lists nothing, and is posted as not tried.
+        nothing = result(status="not-reproduced", spec=no_spec, reason="The test data has no such deck.", tried=[])
+        rr.check(nothing)
+        self.assertIn(rr.UNTRIED, rr.comment(nothing, "42", RUN))
 
     def test_the_spec_path_is_a_kept_specs(self):
         for path in ("e2e/score.spec.ts", "../e2e/repro-42-x.spec.ts", "/abs/repro-42-x.spec.ts",
@@ -101,6 +105,26 @@ class Comment(unittest.TestCase):
         self.assertIn("**What would change it:** Which deck\\?", body)
         self.assertNotIn("### The reproducing spec", body)
         self.assertNotIn(markers.LEFT_OUT, body)
+        # It wrote no spec, so nothing was tried in the browser, and it never says the steps behaved.
+        self.assertIn(rr.UNTRIED, body)
+        self.assertNotIn("all behaved", body)
+
+    def test_a_run_that_never_opened_the_browser_rules_nothing_in_or_out(self):
+        tried = result(status="not-reproduced", reason="why")
+        for runs, words in ((3, rr.HEADLINE["not-reproduced"]), (None, rr.HEADLINE["not-reproduced"]), (0, rr.UNTRIED)):
+            self.assertIn(words, rr.comment(tried, "42", RUN, runs=runs), runs)
+        for status in ("reproduced", "partially-reproduced"):
+            r = result(status=status, reason="why")
+            for runs in (1, None):
+                self.assertIn(rr.HEADLINE[status], rr.comment(r, "42", RUN, runs=runs))
+            body = rr.comment(r, "42", RUN, runs=0)
+            self.assertIn(rr.UNPROVEN + "Planning goes on", body)
+            self.assertNotIn("**Reproduced", body)
+            self.assertIn("starts none", rr.comment(r, "42", RUN, runs=0, waiting=False))
+        # A blocked run ran none by its nature.
+        blocked = result(status="blocked", reason="why", spec={"path": "", "content": ""})
+        self.assertIn(rr.HEADLINE["blocked"], rr.comment(blocked, "42", RUN, runs=0))
+        self.assertEqual([rr.browser_runs(t) for t in ("0", "12", "", None, "x")], [0, 12, None, None, None])
 
     def test_the_spec_goes_before_the_question_does(self):
         # A long summary makes the question's marker longer than the line that says it was left out.
@@ -153,7 +177,7 @@ class Comment(unittest.TestCase):
             r = subprocess.run([sys.executable, "-I", str(FACTORY / "reproduce_report.py"), str(path), "42", RUN,
                                 str(pathlib.Path(tmp) / "out")], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertIn("reproduce-transcript", (pathlib.Path(tmp) / "out" / "comment.md").read_text())
+            self.assertIn("reproduce-result", (pathlib.Path(tmp) / "out" / "comment.md").read_text())
 
     def test_text_is_literal(self):
         body = rr.comment(result(summary="# heading <!-- x --> @someone #12"), "42", RUN)
@@ -199,10 +223,13 @@ class Comment(unittest.TestCase):
                                                   spec=result()["spec"] if status == "reproduced" else
                                                   {"path": "", "content": ""})))
                 env = {k: v for k, v in os.environ.items() if not k.startswith("EVIDENCE_")}
+                env["BROWSER_RUNS"] = "1" if status == "reproduced" else "0"
                 r = subprocess.run([sys.executable, "-I", str(FACTORY / "reproduce_report.py"), str(path), "42", RUN,
                                     str(pathlib.Path(tmp) / "out")], capture_output=True, text=True, env=env)
                 self.assertEqual(r.returncode, 0, r.stdout)
                 self.assertEqual((pathlib.Path(tmp) / "out" / "next").read_text().strip(), nxt)
+                text = (pathlib.Path(tmp) / "out" / "comment.md").read_text()
+                self.assertEqual("**No video:**" in text, status == "reproduced")  # one never opened missed none
             path.write_text(json.dumps(result(status="reproduced", spec={"path": "", "content": ""})))
             r = subprocess.run([sys.executable, "-I", str(FACTORY / "reproduce_report.py"), str(path), "42", RUN,
                                 str(pathlib.Path(tmp) / "out2")], capture_output=True, text=True)

@@ -141,11 +141,11 @@ Return JSON matching `.github/factory/revise.schema.json`:
 
 | Field | Rule |
 |---|---|
-| `status` | `done` (every request answered, and committed when anything changed: an answer alone needs no commit), `escalated` (committed with a critical or major finding open, or a test that wouldn't pass), `awaiting-approval` (an execution PR stopped before its next production gate, below), or `failed` (nothing usable; say why) |
+| `status` | `done` (every request answered, and committed when anything changed: an answer alone needs no commit), `escalated` (committed with a critical or major finding open, or a test that wouldn't pass), `awaiting-approval` (an execution PR stopped before its next production gate, below), or `failed` (nothing usable; say why: the factory keeps the requests for the next revision). A finished revision always has at least one response |
 | `gate` | For `awaiting-approval`, the context's `gate`; empty otherwise |
 | `reason` | Why, for `escalated` and `failed` |
 | `summary` | What this revision changed, in two or three plain sentences for CD |
-| `responses` | One per request, in order: `request` (briefly), `action` (`done`, `declined`, `needs-your-call`) and `note` (what was done, why not, or the question) |
+| `responses` | Every request answered, in order: `request` (briefly), `covers` (the requests this answers, each `<kind>:<id>` from the context's `requests`; one answer may cover several, and a request no answer covers is kept for the next revision, with CD told), `action` (`done`, `declined`, `needs-your-call`) and `note` (what was done, why not, or the question) |
 | `verification` | One item per check this revision ran, `{what, state, note}`: `verified` with its result, `failed` for a check that still doesn't pass on this revision's commits (only with `escalated`; one that already fails before any change is status `failed`, with nothing to publish), `needs-a-look` for something a request asked for that the run didn't measure, `not-tested` for a check that couldn't run, with what covers it instead in its note. The comment counts them and lists the gaps first, since revisions never rewrite the PR's description. An answer with no commit posts only `summary` and `responses`: say a check that couldn't run in that response's `note` |
 | `findings` | Open findings: critical and major for `escalated`, minors otherwise; a `Rare path:` minor in either case |
 | `follow_ups` | New work the review surfaced that doesn't belong here: `title`, `summary`. Listed for CD to file by hand |
@@ -209,7 +209,7 @@ CD asked for a revision of a PR the default branch now conflicts with, so the fa
 | A request needs an off-limits file | `needs-your-call`, naming the file and the change; do the rest |
 | Requests conflict with each other | Do neither half; `needs-your-call` explaining the conflict |
 | The review asks a question, or for something already true | `done` with no commit: each response's `note` gives the answer and its evidence (file and line) |
-| The review has nothing to answer or do | `failed`: "the review asks for no change" |
+| The review has nothing to answer or do | `done`, no commit, with one response that says the review asks for no change. Never `failed`, which keeps the request for the next revision |
 | Baseline fails on `base` | `failed`, naming the test: the PR's branch was already broken (with a `kept_from` base, only when it fails at the oldest one too; else it's the earlier revision's, and yours to fix) |
 | An execution PR whose work before the next gate is done, nothing open | `awaiting-approval`, with the gate in `gate` (§ 7) |
 | An execution PR whose work before the next gate is unfinished | `done` or `escalated` as the review warrants; `summary` says what's left before the gate |

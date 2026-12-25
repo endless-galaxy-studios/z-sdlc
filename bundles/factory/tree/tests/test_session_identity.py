@@ -375,10 +375,15 @@ class GitCredential(Base):
         return out.getvalue()
 
     def test_only_the_apps_repositories_get_its_token(self):
-        self.assertEqual(self.ask("protocol=https\nhost=github.com\npath=acme/widget.git\n"),
-                         "username=x-access-token\npassword=tok-acme/widget\n")
+        # Git's own address for the repository, and the ones Git LFS asks for.
+        for path in ("acme/widget.git", "acme/widget.git/info/lfs", "acme/widget.git/info/lfs/objects/batch",
+                     "acme/widget/info/lfs/locks/verify"):
+            with self.subTest(path):
+                self.assertEqual(self.ask(f"protocol=https\nhost=github.com\npath={path}\n"),
+                                 "username=x-access-token\npassword=tok-acme/widget\n")
         for name, text, argv in [
                 ("another repository", "protocol=https\nhost=github.com\npath=acme/infra.git\n", ("get",)),
+                ("its LFS", "protocol=https\nhost=github.com\npath=acme/infra.git/info/lfs\n", ("get",)),
                 ("another host", "protocol=https\nhost=github.com.evil.example\npath=acme/widget.git\n", ("get",)),
                 ("plain http", "protocol=http\nhost=github.com\npath=acme/widget.git\n", ("get",)),
                 ("no path", "protocol=https\nhost=github.com\n", ("get",)),

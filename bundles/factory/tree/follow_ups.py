@@ -3,6 +3,8 @@
 Usage: python3 -I follow_ups.py   (inputs in the environment: REPO, PR, CHECKLIST_B64, DEFAULT_BRANCH, RUN_URL;
        GH_TOKEN reads and dispatches, APP_TOKEN writes issues and comments as the factory App)
        python3 -I follow_ups.py excerpt < body   (factory-advance: the checklist to pass, base64, or nothing)
+       python3 -I follow_ups.py keep <live body> <new body>   (a continued execution, before it rewrites the PR's
+       description: CD's boxes as they are, carried into the new checklist, in place)
 
 Policy (CD, 2026-10-09; design: README § Follow-ups):
 - Only a merged, factory-opened execute PR files follow-ups (an executed plan; never a direct fix). Its
@@ -100,6 +102,31 @@ def parse(body):
     for item in items:
         item["text"] = item["text"].strip()
     return items
+
+
+KEPT = ("**You unticked some of these before.** This run wrote the list again, so only an item with the same title as one "
+        "you had left ticked is ticked now. Tick any other you want.")
+
+
+def keep(live, new):
+    """The new description with CD's boxes from the live one. An execution that carries on writes its checklist again,
+    every box ticked, its items reworded and renumbered: once CD has unticked any, an item is ticked only when the live
+    list has it ticked under the same title, so nothing CD turned down is filed. The list says so. A live list CD
+    left whole, or none, changes nothing."""
+    before = parse(live)
+    if not any(not i["checked"] for i in before) or OPEN not in new or CLOSE not in new:
+        return new
+    wanted = {i["title"].casefold() for i in before if i["checked"]}
+    start, end = new.index(OPEN) + len(OPEN), new.index(CLOSE)
+    out, title = [], None
+    for line in new[start:end].split("\n"):
+        head = HEADING.match(line.strip())
+        if head:
+            title = plain_title(head.group(2)).casefold()
+        elif title is not None and BOX.match(line) and guard.FILE_IT in line and title not in wanted:
+            line = BOX.sub("- [ ]", line)
+        out.append(line)
+    return new[:start].removesuffix(OPEN) + KEPT + "\n\n" + OPEN + "\n".join(out) + new[end:]
 
 
 def provenance(issue):
@@ -263,5 +290,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["excerpt"]:
         text = excerpt(sys.stdin.read())
         print(base64.b64encode(text.encode()).decode() if text else "")
+        sys.exit(0)
+    if len(sys.argv) == 4 and sys.argv[1] == "keep":
+        body = pathlib.Path(sys.argv[3])
+        body.write_text(keep(pathlib.Path(sys.argv[2]).read_text(), body.read_text()))
         sys.exit(0)
     sys.exit(main())

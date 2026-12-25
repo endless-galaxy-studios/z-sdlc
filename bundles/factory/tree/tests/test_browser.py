@@ -353,6 +353,15 @@ class WrapperRoute(unittest.TestCase):
         return subprocess.run(["bash", str(FACTORY / "with-browser"), *flags, *args], capture_output=True, text=True,
                               env=env, timeout=60, cwd=cwd)
 
+    def test_each_browser_command_is_counted_but_a_check_of_the_host_isnt(self):
+        self.fake = FakeFrontEnd()
+        conf = f"host=127.0.0.1\nport={self.fake.front_port}\nversion=1.61.1\nclient=/w\nallow=\nvideo=0\n"
+        kept = pathlib.Path(self.tmp.name) / ".factory" / "browser-runs"
+        for command, runs in ((("true",), 0), (("sh", "-c", "exit 0"), 1), (("sh", "-c", "exit 3"), 2), (("true",), 2)):
+            r = self.run_wrapper(conf, command=command)
+            self.assertEqual(r.returncode, 3 if command[-1] == "exit 3" else 0, r.stderr)
+            self.assertEqual(len(kept.read_text().splitlines()) if kept.exists() else 0, runs, command)
+
     def repo(self):
         """A repository whose web package runs Playwright from a folder of its own, and a stand-in for its helper."""
         root = pathlib.Path(self.tmp.name) / "repo"

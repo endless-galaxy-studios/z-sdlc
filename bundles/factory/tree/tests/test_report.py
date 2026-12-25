@@ -202,6 +202,15 @@ class Labels(Report):
         import reply_state
         self.assertEqual(set(reply_state.STATES) - {"factory:review-capped", "factory:gate", "factory:needs-input"},
                          set(re.findall(r'"(factory:[a-z-]+)"', SCRIPT.read_text().split("pr-labels)")[1].split(";;")[0])))
+        # Triage's advisor decision is followed here too: the label stayed when it decided on none.
+        for advisor, change in (("none", ["--remove-label", "factory:triage,factory:ready-for-dispatch,factory:wait,factory:advisor"]),
+                                ("fable", ["--add-label", "factory:advisor", "--remove-label",
+                                           "factory:triage,factory:ready-for-dispatch,factory:wait"])):
+            self.log.write_text("")
+            r = self.run_script("pr-labels", advisor)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            calls = [w["call"][2:] for w in map(json.loads, self.log.read_text().splitlines())]
+            self.assertEqual(calls, [["7", *change]])
         # Nothing to drop: no call.
         self.log.write_text("")
         self.fixture.write_text(json.dumps({"issue": {"labels": [{"name": "factory:review-capped"}]}}))

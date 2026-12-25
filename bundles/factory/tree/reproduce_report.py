@@ -14,7 +14,9 @@ Writes <out-dir>/comment.md and <out-dir>/next: `plan` when the run reproduced t
 blocked (planning goes on; a blocked run says the cause is unconfirmed), `needs-input` when it didn't reproduce
 it (CD answers before any plan is written, and the reply restarts the reproduce step). Exits 1 on a result it
 won't post, saying why. PLAN_WAITING=no (the issue isn't at factory:ready-to-plan, so the job starts no plan) makes
-the headline say so instead of promising one.
+the headline say so instead of promising one. BROWSER_RUNS, how many commands the run gave the browser (with-browser's
+own count; empty when it isn't known), keeps a run that never opened one from reading as a reproduction or as ruling
+the bug out.
 
 A run that didn't reproduce the bug asks CD what would let it, and the writer builds that question, not the agent:
 its comment carries the factory-questions marker (questions.py) after the stage marker, with the summary as what was
@@ -54,6 +56,11 @@ NOT_WAITING = {
     "blocked": "**Not confirmed: the reproduce step was blocked.** The issue isn't waiting for a plan, so this run "
                "starts none, and the cause is unconfirmed.",
 }
+# A run that never tried the bug in the browser, whatever its status: no spec for one that says it didn't reproduce
+# (the skill leaves it empty when none ran), or no browser command at all.
+UNTRIED = "**Not tried in a browser:** this neither reproduces nor rules out the bug, so nothing is planned yet."
+UNPROVEN = ("**Not confirmed: this run says it reproduced the bug, but it ran nothing in the browser.** Read the spec below "
+            "as a proposal. ")
 
 
 # The question a run that didn't reproduce the bug asks CD (questions.py's shape, built here: the agent asks none).
@@ -79,7 +86,7 @@ def check(result):
         raise Refused(f"a {result['status']} result needs the spec that shows it")
     if result["status"] in ("blocked", "not-reproduced") and not result["reason"].strip():
         raise Refused(f"a {result['status']} result says why in reason")
-    if result["status"] == "not-reproduced" and not result["tried"]:
+    if result["status"] == "not-reproduced" and spec["path"] and not result["tried"]:
         raise Refused("a not-reproduced result lists what was tried")
     texts = [result["summary"], result["reason"], spec["path"], *result["tried"], *result["failed_requests"]]
     for t in texts + [spec["content"]]:
@@ -109,14 +116,35 @@ def question(result):
     return markers.marker(questions.NAME, questions.payload("reproduce", asks))
 
 
-def comment(result, issue, run_url, evidence=(), spec_text=True, knowledge=(), marker=True, waiting=True):
+def untried(result, runs=None):
+    """Whether a run that says it didn't reproduce the bug never tried it: it wrote no spec, or ran nothing in the
+    browser (runs, None when it isn't known)."""
+    return result["status"] == "not-reproduced" and (not result["spec"]["path"] or runs == 0)
+
+
+def headline(result, waiting=True, runs=None):
+    status = result["status"]
+    if untried(result, runs):
+        return UNTRIED
+    if status in ("reproduced", "partially-reproduced") and runs == 0:
+        return UNPROVEN + ("Planning goes on, with the cause unconfirmed." if waiting else
+                           "The issue isn't waiting for a plan, so this run starts none.")
+    return (HEADLINE if waiting else NOT_WAITING)[status]
+
+
+def browser_runs(text):
+    """BROWSER_RUNS as a number, or None when the job couldn't count."""
+    return int(text) if re.fullmatch(r"[0-9]{1,6}", (text or "").strip()) else None
+
+
+def comment(result, issue, run_url, evidence=(), spec_text=True, knowledge=(), marker=True, waiting=True, runs=None):
     status = result["status"]
     lines = []
     if status == "not-reproduced":
         # Stage marker first (D1 rule 5): CD's reply restarts the reproduce step. The question's marker next, in the
         # same leading block, unless the comment is too long for it.
         lines += ["<!-- factory-stage: reproduce -->"] + ([question(result)] if marker else []) + [""]
-    lines += [(HEADLINE if waiting else NOT_WAITING)[status], "", guard.literal(result["summary"])]
+    lines += [headline(result, waiting, runs), "", guard.literal(result["summary"])]
     if result["reason"].strip():
         label = "What blocked it" if status == "blocked" else "What would change it" \
             if status == "not-reproduced" else "Note"
@@ -135,7 +163,8 @@ def comment(result, issue, run_url, evidence=(), spec_text=True, knowledge=(), m
         lines += ["", "### The reproducing spec", "",
                   f"`{spec['path']}`, not committed: the plan and its execution keep it. {ci}", ""]
         lines += fenced(spec["content"]) if spec_text else [
-            "_Too long to post with the rest: it's in the run's `reproduce-transcript` artifact (7 days)._"]
+            f"_Too long to post with the rest: it's in the result in the run's `reproduce-result` artifact, kept 30 days "
+            f"(`gh run download {run_url.rstrip('/').rsplit('/', 1)[-1]} -n reproduce-result`)._"]
     if status == "not-reproduced":
         lines += ["", "_Reply on this issue with what the steps above are missing (data, an account, a setting, other "
                       "steps) to run the reproduce step again, or move the issue on yourself._"]
@@ -176,13 +205,16 @@ def main():
         evidence = guard.evidence_lines(record,
                                         {k: os.environ.get(f"EVIDENCE_{k.upper()}", "") for k in ("report", "video", "trace")},
                                         run_url, issue, guard.evidence_archive())
-        evidence = video_flag(record, result["status"]) + list(evidence)
+        runs = browser_runs(os.environ.get("BROWSER_RUNS"))
+        # A run that never opened the browser has no video to miss.
+        evidence = ([] if untried(result, runs) else video_flag(record, result["status"])) + list(evidence)
         knowledge = guard.knowledge_lines()
         # The spec is the one part that can be long: post the rest rather than lose the run, and the question's
         # marker only if it must (markers.fit's rule: a marker never costs a post). The knowledge record fits into
         # whatever is left, or stands aside (guard.fit_knowledge).
         for spec_text, marker in ((True, True), (False, True), (False, False)):
-            body = guard.fit_knowledge(lambda k: comment(result, issue, run_url, evidence, spec_text, k, marker, waiting),
+            body = guard.fit_knowledge(lambda k: comment(result, issue, run_url, evidence, spec_text, k, marker, waiting,
+                                                         runs),
                                        knowledge)
             if len(body.encode()) <= guard.MAX_POST:
                 break
