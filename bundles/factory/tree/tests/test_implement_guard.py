@@ -1596,6 +1596,49 @@ class Walkthrough(unittest.TestCase):
                 guard.check_revise_result(bad)
         guard.check_revise_result(Revise().ok(status="escalated", reason="cap", findings=major, verification=failed))
 
+    def test_a_result_that_contradicts_its_own_done_is_escalated(self):
+        # 95 minutes of finished work were refused over one check the sandbox couldn't run (2026-12-26).
+        failed = [check(), check("`pytest -q api/x`", "failed", "The sandbox blocks the host it needs.")]
+        major = [{"severity": "major", "location": "api/x.py:1", "summary": "The timeout is wrong."}]
+        minor = [{"severity": "minor", "location": "a.py", "summary": "A nit."}]
+        for status, stage, gate in (("done", "implement", ""), ("done", "execute", ""), ("awaiting-approval", "execute", "G1")):
+            with self.subTest(status=status, stage=stage):
+                was = Result().ok(status=status, gate=gate, findings=minor, brief=brief(verification=failed))
+                got = guard.settle(was)
+                self.assertEqual((got["status"], got["gate"], got["findings"][1:]), ("escalated", "", minor))
+                self.assertEqual(got["findings"][0], {"severity": "major", "location": "`pytest -q api/x`", "summary":
+                                                      "This check still fails. The sandbox blocks the host it needs."})
+                self.assertIn("a check it ran still fails", got["reason"])
+                self.assertEqual(got["brief"], was["brief"])
+                guard.check_result(got, stage)
+                self.assertIs(guard.settle(got), got)
+        # A serious finding with nothing said of it is the same contradiction; the finding is there already.
+        got = guard.settle(Result().ok(findings=major))
+        self.assertEqual((got["status"], got["findings"]), ("escalated", major))
+        guard.check_result(got)
+        # A plan that says it's ready for approval with a serious finding open: its PR opens with the finding listed.
+        got = guard.settle(Result().plan(findings=major))
+        self.assertEqual((got["status"], got["findings"]), ("escalated", major))
+        guard.check_result(got, "plan")
+        # A revision's checks sit at its top level.
+        got = guard.settle(Revise().ok(verification=failed))
+        self.assertEqual((got["status"], got["findings"][0]["severity"]), ("escalated", "major"))
+        guard.check_revise_result(got)
+        # What says so itself, or is clean, is as the agent gave it.
+        for same in (Result().ok(), Result().ok(findings=minor), Revise().ok(),
+                     Result().ok(status="escalated", findings=major, brief=brief(verification=failed)),
+                     Result().ok(status="unfinished", reason="The export is left", brief=brief(verification=failed))):
+            self.assertIs(guard.settle(same), same)
+
+    def test_settle_prints_only_what_it_changes(self):
+        script = pathlib.Path(guard.__file__)
+        for result, status in ((Revise().ok(), None),
+                               (Revise().ok(verification=[check("x", "failed", "1 failed.")]), "escalated")):
+            r = subprocess.run([sys.executable, "-I", str(script), "settle"], input=json.dumps(result),
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout)["status"] if r.stdout else None, status)
+
     def test_where_it_fits_ends_how_it_works(self):
         body = self.body(where_it_fits=[{"module": "webhooks/send", "change": "changed"},
                                         {"module": "queue/retry", "change": "new"},
@@ -1861,6 +1904,7 @@ class Revise(unittest.TestCase):
                                           "findings": [{"severity": "major", "summary": "Unfinished: x", "location": "a"}]})
         self.assertIn('"replies":{"review":[21]},"run":5,"done":true,"left":{"comment":[13]}}', line)
         self.assertIn("**Not answered yet:** [comment 13](https://github.com/o/r/pull/40#issuecomment-13).", body)
+        self.assertIn("Until then the PR isn't finished, even if it was marked ready before.", body)
         self.assertIn('"action":"stopped","replies":{"review":[21],"comment":[13]}', late)
         self.assertNotIn('"left"', late)
         # Nothing reads it as finished.

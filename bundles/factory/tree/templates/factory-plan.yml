@@ -476,6 +476,8 @@ jobs:
       external-review: ${{ steps.external.outputs.record }}
       leftovers: ${{ steps.package.outputs.leftovers }}
       leftovers-upload: ${{ steps.leftovers-upload.outcome }}
+      # A question's uncommitted work, kept with its session, which CD's answer goes on from: none of it is lost.
+      work-kept: ${{ steps.session-upload.outcome == 'success' && steps.package.outputs.work-kept || '' }}
       bundle: ${{ steps.package.outputs.bundle }}
       # Cost, turns and models for the PR's agent record.
       # Which knowledge files the agents opened (knowledge_record.py), for the writer's dropdown.
@@ -862,7 +864,9 @@ jobs:
               /usr/local/bin/python3 -I "$CHECKS/resume_state.py" soft-save "$RUNNER_TEMP/session"
               echo "session=yes" >> "$GITHUB_OUTPUT"
               # The work tree too (commits since base, uncommitted changes); the restart checks it before restoring.
-              /usr/local/bin/python3 -I "$CHECKS/resume_state.py" save "$RUNNER_TEMP/session" "$BASE" >> "$GITHUB_STEP_SUMMARY" || true
+              kept=$(/usr/local/bin/python3 -I "$CHECKS/resume_state.py" save "$RUNNER_TEMP/session" "$BASE") || kept=""
+              echo "$kept" >> "$GITHUB_STEP_SUMMARY"
+              if [ "$kept" = saved=yes ]; then echo "work-kept=yes" >> "$GITHUB_OUTPUT"; fi
             fi
           fi
           # These statuses open a PR: they need the committed document, and nothing uncommitted.
@@ -906,6 +910,7 @@ jobs:
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: session-upload
         if: always() && steps.keep.outputs.resume == 'yes' && steps.package.outputs.session == 'yes'
         with:
           name: factory-session-${{ env.ISSUE_NUMBER }}-${{ env.STAGE }}
@@ -1214,6 +1219,7 @@ jobs:
           MCP_SOFT: ${{ needs.plan.outputs.mcp-soft }}
           LEFTOVERS: ${{ needs.plan.outputs.leftovers }}
           LEFTOVERS_UPLOAD: ${{ needs.plan.outputs.leftovers-upload }}
+          WORK_KEPT: ${{ needs.plan.outputs.work-kept }}
           EXTERNAL_REVIEW: ${{ needs.plan.outputs.external-review }}
         run: |
           set -euo pipefail

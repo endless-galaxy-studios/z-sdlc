@@ -444,6 +444,26 @@ def check_failed(result, verification):
                       f"finding)")
 
 
+def settle(result):
+    """The result as the factory publishes it. One that says it's finished, or stops at a gate, while a check it lists
+    still fails or a critical or major finding is open contradicts itself. It's escalated: the same commits on a draft,
+    with what's open listed for CD, never refused, so finished work isn't lost over its label (2026-12-26: 95 minutes of
+    it was, for two test files the sandbox can't run). Every other result comes back as it is."""
+    failed = [v for v in (result.get("brief") or result).get("verification") or []
+              if isinstance(v, dict) and v.get("state") == "failed"]
+    findings = result.get("findings") or []
+    serious = any(f["severity"] in ("critical", "major") for f in findings)
+    if result.get("status") not in ("done", "awaiting-approval") or not (failed or serious):
+        return result
+    if not serious:
+        findings = [{"severity": "major", "location": v["what"][:200], "summary": f"This check still fails. {v['note']}"[:400]}
+                    for v in failed] + findings
+    open_now = "a serious finding is still open" if serious else "a check it ran still fails"
+    return {**result, "status": "escalated", "findings": findings, **({"gate": ""} if "gate" in result else {}),
+            "reason": (result.get("reason") or "").strip()
+            or f"The run said it was finished, but {open_now}, so what to do about it is yours to decide."}
+
+
 def check_brief(brief, stage):
     """A code PR's description sections (ops/sdlc/templates/pr_description_template.md): every section a PR needs
     filled (the schema allows an empty one, for a stop without a PR), every card titled, every gap in its verification
@@ -524,7 +544,7 @@ LEDGER_LINE = re.compile(r"^<!-- factory-replies: \{[^<>\n]*\} -->$")
 KEPT_TEXT = ("**Your requests are kept.** This revision ran out of time before it finished, so the factory keeps every "
              "request it was given for the next revision of this PR, which answers what's left (what this one did is "
              "in its commits). Say to go on, and that revision starts; anything new you ask goes with them. Until then "
-             "the PR isn't marked ready.")
+             "the PR isn't finished, even if it was marked ready before.")
 
 
 def revision_ledger(result=None, base=""):
@@ -570,7 +590,7 @@ def unanswered_lines(result):
     links = [f"[{kind} {i}]({base}#{anchor[kind]}{i})" if base and kind in anchor else f"{kind} {i}" for kind, i in named]
     return ["", f"**Not answered yet:** {', '.join(links)}. The answers above leave {'it' if len(left) == 1 else 'them'} out, so "
             "the factory keeps what you asked there for the next revision of this PR: say to go on, and it starts. Until then "
-            "the PR isn't marked ready."]
+            "the PR isn't finished, even if it was marked ready before."]
 
 
 def ledger_data(line):
@@ -2616,10 +2636,18 @@ def main():
         return 0
     if sys.argv[1:2] == ["stop-notes"]:
         notes = stop_notes(json.loads(pathlib.Path(sys.argv[2]).read_text()))
-        left = leftovers_notice(os.environ.get("LEFTOVERS", ""), os.environ.get("LEFTOVERS_UPLOAD", ""))
+        # Nothing is lost that planning keeps with its session: CD's answer goes on from it (factory-plan.yml, WORK_KEPT).
+        left = "" if os.environ.get("WORK_KEPT") == "yes" else \
+            leftovers_notice(os.environ.get("LEFTOVERS", ""), os.environ.get("LEFTOVERS_UPLOAD", ""))
         for part in (notes, f"\n{left}" if left else ""):
             if part:
                 print(part)
+        return 0
+    if sys.argv[1:2] == ["settle"] and len(sys.argv) == 2:
+        # The result on stdin: printed as it's published when settle() changes it, nothing when it doesn't.
+        result = json.load(sys.stdin)
+        if (settled := settle(result)) is not result:
+            print(json.dumps(settled))
         return 0
     if sys.argv[1:2] == ["unanswered"]:
         for line in unanswered_lines(json.loads(pathlib.Path(sys.argv[2]).read_text())):
@@ -2652,6 +2680,11 @@ def main():
         if stage not in CODE_STAGES + DOC_STAGES + ("revise",):
             raise Refused(f"unknown stage {stage!r}")
         result = json.loads(pathlib.Path(result_path).read_text())
+        if stage != "revise" and (settled := settle(result)) is not result:
+            # Written back: the steps after this one read the status there. (A revision's is settled in its own job, whose
+            # status starts the jobs after it.)
+            result = settled
+            pathlib.Path(result_path).write_text(json.dumps(result))
         if stage in DOC_STAGES:
             # The ID the plan job reserved on the issue: the job knows it, so the agent doesn't return it.
             result = {**result, "deliverable": os.environ.get("DELIVERABLE", "")}

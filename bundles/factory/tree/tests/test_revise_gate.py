@@ -1031,6 +1031,7 @@ class Packaged(unittest.TestCase):
             checks.mkdir()
             (checks / "agent_job.sh").write_text('#!/usr/bin/env bash\necho "$*" >> "$CALLS"\n')
             (checks / "agent_job.sh").chmod(0o755)
+            (checks / "implement_guard.py").symlink_to(FACTORY / "implement_guard.py")
 
             def git(*args):
                 return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgSign=false", *args],
@@ -1040,7 +1041,8 @@ class Packaged(unittest.TestCase):
             base = git("rev-parse", "HEAD")
             for n in range(commits):
                 git("commit", "-q", "--allow-empty", "-m", str(n))
-            r = subprocess.run(["bash", "-c", step("factory-revise.yml", "Package the commits")["run"]], cwd=repo,
+            run = step("factory-revise.yml", "Package the commits")["run"].replace("/usr/local/bin/python3", sys.executable)
+            r = subprocess.run(["bash", "-c", run], cwd=repo,
                                env={**os.environ, "CHECKS": str(checks), "CALLS": str(root / "calls"), "BASE": base,
                                     "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": str(root / "out"),
                                     "GITHUB_STEP_SUMMARY": str(root / "summary"), "PLAN": LITE_PLAN, "NEXT_GATE": "G2",
@@ -1084,6 +1086,24 @@ class Packaged(unittest.TestCase):
         self.assertEqual(out["status"], "awaiting-approval")
         self.assertEqual(json.loads(out["result"]), {**self.DONE, "status": "awaiting-approval", "gate": "G2"})
         self.assertIn(" awaiting-approval done? escalated awaiting-approval\n", calls)
+
+    def test_done_with_a_check_that_still_fails_is_escalated(self):
+        # Never refused over its label, nor taken on to the gate: CD decides (implement_guard.py settle).
+        failing = {**self.DONE, "findings": [], "reason": "",
+                   "verification": [{"what": "`pytest -q`", "state": "failed", "note": "1 failed."}]}
+        for result in (failing, {**failing, "status": "awaiting-approval", "gate": "G2"}):
+            out, calls = self.package(result)
+            got = json.loads(out["result"])
+            self.assertEqual((out["status"], got["status"], got["gate"]), ("escalated", "escalated", ""))
+            self.assertEqual(got["findings"], [{"severity": "major", "location": "`pytest -q`",
+                                                "summary": "This check still fails. 1 failed."}])
+            self.assertIn(" escalated done? escalated awaiting-approval\n", calls)
+        # A resolve's or a CI fix's stays as the agent gave it: escalated, it would push nothing and say it changed
+        # nothing. The guard refuses it, and its commits are kept.
+        alone = {**failing, "responses": []}
+        for env in ({"RESOLVE": "true"}, {"CI_RUN": "9"}):
+            with self.subTest(**env):
+                self.assertEqual(self.package(alone, **env)[0], {"status": "done"})
 
     def test_what_stays_as_the_agent_said(self):
         asks = {**self.DONE, "responses": [*self.DONE["responses"], {"request": "x", "action": "needs-your-call", "note": "y"}]}

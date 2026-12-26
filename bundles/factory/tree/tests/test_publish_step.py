@@ -59,6 +59,8 @@ class Publish(unittest.TestCase):
         """The step's result, its outputs and what it called."""
         for name in ("calls", "output"):
             (self.root / name).write_text("")
+        # The result as the check before this step left it, whose status is the one published.
+        (self.root / "result.json").write_text('{"status": "%s"}' % env.get("SETTLED", env.get("STATUS", "done")))
         env = {**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "CALLS": str(self.root / "calls"),
                "RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"),
                "GITHUB_STEP_SUMMARY": str(self.root / "summary"), "GITHUB_SERVER_URL": "https://github.com",
@@ -120,6 +122,17 @@ class Publish(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("branch push", calls)
 
+    def test_a_stop_the_check_escalated_rewrites_the_description(self):
+        # The agent said it stopped at a gate; the check found a failing check and escalated it, so its findings show.
+        (self.root / "live.md").write_text("The old body.")
+        for settled, rewritten in (("escalated", True), ("awaiting-approval", False)):
+            (self.root / "patched.md").unlink(missing_ok=True)
+            (self.root / "pr-body-now.md").write_text("The old body.")
+            r, _, calls = self.publish("factory-implement.yml", CONTINUE_PR="45", STATUS="awaiting-approval", SETTLED=settled)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("branch push factory/7-x", calls)
+            self.assertEqual((self.root / "patched.md").exists(), rewritten, settled)
+
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("unzip"), "needs jq and unzip")
 class PlanSession(unittest.TestCase):
@@ -161,6 +174,21 @@ class PlanSession(unittest.TestCase):
         # CD's reply, and the same run again (a lifted halt, a re-run), go on from it.
         self.assertEqual(self.restores("77", "901"), ("yes", ""))
         self.assertEqual(self.restores("", "900"), ("yes", ""))
+
+    def test_the_work_kept_with_a_question_is_said_to_be_kept(self):
+        script = step("factory-plan.yml", "Package the plan")["run"]
+        start = script.index("              kept=$(".strip())
+        script = script[start:script.index("\n  fi\nfi", start)].replace("/usr/local/bin/python3 -I", "bash")
+        for prints, out in (("echo saved=yes", "work-kept=yes\n"), ("echo saved=no", ""), ("exit 3", "")):
+            with self.subTest(prints), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                (root / "resume_state.py").write_text(prints + "\n")
+                (root / "output").write_text("")
+                r = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True,
+                                   env={**os.environ, "CHECKS": tmp, "RUNNER_TEMP": tmp, "BASE": "b" * 40,
+                                        "GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual((root / "output").read_text(), out)
 
 
 if __name__ == "__main__":

@@ -1102,6 +1102,8 @@ jobs:
         run: |
           set -euo pipefail
           branch="$BRANCH" head=$(cat "$RUNNER_TEMP/out/head")
+          # As the check above published it: a result that says it's done with a check still failing is escalated there.
+          STATUS=$(jq -r .status "$RUNNER_TEMP/result.json")
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
           echo "head=$head" >> "$GITHUB_OUTPUT"
           if [ -n "$CONTINUE_PR" ]; then
@@ -1495,8 +1497,8 @@ jobs:
           elif [ "$WRITER" = failure ] && [ "$CONFLICT" = yes ]; then
             why="The default branch changed what this run touched while it ran. A workflow changed there too, so the commits had to move onto it to be pushed, and they don't apply there. Its commits are in the run's implement-bundle artifact; a re-run starts the agent again from the default branch."
           elif [ "$WRITER" = failure ] && [ "$CHECKED" = failure ]; then
-            why="The commits were refused (a protected path, a symlink, a size cap, a merge, a token-like string); the run page says which."
-            next="A re-run will be refused the same way unless the cause is gone; if the fix needs a protected file, re-triage the issue for a plan."
+            why="The commits, or the result with them, were refused (a protected path, a symlink, a size cap, a merge, a token-like string, a result that breaks the rules); the run page says which. Both are kept in the run's implement-bundle and implement-result artifacts for 30 days."
+            next="Re-running the failed jobs will be refused the same way unless the cause is gone; if the fix needs a protected file, re-triage the issue for a plan."
           elif [ "$WRITER" = failure ] && [ "$PUBLISHED" = failure ]; then
             why="The commits could not be pushed or the draft PR could not be opened; the run page says which."
           else

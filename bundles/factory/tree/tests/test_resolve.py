@@ -771,7 +771,7 @@ class Workflow(unittest.TestCase):
         failed, is stopped; one that committed the merge and answered isn't."""
         import re
         package = self.step("revise", "id", "package")["run"]
-        test = re.search(r'(if \[ "\$\{RESOLVE:-\}" != true \] && .*?then)\n', package, re.S).group(1)
+        test = re.search(r'(if \[ "\$\{RESOLVE:-\}" != true \] && \[ -n "\$\{MERGED:-\}" \].*?then)\n', package, re.S).group(1)
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
 

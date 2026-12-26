@@ -37,6 +37,30 @@ Each entry contains:
 
 ---
 
+## 2026-12-26: finished work refused over its label, and two comments that weren't true (the factory imported from the incubator, 4160b5c..a3c05d5)
+
+**Origin:** the live trials of the entry below, on real work and scratch issues. CD: "look for real issue candidates first".
+
+**What happened:** three faults the trials led to, which no test had.
+
+1. **An execution's finished work was refused.** In the pilot project it ran for 95 minutes, said `done`, and listed one check as failed: two test files that need a host the sandbox blocks, which the change doesn't touch. The guard refused that pair, so nothing was published, and the comment blamed the commits.
+2. **A PR already marked ready was called a draft.** When a revision CD's carry-on started left a request unanswered, the PR was told it "is ready already, so it stays a draft", and the revision's own comment said the PR "isn't marked ready".
+3. **A planning question could say its edits were lost.** The entry below names the edits a question leaves uncommitted as "Lost: ... Your answer starts from what it committed". Planning keeps them with its session, and CD's answer goes on from them. Found by reading why the line hadn't been seen; no plan had been posted with it.
+
+**Changes made:**
+
+1. **`implement_guard.py`** (`settle`), **`templates/factory-implement.yml`**, **`templates/factory-revise.yml`**: a result that says it's finished, or stops at a gate, with a check still failing or a critical or major finding open is published as `escalated`, the failing check as a finding for CD to decide. Plans, specs and splits the same. A revision's is settled before its status starts the jobs after it; a conflict's resolution and a CI fix stay refused, with their commits kept, since an escalated one publishes nothing. The failure comments say the result can be what was refused, and implement's says where both are kept.
+2. **`reply_act.py`** (`finish_carry_on`), **`implement_guard.py`**: a PR marked ready before the carry-on gets no note about a draft, and a request that's kept says "the PR isn't finished, even if it was marked ready before".
+3. **`templates/factory-plan.yml`**, **`implement_guard.py`** (`stop-notes`): a planning question whose session and work are kept says nothing of leftovers; when either couldn't be kept, it says what was lost, as before.
+4. **`process/factory.md`** D1 rule 3.
+5. **`skills/sdlc-implement/SKILL.md`** step 7: a check that fails the same way on the unmodified base, because the sandbox lacks what it needs, is `not-tested`, with the base's failure quoted, never `failed`.
+
+**Rationale:** the rule stands that a failing check is never announced as done. Refusing the whole result to hold it cost the work; saying what's open doesn't.
+
+**Run live** (2026-12-26): the refused work was published by re-running only its failed job, as a draft with the check listed for CD (in the pilot project, 51907835669); a revision of a PR already marked ready kept a request (51923285159), and the one that finished it posted no note of a draft (51924209972); a planning question with an uncommitted edit said nothing of it, and planning went on from it (51928986316, 51929915363).
+
+**Not run live:** a revision, or a plan, that contradicts itself. A revision asked to do so for a trial declined (51921329526); unit tests cover both. The skill's `not-tested` line: no run has met such a check since.
+
 ## 2026-12-25: finished work, answers and replies the factory lost without saying so
 
 **Origin:** a project's audit of its installed factory, after a finished reproduction was lost. CD: "id rather just fix all, trial wha we can and do a big release".
@@ -72,10 +96,20 @@ Each entry contains:
 - **Several requests at once,** each named in `covers` (51877786267). **A review that asks for nothing** was answered and `done` (51878946699).
 - **A stop with no PR** listed what CD does by hand and the open question (51877970752).
 - **A plan started again with no answer** took up nothing old (51878998866), and one with a reply took up its session (51880100168).
+- **A question's uncommitted edit** to an existing file, named as lost (51926782498).
+- **A CI fix held by `factory:stop`** (51904723524), tried again when CI failed on the same commit (51906032830).
+- **A failed revision** kept its requests (51908681785). One that answered one of three kept the rest (51909330670), and the next answered them (51910059408).
+- **`done` with a gate left** stayed a draft and went on to the gate (51906098379). **A gate whose next start failed** put the stop back, and re-running it started the next segment once (51912421316).
+- **Follow-ups unticked** while an execution was paused stayed unticked after it carried on, in the pilot project (51907835669).
+- **A blocked triage** gave its reason on the issue (51910636386).
+- **A plan PR that only changes a plan** started its execution (51931134258).
+- **A split with a mistake in it** filed nothing and said why; once it was fixed on the default branch, the re-run filed both parts (51903803932).
+- **A re-run beside an open PR** changed nothing and posted nothing twice (51903110544).
 
 **Not run live,** so CD hears it before a tag ships this. Unit tests cover them, except where a line says otherwise:
-- **A trial could set these up:** unticked follow-ups after an execution carries on; a CI fix held by `factory:stop`, then retried; a revision that fails, or leaves a request out; "accept 1, reject 2"; `done` with a gate left, and a gate whose next start fails; "Not tried in a browser"; uncommitted edits after a question; a blocked triage's reason; a plan PR that only changes a plan; a split tried again; a clean resolve; a re-run beside an open PR.
-- **No trial can count on these:** GitHub refusing a read or a start at one moment, a job queued for a day, CI that never starts, an upload that fails, comments, lists or specs over the size limit, and a finished revision whose hand-over couldn't be checked (its comment has no unit test either).
+- **"accept 1, reject 2":** CD chose not to try it on the open proposals.
+- **"Not tried in a browser":** the reproduction run again to show it reproduced its bug instead (51902227827).
+- **No trial can count on these:** GitHub refusing a read or a start at one moment, a job queued for a day, CI that never starts, an upload that fails, a PR that can't be opened on a branch that has one, a clean resolve whose run fails after it, comments, lists or specs over the size limit, and a finished revision whose hand-over couldn't be checked (its comment has no unit test either).
 - **Git LFS:** the sessions App's push with the new `session_identity.py`, which isn't installed on CD's machine yet.
 
 ---
@@ -158,7 +192,7 @@ Each entry contains:
 - a review that runs out of time, and a run with too little time left for one;
 - a payload that holds something like a credential;
 - a run that used its rounds and stopped without pushing anything;
-- a stop at a production gate, and a segment after one;
+- a stop at a production gate (a segment after one ran live since, 2026-12-26: 51914921529);
 - a provider's API key instead of a ChatGPT plan: tried against a stand-in provider only, and a made-up key against OpenAI, which was refused with the right reason;
 - a CI result that would have been replaced in the queue: no trial can time it.
 
@@ -389,7 +423,7 @@ The first fix started the sweep on GitHub's `workflow_run` event, and never ran:
 
 **Run live** in the incubator: a stage's end started the sweep, which read that run as finished: a plan's (51298287506, then 51303289445), an implementation's (51305829479, then 51308903718) and a revision's (51277219460, then 51277540860). A sweep that resolves a conflicted PR ran the same night, started by hand (51259091869), up to the first limit below.
 
-**Not run live yet:** the sweep started by a document revision's end (the same step as the others), and one that finds a conflict that way.
+**Not run live yet:** the sweep started by a document revision's end (the same step as the others). One that finds a conflict that way ran live since (2026-12-26): a plan's own push conflicted, and the sweep its run started had it resolved (51904056886).
 
 **Known limits,** both seen live that night:
 - When the default branch has also changed a workflow file, the factory's App can't push the merge, and the PR says to merge it by hand.
@@ -458,7 +492,7 @@ progress in the incubator shows the first of these, and the rest come as work of
 
 **Run live since** (2026-12-26): a plan PR (51869524649) and a revision of it (51877786267), a direct fix's PR on a real issue
 (51878891799), a CI fix's comment (51879253108), the weekly report's dry run (51877843516), and browser evidence in the pilot
-project (51880876936).
+project (51880876936). Later that day: a split (51902549513) and its parts (51903803932), and a resolve's comment (51904131444).
 
 **Checked:** the import's proof at 60e26f2: the incubator takes the bundle with nothing changed, and an empty project renders all 27
 templates, passes the policy and passes every test. The incubator's smoke test passed on the merge.

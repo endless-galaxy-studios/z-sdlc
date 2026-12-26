@@ -570,6 +570,18 @@ jobs:
           set -euo pipefail
           # Nothing the agent started may outlive its step, and git runs only on a repository that checks out.
           "$CHECKS/agent_job.sh" quiesce
+          # One that says it's done, or stops at a gate, with a check that still fails or a serious finding open is
+          # escalated, never refused over its label (implement_guard.py settle). Not a resolve or a CI fix: an escalated one
+          # pushes nothing and says it changed nothing, so theirs is refused as before, with its commits kept.
+          settled=""
+          if [ "${RESOLVE:-}" != true ] && [ -z "${CI_RUN:-}" ]; then
+            settled=$(printf '%s' "$RESULT" | /usr/local/bin/python3 -I "$CHECKS/implement_guard.py" settle)
+          fi
+          if [ -n "$settled" ]; then
+            RESULT=$settled
+            printf 'result=%s\n' "$RESULT" >> "$GITHUB_OUTPUT"
+            echo "::warning::the revision says it finished, with a check still failing or a serious finding open: escalated"
+          fi
           # Only a revision of an execution PR stops at a gate, and only before the plan's next one; a resolve answers no
           # request, stops at no gate, and lists its resolutions; a revision that merged first lists them unless it
           # stopped (escalated or failed), and one that didn't lists none. A finished revision answers at least one request:
@@ -1431,7 +1443,7 @@ jobs:
             if [ "$LOST_LOG" = yes ]; then why="$why Its session log is on the run page (revise-session-log)."; fi
           elif [ "$RAN" != success ] && [ "$RAN" != skipped ]; then why="The revise agent failed (usage, time or turn limit, or no result)."
           elif [ "$PACKAGED" = failure ]; then why="The agent's result was refused (output rules, no commit, uncommitted changes, or the repository checks)."
-          elif [ "$CHECKED" = failure ]; then why="The commits were refused (a protected path, a size cap, a merge, a token-like string)."
+          elif [ "$CHECKED" = failure ]; then why="The commits, or the result with them, were refused (a protected path, a size cap, a merge, a token-like string, a result that breaks the rules)."
           elif [ "$PUSHED" = failure ]; then why="The commits couldn't be pushed (the branch moved since the revision started)."
           elif [ -z "$CHECKED" ]; then why="Uploading the revision's commits or result failed."
           else why="The revision's result couldn't be read, or its comment couldn't be posted."; fi

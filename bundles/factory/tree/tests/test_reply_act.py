@@ -645,6 +645,25 @@ class Act(unittest.TestCase):
                 self.assertFalse(done)
                 self.assertIn(why, said)
                 self.assertEqual((gh.readied, gh.posts), ([], []))
+        # A PR marked ready before: there's no draft to keep, so nothing is said of one, whatever the revision left
+        # (the incubator's PR #558, 2026-12-26, was told it "is ready already, so it stays a draft").
+        for state, kw in ((now, {}), (left, {}), (now, {"gate": "G2"}), (now, {"result": {**done_result, **asks}})):
+            ready = copy.deepcopy(state)
+            ready["state"]["prs"][0]["draft"] = False
+            with self.subTest(ready=kw):
+                gh = FakeGitHub(ready)
+                gh.claims = {901: claim(carry_on=40)}
+                kw.setdefault("result", done_result)
+                self.assertEqual(ra.finish_carry_on(gh, 40, 901, mark=True, run_id=66, **kw), (False, ra.READY_ALREADY))
+                self.assertEqual((gh.readied, gh.posts), ([], []))
+
+    def test_a_ready_pr_is_no_draft_that_waits(self):
+        # The job says why a draft stays one only on "not finished".
+        with unittest.mock.patch.dict(os.environ, {"GH_REPO": "o/r"}), \
+                unittest.mock.patch.object(ra, "finish_carry_on", return_value=(False, ra.READY_ALREADY)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ra.main(["finish-carry-on", "40", "901"]), 0)
+        self.assertEqual(out.getvalue().split("\n")[0], "ready already")
 
     def test_marking_needs_the_revisions_head_and_result(self):
         # A manual re-run can't mark a different head, or a revision still waiting on CD: --mark needs both.

@@ -569,6 +569,26 @@ class Writers(unittest.TestCase):
         self.assertIn("<details><summary>Discovery notes</summary>\n\nWhat was found.\n\n</details>", body)
         self.assertIn("Your reply continues planning._", body)
 
+    def test_a_plan_question_loses_no_edit_its_session_keeps(self):
+        # Planning's uncommitted work is kept with its session, and CD's answer goes on from it: "Lost" would be untrue.
+        result = {"status": "needs-input", "reason": "A choice.", "notes": "", "questions": [FORMATS],
+                  "document": "", "title": "", "findings": [], "deferred": [], "outbound": []}
+        left = json.dumps({"n": 1, "paths": ["docs/new.md"], "kept": 1, "edits": ["docs/_index.md"]})
+        for kept, said in (("yes", False), ("", True)):
+            with self.subTest(kept=kept):
+                r, body, _ = self.post("factory-plan.yml", "Comment and label", result, STAGE="plan", PR_URL="", PARTS="",
+                                       LEFTOVERS=left, LEFTOVERS_UPLOAD="success", WORK_KEPT=kept)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual("**Lost:** the agent had changed `docs/_index.md`" in body, said, body)
+                self.assertEqual("**Not published:**" in body, said, body)
+        # Kept only once the session's upload went through.
+        import yaml
+        plan = yaml.safe_load((FACTORY.parent / "workflows" / "factory-plan.yml").read_text())["jobs"]["plan"]
+        self.assertEqual(plan["outputs"]["work-kept"],
+                         "${{ steps.session-upload.outcome == 'success' && steps.package.outputs.work-kept || '' }}")
+        upload = next(s for s in plan["steps"] if s.get("id") == "session-upload")
+        self.assertIn("factory-session-", upload["with"]["name"])
+
     def test_a_plan_with_nothing_to_publish_reports_from_the_default_branch(self):
         # A restarted session's base can predate questions.py, while its schema is the default branch's.
         import yaml

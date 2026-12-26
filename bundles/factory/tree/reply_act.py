@@ -826,6 +826,8 @@ def carried_on_finished(now, pr, head=None):
 
 
 CARRY_ON_NOT_MINE = "the revision wasn't one CD's carry-on started"
+# A PR marked ready before the carry-on: there's no draft to hand over, whatever the revision left.
+READY_ALREADY = "the PR was marked ready before"
 
 
 def finish_carry_on(gh, pr, claim, mark=False, head=None, run_id=None, result=None, merge_skipped="", gate=""):
@@ -837,6 +839,9 @@ def finish_carry_on(gh, pr, claim, mark=False, head=None, run_id=None, result=No
     data = markers.read(c, "replies", app_id()) if c else None
     if not isinstance(data, dict) or data.get("action") != "revise" or data.get("carry_on") != pr:
         return False, CARRY_ON_NOT_MINE
+    now = gh.read_item(f"pr-{pr}", finished_run=run_id)
+    if any(p["number"] == pr and not p.get("draft") for p in (now.get("state") or {}).get("prs") or []):
+        return False, READY_ALREADY
     if not isinstance(result, dict) or result.get("status") != "done":
         return False, "the revision didn't finish done"
     if any(r.get("action") == "needs-your-call" for r in result.get("responses") or []):
@@ -848,7 +853,6 @@ def finish_carry_on(gh, pr, claim, mark=False, head=None, run_id=None, result=No
     if gate:
         return False, ("a production gate is still to pass" if gate != "unknown" else
                        "whether a production gate is left couldn't be read")
-    now = gh.read_item(f"pr-{pr}", finished_run=run_id)
     if now.get("item") is None:
         return False, now.get("why", "not the factory's")
     own = next((k for k in now.get("claims") or [] if k.get("id") == claim), None)
@@ -1415,8 +1419,9 @@ def main(argv):
             gate = os.environ.get("NEXT_GATE", "") or ("unknown" if os.environ.get("GATES_UNKNOWN") == "yes" else "")
             done, why = finish_carry_on(gh, int(argv[1]), int(argv[2]), mark=mark, head=head, run_id=run_id,
                                         result=result, merge_skipped=os.environ.get("MERGE_SKIPPED", ""), gate=gate)
-            if not done and why == CARRY_ON_NOT_MINE:
-                print("not a carry-on")
+            # Neither is said on the PR: the revision's own comment says what it left.
+            if not done and why in (CARRY_ON_NOT_MINE, READY_ALREADY):
+                print("not a carry-on" if why == CARRY_ON_NOT_MINE else "ready already")
                 print(why)
                 return 0
             print("finished" if done else "not finished")
