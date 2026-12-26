@@ -63,7 +63,20 @@ Each entry contains:
 
 **Reviewed** by Codex, which read the whole change: eight major findings and seven minor ones, all fixed but one. A result in a script that needs several bytes a character could still pass what an environment variable holds; the step that keeps it then fails, and says so.
 
-**Run live** in the incubator: @@LIVE-LOST@@
+**Run live** (2026-12-26) in the incubator, on two real issues and on scratch issues and PRs closed unmerged. Two lines say where the pilot project ran them, on a real bug and its smoke test:
+- **Each agent stage handed its result on as an artifact:** triage (51869167537), a plan (51869524649), an implementation (51878891799), a revision (51877784573), a document's revision (51877786267), a reply (51882705076), the weekly report's dry run (51877843516) and, in the pilot project, a reproduction (51880876936). The reproduction's result held no text that masking changes, so that case itself rests on `test_result_handoff.py`.
+- **Browser recordings,** in the pilot project once its browser host had the paths fix: smoke's probe kept a trace and a video (51878844857), and the reproduction kept a trace that opens and a 10-second video that plays (51880876936).
+- **The smoke test** keeps its session log (51868946963).
+- **CI:** three drafts marked ready once it passed, a CI fix that repaired (51879253108), and one that stopped and said why (51871239117).
+- **A review with only inline comments,** drafted before a factory comment and submitted after it, was heard (51878253210).
+- **Several requests at once,** each named in `covers` (51877786267). **A review that asks for nothing** was answered and `done` (51878946699).
+- **A stop with no PR** listed what CD does by hand and the open question (51877970752).
+- **A plan started again with no answer** took up nothing old (51878998866), and one with a reply took up its session (51880100168).
+
+**Not run live,** so CD hears it before a tag ships this. Unit tests cover them, except where a line says otherwise:
+- **A trial could set these up:** unticked follow-ups after an execution carries on; a CI fix held by `factory:stop`, then retried; a revision that fails, or leaves a request out; "accept 1, reject 2"; `done` with a gate left, and a gate whose next start fails; "Not tried in a browser"; uncommitted edits after a question; a blocked triage's reason; a plan PR that only changes a plan; a split tried again; a clean resolve; a re-run beside an open PR.
+- **No trial can count on these:** GitHub refusing a read or a start at one moment, a job queued for a day, CI that never starts, an upload that fails, comments, lists or specs over the size limit, and a finished revision whose hand-over couldn't be checked (its comment has no unit test either).
+- **Git LFS:** the sessions App's push with the new `session_identity.py`, which isn't installed on CD's machine yet.
 
 ---
 
@@ -443,6 +456,10 @@ progress in the incubator shows the first of these, and the rest come as work of
   triage's question, its wait and its other decisions, and the weekly report.
 - Browser evidence, which the incubator has no workload for: a project with the browser route shows it.
 
+**Run live since** (2026-12-26): a plan PR (51869524649) and a revision of it (51877786267), a direct fix's PR on a real issue
+(51878891799), a CI fix's comment (51879253108), the weekly report's dry run (51877843516), and browser evidence in the pilot
+project (51880876936).
+
 **Checked:** the import's proof at 60e26f2: the incubator takes the bundle with nothing changed, and an empty project renders all 27
 templates, passes the policy and passes every test. The incubator's smoke test passed on the merge.
 
@@ -749,6 +766,8 @@ failed at its start. CD (2026-12-22): hold the migration until this lands, then 
 check in the profile's base image (amd64), as a user other than root from a read-only path; and the whole image built
 for amd64 with it. **Not run live:** a factory browser run in the pilot project on the rebuilt image, which needs its
 migration to this release first.
+
+**Run live since** (2026-12-26): a reproduction in the pilot project searched the image's own server (51880876936).
 
 **Upgrading:** none required. A `node-firebase` project's image workflow builds the new image on its next run.
 
